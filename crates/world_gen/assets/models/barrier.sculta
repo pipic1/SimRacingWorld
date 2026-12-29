@@ -1,0 +1,42 @@
+# Barriere de securite lestee (type Jersey / rallye)
+# Longueur ~1.18 m selon X (pas BARRIER = 1.2 m), hauteur 0.82 m, base 0.48 m.
+
+L = 1.14
+half_x = L / 2
+
+# Profil transversal dans le plan YZ (pied large, flanc incline, tete arrondie)
+_profile = fillet2d([
+  (-0.24, -0.06, 0.0),
+  ( 0.24, -0.06, 0.0),
+  ( 0.24,  0.16, 0.025),
+  ( 0.145, 0.34, 0.03),
+  ( 0.10,  0.76, 0.025),
+  ( 0.065, 0.82, 0.025),
+  (-0.065, 0.82, 0.025),
+  (-0.10,  0.76, 0.025),
+  (-0.145, 0.34, 0.03),
+  (-0.24,  0.16, 0.025),
+], segs=3)
+
+_body = extrude2d(_profile, -half_x, half_x, plane="yz")
+
+# Passages de fourches / evacuation d'eau au ras du sol
+_slot = box(0.20, 0.60, 0.11, at=(0, 0, 0.04))
+_body = _body | cut(_slot, at=[(-0.30, 0, 0.04), (0.30, 0, 0.04)])
+
+# Renfoncements de rigidification inclines parallelement aux deux flancs (pente ~6.1 deg)
+_recess_p = box(0.68, 0.045, 0.22) | rot( 6.1, 0, 0) | move(0,  0.128, 0.54)
+_recess_m = box(0.68, 0.045, 0.22) | rot(-6.1, 0, 0) | move(0, -0.128, 0.54)
+_body = _body | cut(_recess_p) | cut(_recess_m)
+
+# Emboitements aux extremites (tenon a +X, oreille a -X)
+_lug_r = cyl(0.042, 0.40, segs=10, z0=0.14) | move(half_x + 0.008, 0, 0)
+_lug_l = cyl(0.042, 0.22, segs=10, z0=0.55) | move(-half_x - 0.008, 0, 0)
+_body = _body | add(_lug_r) | add(_lug_l)
+
+# Collerette de remplissage sur le dessus
+_neck = cyl(0.044, 0.02, segs=12, z0=0.81)
+barrier = _body | add(_neck) | mat("red_paint", color=(0.82, 0.12, 0.10), roughness=0.45)
+
+# Bouchon noir sur le dessus
+cap = cyl(0.036, 0.028, segs=12, z0=0.83) | mat("rubber", color=(0.09, 0.09, 0.10), roughness=0.75)

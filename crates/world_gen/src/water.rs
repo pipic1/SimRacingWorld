@@ -19,8 +19,12 @@ pub fn build(relief: &Relief, bank: &mut MeshBank) {
         for w in s.nodes.windows(2) {
             let (a, b) = (&w[0], &w[1]);
             let mid = [(a.pos[0] + b.pos[0]) * 0.5, (a.pos[2] + b.pos[2]) * 0.5];
-            // Passage en buse sous les routes ; le lac a sa propre surface.
-            let covered = relief.main.nearest(mid, 40.0).is_some_and(|h| h.outside < 1.5)
+            let water_y = 0.5 * (a.pos[1] + b.pos[1]);
+            // Passage en buse sous les routes à niveau ; visible sous les ponts (> 0,8 m).
+            let covered = relief
+                .main
+                .nearest(mid, 40.0)
+                .is_some_and(|h| h.outside < 1.5 && h.node.pos[1] - water_y <= 0.8)
                 || relief.roads.iter().any(|r| {
                     r.may_reach(mid, 10.0) && r.nearest(mid, 12.0).is_some_and(|h| h.outside < 0.8)
                 })

@@ -1,0 +1,19 @@
+# Jalon a neige des routes alpines : manchon metallique + fut bicolore blanc/rouge.
+# Hauteur 2.10 m, rayon 0.028 m.
+
+# Manchon de pied metallique
+base = cyl(0.038, 0.30, segs=10, z0=-0.24) | mat("metal", color=(0.60, 0.62, 0.64), metallic=0.8, roughness=0.4)
+
+# Alternance de 6 troncons de 0.34 m (z = 0.06 .. 2.10)
+s0 = cyl(0.028, 0.34, segs=10, z0=0.06) | mat("white_paint", color=(0.95, 0.95, 0.94), roughness=0.4)
+s1 = cyl(0.028, 0.34, segs=10, z0=0.40) | mat("red_paint",   color=(0.86, 0.10, 0.08), roughness=0.35)
+s2 = cyl(0.028, 0.34, segs=10, z0=0.74) | mat("white_paint", color=(0.95, 0.95, 0.94), roughness=0.4)
+s3 = cyl(0.028, 0.34, segs=10, z0=1.08) | mat("red_paint",   color=(0.86, 0.10, 0.08), roughness=0.35)
+s4 = cyl(0.028, 0.34, segs=10, z0=1.42) | mat("white_paint", color=(0.95, 0.95, 0.94), roughness=0.4)
+cap = revolve([
+  (0.000, 1.76),
+  (0.028, 1.76),
+  (0.028, 2.08),
+  (0.020, 2.10),
+  (0.000, 2.108),
+], segs=10) | mat("red_paint", color=(0.86, 0.10, 0.08), roughness=0.35)

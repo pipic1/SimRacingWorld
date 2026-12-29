@@ -1,0 +1,36 @@
+# Panneau de virage a trois chevrons vers la gauche (type J4).
+# Face avant vers +Y dans Sculta -> -Z dans glTF.
+# Pour le pilote qui regarde la face (+Y vers -Y), la gauche est vers +X.
+
+_post_l = box(0.055, 0.045, 1.80, at=(-0.55, -0.015, 0.50))
+_post_r = box(0.055, 0.045, 1.80, at=( 0.55, -0.015, 0.50))
+_rail_b = box(1.36, 0.032, 0.042, at=(0, 0.016, 0.98))
+_rail_t = box(1.36, 0.032, 0.042, at=(0, 0.016, 1.32))
+_panel_back = extrude2d(fillet2d([
+  (-0.80, 0.85, 0.04),
+  ( 0.80, 0.85, 0.04),
+  ( 0.80, 1.45, 0.04),
+  (-0.80, 1.45, 0.04),
+], segs=3), 0.028, 0.042, plane="xz")
+frame = union([_post_l, _post_r, _rail_b, _rail_t, _panel_back]) | mat("metal", color=(0.64, 0.66, 0.68), metallic=0.85, roughness=0.35)
+
+board = extrude2d(fillet2d([
+  (-0.785, 0.865, 0.032),
+  ( 0.785, 0.865, 0.032),
+  ( 0.785, 1.435, 0.032),
+  (-0.785, 1.435, 0.032),
+], segs=3), 0.042, 0.048, plane="xz") | mat("white_paint", color=(0.95, 0.95, 0.94), roughness=0.35)
+
+# Trois chevrons rouges pointant vers +X (gauche du pilote face au panneau)
+def arrow(cx) = extrude2d([
+  (cx - 0.16, 0.90),
+  (cx + 0.04, 0.90),
+  (cx + 0.24, 1.15),
+  (cx + 0.04, 1.40),
+  (cx - 0.16, 1.40),
+  (cx + 0.04, 1.15),
+], 0.048, 0.053, plane="xz") | mat("red_paint", color=(0.86, 0.10, 0.08), roughness=0.35)
+
+c0 = arrow(-0.46)
+c1 = arrow( 0.00)
+c2 = arrow( 0.46)

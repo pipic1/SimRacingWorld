@@ -24,6 +24,7 @@ mod relief;
 mod road;
 mod roadside;
 mod site;
+mod structures;
 mod terrain;
 pub mod textures;
 mod types;
@@ -116,6 +117,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
             site.block([x, z], [x, z], 1.3);
         }
     }
+    structures::build(&mut site, &relief, &mut bank, &mut colliders);
     let mut items = Vec::new();
     let mut barriers = Barriers {
         site: &mut site,
@@ -125,7 +127,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     };
     barriers.mapped(&map.hedges, &map.walls);
     barriers.roadside(&relief);
-    items.extend(roadside::furniture(&mut site, start_distance(&line)));
+    items.extend(roadside::furniture(&mut site, start_distance(&line), finish_distance(&line)));
 
     let mut world = World {
         markers: Markers::EMPTY,

@@ -289,7 +289,8 @@ fn tight_bends_get_chevrons_and_barriers() {
     assert!(chevrons.len() >= 2 && placed("barrier").len() >= 4);
     for a in w.archetypes.iter().filter(|a| a.name.starts_with("chevron")) {
         let (_, red) = a.lods[0].parts.iter().find(|p| p.0 == MaterialId::RedPaint).unwrap();
-        assert!(red.normals.iter().all(|n| n[2] < -0.99), "chevrons au dos du panneau");
+        assert!(red.positions.iter().all(|p| p[2] < -0.04), "chevrons au dos du panneau");
+        assert!(red.normals.iter().any(|n| n[2] < -0.99), "chevrons sans face avant");
     }
     for (name, i) in chevrons {
         let near = w.line.nearest(i.pos[0], i.pos[2], 60.0).unwrap();
@@ -383,4 +384,33 @@ fn hostile_features_are_ignored() {
     p.props.push(PlacedProp { kind: PropKind::Rock, pos: bad, yaw_deg: 0.0, scale: 1.0 });
     let w = generate(&p).unwrap();
     assert!(w.meshes.iter().all(|m| m.mesh.positions.iter().flatten().all(|v| v.is_finite())));
+}
+
+#[test]
+fn streams_and_cliffs_build_bridges_and_retaining_walls() {
+    let mut p = at("pont_falaise", &[[-120.0, 0.0], [0.0, 0.0], [120.0, 0.0]], false);
+    // Forte pente transversale : la route surplombe le versant sud.
+    p.terrain =
+        Some(TerrainGrid::from_fn([-200.0, -200.0], 20.0, 21, 21, |_x, z| 500.0 - z * 0.65));
+    let proj = p.projection();
+    p.features.push(MapFeature {
+        osm_id: 42,
+        kind: FeatureKind::Stream { width: 4.0 },
+        geometry: vec![proj.to_latlon([0.0, -60.0]), proj.to_latlon([0.0, 60.0])],
+    });
+    let w = generate(&p).unwrap();
+    let parapets: Vec<_> =
+        w.meshes.iter().filter(|m| m.name.starts_with("bridge_parapet")).collect();
+    let walls: Vec<_> = w.meshes.iter().filter(|m| m.name.starts_with("retaining_wall")).collect();
+    assert!(!parapets.is_empty(), "parapet de pont attendu");
+    assert!(!walls.is_empty(), "mur de soutènement attendu");
+    for m in parapets.into_iter().chain(walls) {
+        facing(&m.name, &m.mesh);
+    }
+    for m in w.meshes.iter().filter(|m| m.name.starts_with("bridge_parapet")) {
+        for q in &m.mesh.positions {
+            let gap = gap_to_edge(&w, q[0] + m.origin[0], q[2] + m.origin[2]);
+            assert!(gap > 0.05, "{} à {gap} m", m.name);
+        }
+    }
 }

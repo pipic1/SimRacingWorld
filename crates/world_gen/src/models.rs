@@ -485,27 +485,17 @@ fn tire_stack(sides: u32) -> Parts {
     vec![(MaterialId::Rubber, m)]
 }
 
-/// Panneau triangulaire de danger, face vers `-Z`.
-fn road_sign() -> Parts {
-    let (mut metal, mut white, mut red) =
-        (MeshData::default(), MeshData::default(), MeshData::default());
-    metal.push_cone([0.0, -0.4, 0.0], [0.0, 2.55, 0.0], 0.03, 0.03, 6, [0.8; 3]);
-    let tri = |r: f32, z: f32| -> [V3; 3] {
-        std::array::from_fn(|k| {
-            let a = PI * 0.5 + k as f32 * TAU / 3.0;
-            [-a.cos() * r, 2.15 + a.sin() * r, z]
-        })
-    };
-    let uv = |ps: [V3; 3]| ps.map(|p| [p[0], -p[1]]);
-    red.push_facet(&tri(0.52, -0.045), &uv(tri(0.52, 0.0)), [1.0; 3]);
-    white.push_facet(&tri(0.36, -0.055), &uv(tri(0.36, 0.0)), [1.0; 3]);
-    // Point d'exclamation.
-    red.push_box([-0.035, 2.08, -0.065], [0.035, 2.33, -0.058], 1.0, [0.1; 3]);
-    red.push_box([-0.035, 1.98, -0.065], [0.035, 2.04, -0.058], 1.0, [0.1; 3]);
-    let mut back = tri(0.52, -0.035);
-    back.reverse();
-    metal.push_facet(&back, &uv(back), [0.8; 3]);
-    vec![(MaterialId::Metal, metal), (MaterialId::WhitePaint, white), (MaterialId::RedPaint, red)]
+/// Charge un modèle embarqué (généré par Sculta).
+fn embedded(bytes: &'static [u8]) -> Parts {
+    crate::glb::load(bytes).expect("modèle embarqué invalide")
+}
+
+/// Module de barrière lestée (Sculta), décliné en rouge ou en blanc.
+fn barrier(material: MaterialId) -> Parts {
+    embedded(include_bytes!("../assets/models/barrier.glb"))
+        .into_iter()
+        .map(|(m, mesh)| (if m == MaterialId::RedPaint { material } else { m }, mesh))
+        .collect()
 }
 
 /// Arche gonflable enjambant la route selon X ; `span` = passage libre.
@@ -532,101 +522,6 @@ fn start_arch(span: f32) -> Parts {
         let mesh = if k % 2 == 0 { &mut red } else { &mut white };
         mesh.push_box([at(k), h, -w * 0.5], [at(k + 1), h + 1.0, w * 0.5], 1.0, [1.0; 3]);
     }
-    vec![(MaterialId::RedPaint, red), (MaterialId::WhitePaint, white)]
-}
-
-/// Balise de virage : fût blanc et bague rouge.
-fn marker_post() -> Parts {
-    let (mut white, mut red) = (MeshData::default(), MeshData::default());
-    white.push_cone([0.0, -0.2, 0.0], [0.0, 0.68, 0.0], 0.075, 0.07, 7, [0.95; 3]);
-    red.push_cone([0.0, 0.68, 0.0], [0.0, 0.8, 0.0], 0.072, 0.072, 7, [1.0; 3]);
-    white.push_cone([0.0, 0.8, 0.0], [0.0, 0.95, 0.0], 0.07, 0.066, 7, [0.95; 3]);
-    disc(&mut white, [0.0, 0.95, 0.0], [0.0, 1.0, 0.0], 0.066, 7, [0.95; 3]);
-    vec![(MaterialId::WhitePaint, white), (MaterialId::RedPaint, red)]
-}
-
-/// Jalon à neige des routes d'altitude.
-fn snow_pole() -> Parts {
-    let (mut white, mut red) = (MeshData::default(), MeshData::default());
-    for k in 0..6 {
-        let y = k as f32 * 0.35;
-        let mesh = if k % 2 == 0 { &mut white } else { &mut red };
-        let low = if k == 0 { -0.3 } else { y };
-        mesh.push_cone([0.0, low, 0.0], [0.0, y + 0.35, 0.0], 0.028, 0.028, 5, [0.95; 3]);
-    }
-    disc(&mut red, [0.0, 2.1, 0.0], [0.0, 1.0, 0.0], 0.028, 5, [1.0; 3]);
-    vec![(MaterialId::WhitePaint, white), (MaterialId::RedPaint, red)]
-}
-
-/// Panneau de virage à trois chevrons, face vers `-Z` ; `dir` = +1 vers la droite du
-/// pilote qui le regarde.
-fn chevron(dir: f32) -> Parts {
-    let (mut metal, mut white, mut red) =
-        (MeshData::default(), MeshData::default(), MeshData::default());
-    let tile = |ps: &[V3]| ps.iter().map(|p| [p[0], -p[1]]).collect::<Vec<V2>>();
-    for x in [-0.55, 0.55] {
-        metal.push_box([x - 0.03, -0.4, 0.0], [x + 0.03, 1.4, 0.05], 1.0, [0.8; 3]);
-    }
-    white.push_box([-0.8, 0.85, -0.03], [0.8, 1.45, 0.0], 1.0, [1.0; 3]);
-    // Vu de face, la droite est vers -X.
-    let at = |x: f32, y: f32| [-dir * x, y, -0.036];
-    for k in 0..3 {
-        let x = -0.66 + k as f32 * 0.46;
-        for (tail, tip) in [(0.89, 1.15), (1.41, 1.15)] {
-            let mut ps = [at(x, tail), at(x + 0.2, tail), at(x + 0.42, tip), at(x + 0.22, tip)];
-            if (tail < tip) != (dir > 0.0) {
-                ps.reverse();
-            }
-            red.push_facet(&ps, &tile(&ps), [1.0; 3]);
-        }
-    }
-    vec![(MaterialId::Metal, metal), (MaterialId::WhitePaint, white), (MaterialId::RedPaint, red)]
-}
-
-/// Module de barrière en plastique lesté, allongé selon X.
-fn barrier(material: MaterialId) -> Parts {
-    // Demi-profil `(z, y)` : pied large, flanc incliné, tête étroite.
-    const PROFILE: [V2; 5] =
-        [[0.24, -0.15], [0.24, 0.16], [0.13, 0.34], [0.09, 0.78], [0.05, 0.82]];
-    let mut m = MeshData::default();
-    let x = crate::roadside::BARRIER * 0.5 - 0.015;
-    let mut ring: Vec<V2> = PROFILE.to_vec();
-    ring.extend(PROFILE.iter().rev().map(|p| [-p[0], p[1]]));
-    let mut run = 0.0;
-    for w in ring.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let next = run + (b[0] - a[0]).hypot(b[1] - a[1]);
-        m.push_facet(
-            &[[-x, a[1], a[0]], [x, a[1], a[0]], [x, b[1], b[0]], [-x, b[1], b[0]]],
-            &[[-x, -run], [x, -run], [x, -next], [-x, -next]],
-            [1.0; 3],
-        );
-        run = next;
-    }
-    // Bouts : une bande par étage du profil, le contour n'étant pas convexe.
-    for w in PROFILE.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        for s in [-1.0, 1.0] {
-            let ps = [
-                [s * x, a[1], s * a[0]],
-                [s * x, a[1], -s * a[0]],
-                [s * x, b[1], -s * b[0]],
-                [s * x, b[1], s * b[0]],
-            ];
-            m.push_facet(&ps, &ps.map(|p| [p[2], -p[1]]), [0.85; 3]);
-        }
-    }
-    vec![(material, m)]
-}
-
-/// Cône de signalisation à bande blanche.
-fn cone() -> Parts {
-    let (mut white, mut red) = (MeshData::default(), MeshData::default());
-    red.push_box([-0.18, -0.05, -0.18], [0.18, 0.03, 0.18], 1.0, [0.9; 3]);
-    red.push_cone([0.0, 0.03, 0.0], [0.0, 0.2, 0.0], 0.13, 0.095, 12, [1.0; 3]);
-    white.push_cone([0.0, 0.2, 0.0], [0.0, 0.33, 0.0], 0.095, 0.068, 12, [1.0; 3]);
-    red.push_cone([0.0, 0.33, 0.0], [0.0, 0.5, 0.0], 0.068, 0.03, 12, [1.0; 3]);
-    disc(&mut red, [0.0, 0.5, 0.0], [0.0, 1.0, 0.0], 0.03, 12, [0.4; 3]);
     vec![(MaterialId::RedPaint, red), (MaterialId::WhitePaint, white)]
 }
 
@@ -704,22 +599,69 @@ pub fn library(span: f32) -> Vec<Model> {
         let lods = vec![(60.0, boulder(seed, 2, squash)), (260.0, boulder(seed, 1, squash))];
         out.push(model(name, lods, Some((0.52, 0.65)), 0.0));
     }
-    out.push(model("marker_post", vec![(160.0, marker_post())], Some((0.08, 0.95)), 0.95));
-    out.push(model("snow_pole", vec![(130.0, snow_pole())], Some((0.03, 2.1)), 0.97));
-    let bales = vec![(50.0, hay_bale(18)), (300.0, hay_bale(8))];
+    out.push(model(
+        "marker_post",
+        vec![(160.0, embedded(include_bytes!("../assets/models/marker_post.glb")))],
+        Some((0.08, 0.95)),
+        0.95,
+    ));
+    out.push(model(
+        "snow_pole",
+        vec![(130.0, embedded(include_bytes!("../assets/models/snow_pole.glb")))],
+        Some((0.03, 2.1)),
+        0.97,
+    ));
+    let bales = vec![
+        (50.0, embedded(include_bytes!("../assets/models/hay_bale.glb"))),
+        (300.0, hay_bale(8)),
+    ];
     out.push(model("hay_bale", bales, Some((0.62, 1.2)), 0.6));
-    let tires = vec![(40.0, tire_stack(14)), (250.0, tire_stack(6))];
+    let tires = vec![
+        (40.0, embedded(include_bytes!("../assets/models/tire_stack.glb"))),
+        (250.0, tire_stack(6)),
+    ];
     out.push(model("tire_stack", tires, Some((0.34, 1.05)), 0.4));
-    out.push(model("road_sign", vec![(260.0, road_sign())], Some((0.05, 2.6)), 0.9));
-    for (name, dir) in [("chevron_left", -1.0), ("chevron_right", 1.0)] {
-        out.push(model(name, vec![(220.0, chevron(dir))], Some((0.1, 1.45)), 0.9));
+    out.push(model(
+        "road_sign",
+        vec![(260.0, embedded(include_bytes!("../assets/models/road_sign.glb")))],
+        Some((0.05, 2.6)),
+        0.9,
+    ));
+    for (name, bytes) in [
+        ("chevron_left", include_bytes!("../assets/models/chevron_left.glb").as_slice()),
+        ("chevron_right", include_bytes!("../assets/models/chevron_right.glb").as_slice()),
+    ] {
+        out.push(model(name, vec![(220.0, embedded(bytes))], Some((0.1, 1.45)), 0.9));
     }
     for (name, material) in
         [("barrier_red", MaterialId::RedPaint), ("barrier_white", MaterialId::WhitePaint)]
     {
         out.push(model(name, vec![(300.0, barrier(material))], Some((0.5, 0.82)), 0.5));
     }
-    out.push(model("cone", vec![(120.0, cone())], Some((0.13, 0.5)), 0.97));
+    out.push(model(
+        "cone",
+        vec![(120.0, embedded(include_bytes!("../assets/models/cone.glb")))],
+        Some((0.13, 0.5)),
+        0.97,
+    ));
+    out.push(model(
+        "marshal_tent",
+        vec![(380.0, embedded(include_bytes!("../assets/models/marshal_tent.glb")))],
+        Some((1.2, 2.4)),
+        0.4,
+    ));
+    out.push(model(
+        "time_board",
+        vec![(240.0, embedded(include_bytes!("../assets/models/time_board.glb")))],
+        Some((0.2, 1.5)),
+        0.9,
+    ));
+    out.push(model(
+        "crowd_barrier",
+        vec![(260.0, embedded(include_bytes!("../assets/models/crowd_barrier.glb")))],
+        Some((0.35, 1.05)),
+        0.35,
+    ));
     out.push(model("start_arch", vec![(700.0, start_arch(span))], None, 0.0));
     out
 }

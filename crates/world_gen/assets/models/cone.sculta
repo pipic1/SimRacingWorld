@@ -1,0 +1,31 @@
+# Cone de signalisation rallye : socle lourd caoutchouc, fut rouge, bande blanche.
+# Hauteur 0.50 m, socle 0.36 x 0.36 m. Zero chevauchement entre pieces.
+
+# Socle carre chanfreine avec collerette de maintien
+_base_plan = fillet2d([
+  (-0.18, -0.18, 0.035),
+  ( 0.18, -0.18, 0.035),
+  ( 0.18,  0.18, 0.035),
+  (-0.18,  0.18, 0.035),
+], segs=3)
+_plinth = extrude2d(_base_plan, -0.02, 0.030)
+_collar = cone(0.145, 0.128, 0.030, segs=16, z0=0.028)
+base = _plinth | add(_collar) | mat("rubber", color=(0.09, 0.09, 0.10), roughness=0.88)
+
+# Partie basse rouge du fut (0.058 .. 0.198)
+cone_low = cone(0.126, 0.096, 0.140, segs=16, z0=0.058) | mat("red_paint", color=(0.88, 0.16, 0.08), roughness=0.4)
+
+# Bande reflechissante blanche (0.198 .. 0.328)
+band_white = cone(0.097, 0.069, 0.130, segs=16, z0=0.198) | mat("white_paint", color=(0.94, 0.94, 0.95), roughness=0.3)
+
+# Partie haute rouge avec sommet creux et levre arrondie (0.328 .. 0.500)
+cone_high = revolve([
+  (0.000, 0.328),
+  (0.068, 0.328),
+  (0.035, 0.488),
+  (0.039, 0.496),
+  (0.032, 0.502),
+  (0.023, 0.498),
+  (0.022, 0.460),
+  (0.000, 0.460),
+], segs=16) | mat("red_paint", color=(0.88, 0.16, 0.08), roughness=0.4)

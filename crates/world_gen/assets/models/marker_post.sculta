@@ -1,0 +1,27 @@
+# Balise de virage francaise (type J1) : socle caoutchouc, fut blanc, bague rouge, calotte.
+# Hauteur 0.95 m, rayon ~0.075 m.
+
+# Socle de scellement / collerette au sol
+base = revolve([
+  (0.000, -0.15),
+  (0.090, -0.15),
+  (0.095,  0.02),
+  (0.080,  0.05),
+  (0.000,  0.05),
+], segs=14) | mat("rubber", color=(0.09, 0.09, 0.10), roughness=0.85)
+
+# Fut principal blanc (legerement conique)
+shaft_low = cone(0.075, 0.070, 0.61, segs=14, z0=0.05) | mat("white_paint", color=(0.95, 0.95, 0.94), roughness=0.38)
+
+# Bande retroreflechissante rouge (legerement en retrait)
+ring_red = cone(0.069, 0.068, 0.15, segs=14, z0=0.66) | mat("red_paint", color=(0.86, 0.10, 0.08), roughness=0.32)
+
+# Calotte haute blanche bombee
+cap_top = revolve([
+  (0.000, 0.81),
+  (0.069, 0.81),
+  (0.067, 0.91),
+  (0.052, 0.942),
+  (0.025, 0.954),
+  (0.000, 0.956),
+], segs=14) | mat("white_paint", color=(0.95, 0.95, 0.94), roughness=0.38)

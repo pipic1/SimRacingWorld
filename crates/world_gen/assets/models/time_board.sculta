@@ -1,0 +1,36 @@
+# Panneau de chronometrage (depart/arrivee) + cellule photoelectrique sur trepied.
+# Face avant vers +Y dans Sculta -> -Z dans glTF. Zero intersection.
+
+# Socle lourd caoutchouc (z = -0.03 .. 0.025)
+base = cyl(0.24, 0.055, segs=12, z0=-0.03) | mat("rubber", color=(0.09, 0.09, 0.10), roughness=0.88)
+
+# Mat vertical metallique pose flush sur le socle + bras de cellule + bride
+_mast = cyl(0.028, 1.475, segs=10, z0=0.025)
+_arm = box(0.04, 0.18, 0.035, at=(0, 0.11, 0.72))
+_clamp = box(0.14, 0.042, 0.045, at=(0, -0.013, 1.24))
+stand = union([_mast, _arm, _clamp]) | mat("metal", color=(0.64, 0.66, 0.68), metallic=0.85, roughness=0.35)
+
+# Boitier cellule photoelectrique noire pose flush au bout du bras (y = 0.20 .. 0.30)
+_cell = box(0.09, 0.10, 0.09, at=(0, 0.25, 0.72))
+_lens = cyl(0.028, 0.03, segs=10, axis="y") | move(0, 0.315, 0.72)
+sensor = _cell | add(_lens) | mat("rubber", color=(0.08, 0.08, 0.09), roughness=0.5)
+
+# Panneau de controle chrono arrondi (rouge, y = 0.028 .. 0.056)
+_plate = extrude2d(fillet2d([
+  (-0.34, 1.04, 0.035),
+  ( 0.34, 1.04, 0.035),
+  ( 0.34, 1.46, 0.035),
+  (-0.34, 1.46, 0.035),
+], segs=3), 0.028, 0.056, plane="xz")
+board = _plate | mat("red_paint", color=(0.86, 0.10, 0.08), roughness=0.38)
+
+# Cadran d'affichage blanc (y = 0.056 .. 0.064)
+display = extrude2d(fillet2d([
+  (-0.29, 1.12, 0.02),
+  ( 0.29, 1.12, 0.02),
+  ( 0.29, 1.38, 0.02),
+  (-0.29, 1.38, 0.02),
+], segs=2), 0.056, 0.064, plane="xz") | mat("white_paint", color=(0.95, 0.95, 0.94), roughness=0.32)
+
+# Barre noire de lecture sur l'afficheur (y = 0.064 .. 0.069)
+clock_bar = box(0.38, 0.005, 0.06, at=(0, 0.0665, 1.25)) | mat("rubber", color=(0.08, 0.08, 0.09), roughness=0.6)

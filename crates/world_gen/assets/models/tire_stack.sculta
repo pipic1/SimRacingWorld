@@ -1,0 +1,14 @@
+# Pile de 5 pneus creux de protection en bord de speciale (<= 1500 triangles).
+# Rayon ~0.33 m, hauteur totale ~1.03 m, legerement decales comme une pile reelle.
+
+# Tore aplati en hauteur + flanc bombe : vrai pneu creux (genre 1, 14 x 8 x 2 = 224 tris/pneu)
+def tire(dx, dy) = torus(0.256, 0.076, segs=14, rings=8)
+  | scale(1.0, 1.0, 1.38)
+  | move(dx, dy, 0)
+  | mat("rubber", color=(0.08, 0.08, 0.09), roughness=0.9)
+
+t0 = tire( 0.000,  0.000) | align_z0(-0.015)
+t1 = tire( 0.022,  0.012) | on(t0)
+t2 = tire(-0.018,  0.024) | on(t1)
+t3 = tire( 0.015, -0.018) | on(t2)
+t4 = tire(-0.010,  0.008) | on(t3)

@@ -1,0 +1,28 @@
+# Botte de paille ronde couchee le long de X.
+# Longueur 1.20 m, rayon 0.60 m, centre a z = 0.58 m (legerement enfoncee dans le sol).
+
+# Profil de revolution autour de Z, puis bascule le long de X :
+# epaules arrondies, 3 gorges de ficelage, cuvettes centrales aux extremites.
+_bale_z = revolve([
+  (0.00, -0.56),
+  (0.16, -0.58),
+  (0.46, -0.60),
+  (0.56, -0.57),
+  (0.60, -0.49),
+  (0.605, -0.34),
+  (0.578, -0.30),
+  (0.605, -0.26),
+  (0.610, -0.04),
+  (0.582,  0.00),
+  (0.610,  0.04),
+  (0.605,  0.26),
+  (0.578,  0.30),
+  (0.605,  0.34),
+  (0.60,  0.49),
+  (0.56,  0.57),
+  (0.46,  0.60),
+  (0.16,  0.58),
+  (0.00,  0.56),
+], segs=20)
+
+hay_bale = _bale_z | rot(0, 90, 0) | move(0, 0, 0.58) | mat("straw", color=(0.76, 0.62, 0.30), roughness=0.92)

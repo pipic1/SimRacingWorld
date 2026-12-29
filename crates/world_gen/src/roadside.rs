@@ -13,7 +13,7 @@ const HAIRPIN: f32 = 20.0;
 pub const BARRIER: f32 = 1.2;
 
 /// Emprise réservée dans `site` : la végétation générée ensuite l'évite.
-pub fn furniture(site: &mut Site, start: f32) -> Vec<Placement> {
+pub fn furniture(site: &mut Site, start: f32, finish: f32) -> Vec<Placement> {
     let nodes = &site.relief.main.nodes;
     let mut out = Vec::new();
     for (bend, turn) in bends(nodes) {
@@ -43,7 +43,71 @@ pub fn furniture(site: &mut Site, start: f32) -> Vec<Placement> {
             put(site, node, side * l, "cone", heading(node.forward), &mut out);
         }
     }
+    // Zones de chronométrage (départ et arrivée en spéciale ouverte), dégagées de l'arche.
+    let lines = if site.relief.main.closed {
+        vec![start + 3.2]
+    } else {
+        vec![start + 3.2, (finish - 3.2).max(start + 10.0)]
+    };
+    for d in lines {
+        let Some(node) = nodes.iter().find(|n| n.dist >= d) else { continue };
+        let edge = node.half + site.relief.main.section.extra();
+        for side in [-1.0f32, 1.0] {
+            let yaw = heading(node.forward) + if side > 0.0 { -PI * 0.5 } else { PI * 0.5 };
+            put(site, node, side * (edge + 0.95), "time_board", yaw, &mut out);
+        }
+        // Tente commissaires sur le premier côté suffisamment plat.
+        for side in [-1.0f32, 1.0] {
+            if let Some(tent_node) = nodes.iter().find(|n| n.dist >= d + 2.8)
+                && put_tent(
+                    site,
+                    tent_node,
+                    side * (edge + 3.0),
+                    heading(tent_node.forward),
+                    &mut out,
+                )
+            {
+                break;
+            }
+        }
+    }
+    // Barrières de public le long de la zone de départ.
+    for k in 0..3 {
+        let d = start + 10.0 + k as f32 * 2.2;
+        let Some(node) = nodes.iter().find(|n| n.dist >= d) else { continue };
+        let edge = node.half + site.relief.main.section.extra();
+        let yaw = heading(node.forward) + PI * 0.5;
+        for side in [-1.0f32, 1.0] {
+            put(site, node, side * (edge + 1.4), "crowd_barrier", yaw, &mut out);
+        }
+    }
     out
+}
+
+fn put_tent(
+    site: &mut Site,
+    node: &Node,
+    lateral: f32,
+    yaw: f32,
+    out: &mut Vec<Placement>,
+) -> bool {
+    let sec = &site.relief.main.section;
+    let q = node.at(sec, lateral);
+    let p = [q[0], q[2]];
+    let Some(item) = free(site, p, 0.4, "marshal_tent", yaw) else { return false };
+    // Vérifie la planéité des 4 coins (tente 2,6 × 2,6 m).
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for (dx, dz) in [(-1.2, -1.2), (1.2, -1.2), (1.2, 1.2), (-1.2, 1.2)] {
+        let Some(h) = site.ground.hit(p[0] + dx, p[1] + dz) else { return false };
+        lo = lo.min(h.height);
+        hi = hi.max(h.height);
+    }
+    if hi - lo > 0.65 {
+        return false;
+    }
+    site.block([p[0] - 1.3, p[1] - 1.3], [p[0] + 1.3, p[1] + 1.3], 0.8);
+    out.push(item);
+    true
 }
 
 fn heading(forward: [f32; 2]) -> f32 {

@@ -1,0 +1,55 @@
+# Tente de chronometrage / commissaires de rallye (2.6 x 2.6 m, hauteur 2.87 m)
+# Zero intersection, zero coque flottante.
+
+S = 1.24
+LEG_H = 2.02
+
+# 4 pieds metalliques + platines d'ancrage au sol
+def leg(x, y) = cyl(0.032, LEG_H + 0.14, segs=8, z0=-0.14)
+  | add(cyl(0.085, 0.025, segs=8, z0=-0.01))
+  | move(x, y, 0)
+
+_legs = union([leg(-S, -S), leg(S, -S), leg(-S, S), leg(S, S)])
+
+# Traverses perimetrales hautes
+_beam_x = box(2.0 * S, 0.04, 0.05)
+_beam_y = box(0.04, 2.0 * S, 0.05)
+frame = union([
+  _legs,
+  _beam_x | move(0, -S, LEG_H - 0.025),
+  _beam_x | move(0,  S, LEG_H - 0.025),
+  _beam_y | move(-S, 0, LEG_H - 0.025),
+  _beam_y | move( S, 0, LEG_H - 0.025),
+]) | mat("metal", color=(0.64, 0.66, 0.68), metallic=0.82, roughness=0.35)
+
+# Pietement de table de chronometrage (coque unique)
+_t_leg = box(0.04, 0.04, 0.78, at=(0, 0, 0.37))
+_t_bar = box(1.40, 0.03, 0.04, at=(0, -0.34, 0.66))
+_t_side = box(0.03, 0.52, 0.04, at=(0, -0.34, 0.66))
+table_frame = union([
+  _t_leg | move(-0.68, -0.58, 0),
+  _t_leg | move( 0.68, -0.58, 0),
+  _t_leg | move(-0.68, -0.10, 0),
+  _t_leg | move( 0.68, -0.10, 0),
+  _t_side | move(-0.68, 0, 0),
+  _t_side | move( 0.68, 0, 0),
+  _t_bar,
+]) | mat("metal", color=(0.56, 0.58, 0.60), metallic=0.82, roughness=0.38)
+
+# Plateau de table blanc pose flush sur le pietement (z = 0.76 .. 0.805)
+desk = box(1.56, 0.64, 0.045, at=(0, -0.34, 0.7825)) | mat("white_paint", color=(0.94, 0.94, 0.92), roughness=0.45)
+
+# Toit pyramidal rouge avec bandeaux lateraux (valances)
+_roof = loft([
+  (LEG_H + 0.00, [(-1.32, -1.32), (1.32, -1.32), (1.32, 1.32), (-1.32, 1.32)]),
+  (LEG_H + 0.85, [(-0.08, -0.08), (0.08, -0.08), (0.08, 0.08), (-0.08, 0.08)]),
+])
+_val_x = box(2.64, 0.03, 0.24)
+_val_y = box(0.03, 2.64, 0.24)
+canopy = union([
+  _roof,
+  _val_x | move(0, -1.305, LEG_H - 0.10),
+  _val_x | move(0,  1.305, LEG_H - 0.10),
+  _val_y | move(-1.305, 0, LEG_H - 0.10),
+  _val_y | move( 1.305, 0, LEG_H - 0.10),
+]) | mat("red_paint", color=(0.82, 0.12, 0.10), roughness=0.65)
