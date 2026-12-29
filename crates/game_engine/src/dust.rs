@@ -5,12 +5,14 @@ use crate::Quality;
 use crate::camera::GameCamera;
 use crate::stage::{Stage, Tick};
 use crate::vehicle::Vehicle;
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat};
+use bevy::shader::ShaderRef;
 use track_core::SurfaceType;
 
 #[derive(Clone, Copy)]
@@ -35,19 +37,40 @@ pub struct Dust {
 #[derive(Component)]
 struct Cloud;
 
+/// Fondu à la rencontre du décor (voir `soft.wesl`).
+#[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
+struct Soft {}
+
+impl MaterialExtension for Soft {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://game_engine/soft.wesl".into()
+    }
+}
+
+type DustMaterial = ExtendedMaterial<StandardMaterial, Soft>;
+
 pub struct DustPlugin;
 
 impl Plugin for DustPlugin {
     fn build(&self, app: &mut App) {
-        let low = *app.world().resource::<Quality>() == Quality::Low;
+        embedded_asset!(app, "soft.wesl");
+        app.add_plugins(MaterialPlugin::<DustMaterial>::default());
         app.insert_resource(Dust {
             puffs: Vec::new(),
-            capacity: if low { 60 } else { 260 },
+            capacity: capacity(*app.world().resource::<Quality>()),
             owed: [0.0; 4],
             noise: 1,
         })
         .add_systems(Startup, spawn)
         .add_systems(Update, show.in_set(Tick::Show));
+    }
+}
+
+fn capacity(quality: Quality) -> usize {
+    match quality {
+        Quality::Low => 60,
+        Quality::Medium => 320,
+        Quality::High => 600,
     }
 }
 
@@ -115,7 +138,7 @@ fn spawn(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<DustMaterial>>,
 ) {
     // Tache douce : opacité décroissante depuis le centre.
     let n = 32;
@@ -136,14 +159,17 @@ fn spawn(
     commands.spawn((
         Cloud,
         Mesh3d(meshes.add(placeholder_mesh())),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(images.add(blob)),
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 1.0,
-            reflectance: 0.0,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
+        MeshMaterial3d(materials.add(DustMaterial {
+            base: StandardMaterial {
+                base_color_texture: Some(images.add(blob)),
+                alpha_mode: AlphaMode::Blend,
+                perceptual_roughness: 1.0,
+                reflectance: 0.0,
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            },
+            extension: Soft {},
         })),
         Transform::default(),
         Visibility::Hidden,
@@ -158,11 +184,13 @@ fn show(
     stage: Res<Stage>,
     frozen: Res<crate::stage::Frozen>,
     paused: Res<crate::menu::Paused>,
+    quality: Res<Quality>,
     mut dust: ResMut<Dust>,
     camera: Single<&Transform, (With<GameCamera>, Without<Cloud>)>,
     cloud: Single<(&Mesh3d, &mut Transform, &mut Visibility), With<Cloud>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
+    dust.capacity = capacity(*quality);
     if !frozen.0 && !paused.0 {
         dust.update(time.delta_secs().min(0.1), &stage.car);
     }

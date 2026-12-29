@@ -7,6 +7,7 @@
 
 use crate::Quality;
 use crate::camera::CameraRig;
+use crate::mud::{MudCoat, MudMaterial};
 use crate::shape::{Shape, sample};
 use crate::stage::{Stage, Tick};
 use crate::vehicle::{AXLE_FRONT, AXLE_REAR, WHEEL_RADIUS, wheel_mount};
@@ -44,18 +45,19 @@ struct GroundShade;
 #[derive(Component)]
 struct Headlight;
 
-/// Boue collée aux tôles : opacité selon la distance parcourue hors bitume.
+/// Boue collée aux tôles, zone par zone, selon la distance parcourue hors bitume.
 #[derive(Resource)]
 struct Mud {
-    coat: Handle<StandardMaterial>,
-    /// Angle des roues déjà pris en compte et quantité de boue, de 0 à 1.
-    angle: f32,
-    amount: f32,
-    shown: f32,
+    coat: Handle<MudMaterial>,
+    /// Angle de chaque roue déjà pris en compte.
+    angles: [f32; 4],
+    /// Encrassement de 0 à 1 : avant, arrière, flancs, hayon.
+    levels: Vec4,
+    shown: Vec4,
 }
 
-/// Distance sur piste donnant une voiture entièrement crottée (m).
-const MUD_DISTANCE: f32 = 5000.0;
+/// Distance sur piste donnant une zone entièrement crottée (m).
+const MUD_DISTANCE: f32 = 4000.0;
 
 #[derive(Resource)]
 struct Lamps {
@@ -168,6 +170,7 @@ fn spawn(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut muds: ResMut<Assets<MudMaterial>>,
 ) {
     let paint = materials.add(StandardMaterial {
         base_color_texture: Some(images.add(livery())),
@@ -245,21 +248,29 @@ fn spawn(
     for (mesh, material) in parts {
         commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), ChildOf(body)));
     }
-    let coat = materials.add(StandardMaterial {
-        base_color: Color::srgba(1.0, 1.0, 1.0, 0.0),
-        base_color_texture: Some(images.add(mud_image())),
-        perceptual_roughness: 0.95,
-        reflectance: 0.15,
-        alpha_mode: AlphaMode::Blend,
-        depth_bias: 4.0,
-        ..default()
+    let coat = muds.add(MudMaterial {
+        base: StandardMaterial {
+            base_color_texture: Some(images.add(mud_image())),
+            perceptual_roughness: 0.92,
+            reflectance: 0.15,
+            alpha_mode: AlphaMode::Blend,
+            depth_bias: 4.0,
+            ..default()
+        },
+        extension: MudCoat::default(),
     });
-    commands.insert_resource(Mud { coat: coat.clone(), angle: 0.0, amount: 0.0, shown: 0.0 });
+    commands.insert_resource(Mud {
+        coat: coat.clone(),
+        angles: [0.0; 4],
+        levels: Vec4::ZERO,
+        shown: Vec4::ZERO,
+    });
     for mesh in [hull(false), cabin.0] {
         let mesh = meshes.add(mesh);
-        for material in [&paint, &lining, &coat] {
+        for material in [&paint, &lining] {
             commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), ChildOf(body)));
         }
+        commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(coat.clone()), ChildOf(body)));
     }
     commands.spawn((
         Mesh3d(meshes.add(cabin.1)),
@@ -361,25 +372,36 @@ fn spawn(
     }
 }
 
-/// Le pinceau suit les roues : terre et gravier salissent, l'herbe mouillée un peu.
-fn soil(stage: Res<Stage>, mut mud: ResMut<Mud>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    let wheel = &stage.car.wheels[3];
-    let run = (wheel.angle - mud.angle).abs() * WHEEL_RADIUS;
-    mud.angle = wheel.angle;
-    let rate = match wheel.surface {
-        SurfaceType::Gravel | SurfaceType::Dirt => 1.0,
-        SurfaceType::Grass => 0.4,
-        _ => 0.0,
-    };
-    // Une remise à zéro des roues n'est pas une distance parcourue.
-    if run < 2000.0 {
-        mud.amount += (1.0 - mud.amount) * (run * rate * 2.5 / MUD_DISTANCE).min(1.0);
+/// La boue suit les roues : terre et gravier salissent, l'herbe un peu ; le patinage et
+/// la vitesse projettent davantage.
+fn soil(stage: Res<Stage>, mut mud: ResMut<Mud>, mut materials: ResMut<Assets<MudMaterial>>) {
+    let car = &stage.car;
+    let mut gain = [0.0f32; 4];
+    for (i, wheel) in car.wheels.iter().enumerate() {
+        let run = (wheel.angle - mud.angles[i]).abs() * WHEEL_RADIUS;
+        mud.angles[i] = wheel.angle;
+        let rate = match wheel.surface {
+            SurfaceType::Dirt => 1.3,
+            SurfaceType::Gravel => 1.0,
+            SurfaceType::Grass => 0.4,
+            SurfaceType::Asphalt => 0.0,
+        };
+        // Une remise à zéro des roues n'est pas une distance parcourue.
+        if run < 50.0 {
+            gain[i] = run * rate * (1.0 + 0.15 * wheel.slip_speed.min(12.0)) / MUD_DISTANCE;
+        }
     }
-    if (mud.amount - mud.shown).abs() > 0.01
+    let fast = (car.vel.length() / 30.0).min(1.0);
+    let front = gain[0] + gain[1];
+    let rear = gain[2] + gain[3];
+    let step = vec4(front * 1.2, rear * 2.0, (front + rear) * 0.9, rear * (0.4 + 1.4 * fast));
+    let levels = mud.levels;
+    mud.levels = levels + (Vec4::ONE - levels) * step.min(Vec4::ONE);
+    if mud.levels.distance(mud.shown) > 0.01
         && let Some(mut m) = materials.get_mut(&mud.coat)
     {
-        mud.shown = mud.amount;
-        m.base_color = Color::srgba(1.0, 1.0, 1.0, mud.amount);
+        mud.shown = mud.levels;
+        m.extension.params.levels = mud.levels;
     }
 }
 

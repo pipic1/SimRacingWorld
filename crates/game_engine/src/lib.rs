@@ -29,6 +29,8 @@ mod stage;
 mod telemetry;
 mod vehicle;
 
+mod debris;
+mod mud;
 mod tarmac;
 
 pub use camera::CameraKind;
@@ -107,15 +109,14 @@ pub fn run(options: Options) -> AppExit {
     .insert_resource(GlobalAmbientLight::NONE)
     .add_plugins((
         loading::LoadingPlugin { project: options.project, watch: options.watch },
-        foliage::FoliagePlugin,
-        ground::GroundPlugin,
-        tarmac::TarmacPlugin,
+        // Matières et effets : Bevy limite la longueur d'une liste d'extensions.
+        (foliage::FoliagePlugin, ground::GroundPlugin, tarmac::TarmacPlugin, mud::MudPlugin),
+        (dust::DustPlugin, debris::DebrisPlugin),
         scene::ScenePlugin,
         stage::StagePlugin { autopilot: options.autopilot },
         camera::CameraPlugin { kind: options.camera },
         input::InputPlugin,
         car::CarPlugin,
-        dust::DustPlugin,
         (marks::MarksPlugin, guide::GuidePlugin),
         ghost::GhostPlugin,
         audio::AudioPlugin { enabled: !shooting },
