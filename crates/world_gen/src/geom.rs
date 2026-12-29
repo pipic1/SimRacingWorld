@@ -205,8 +205,8 @@ impl MeshData {
         }
     }
 
-    /// Tronc de cône sans fond entre deux points.
-    pub fn push_cone(&mut self, a: V3, b: V3, ra: f32, rb: f32, sides: u32, tile: f32, c: V3) {
+    /// Tronc de cône sans fond entre deux points, texture répétée tous les mètres.
+    pub fn push_cone(&mut self, a: V3, b: V3, ra: f32, rb: f32, sides: u32, c: V3) {
         let axis = normalize(sub(b, a));
         let side = normalize(cross(
             axis,
@@ -215,12 +215,12 @@ impl MeshData {
         let up = cross(side, axis);
         let base = self.positions.len() as u32;
         let len = dot(sub(b, a), sub(b, a)).sqrt();
-        let around = (std::f32::consts::TAU * ra / tile).round().max(1.0);
+        let around = (std::f32::consts::TAU * ra).round().max(1.0);
         for k in 0..=sides {
             let t = k as f32 / sides as f32;
             let (s, co) = (t * std::f32::consts::TAU).sin_cos();
             let n = add(scale(side, co), scale(up, s));
-            for (p, r, v) in [(a, ra, 0.0), (b, rb, len / tile)] {
+            for (p, r, v) in [(a, ra, 0.0), (b, rb, len)] {
                 self.push_vertex(&Vertex { p: add(p, scale(n, r)), n, uv: [t * around, -v], c });
             }
         }

@@ -20,7 +20,7 @@ pub struct LandCover {
     pub forests: Vec<Polygon>,
 }
 
-pub fn nearby<'a>(polys: &'a [Polygon], min: V2, margin: f32) -> Vec<&'a Polygon> {
+pub fn nearby(polys: &[Polygon], min: V2, margin: f32) -> Vec<&Polygon> {
     let lo = [min[0] - margin, min[1] - margin];
     let hi = [min[0] + CHUNK_SIZE + margin, min[1] + CHUNK_SIZE + margin];
     polys.iter().filter(|p| p.overlaps(lo, hi)).collect()

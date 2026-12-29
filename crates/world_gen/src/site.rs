@@ -8,12 +8,19 @@ use std::collections::HashMap;
 
 const BIN: f32 = 16.0;
 
+/// Segment épaissi occupé par une barrière.
+struct Strip {
+    a: V2,
+    b: V2,
+    radius: f32,
+}
+
 pub struct Site<'a> {
     pub relief: &'a Relief<'a>,
     pub ground: &'a GroundIndex,
     buildings: Vec<&'a Polygon>,
     building_bins: HashMap<(i32, i32), Vec<u32>>,
-    barriers: HashMap<(i32, i32), Vec<(V2, V2, f32)>>,
+    barriers: HashMap<(i32, i32), Vec<Strip>>,
 }
 
 fn cells(min: V2, max: V2, margin: f32) -> impl Iterator<Item = (i32, i32)> {
@@ -91,7 +98,7 @@ impl<'a> Site<'a> {
         let min = [a[0].min(b[0]), a[1].min(b[1])];
         let max = [a[0].max(b[0]), a[1].max(b[1])];
         for c in cells(min, max, radius + 1.5) {
-            self.barriers.entry(c).or_default().push((a, b, radius));
+            self.barriers.entry(c).or_default().push(Strip { a, b, radius });
         }
     }
 
@@ -101,7 +108,7 @@ impl<'a> Site<'a> {
             .get(&bin(p))
             .into_iter()
             .flatten()
-            .map(|(a, b, r)| seg_dist(p, *a, *b).0 - r)
+            .map(|s| seg_dist(p, s.a, s.b).0 - s.radius)
             .fold(1.5, f32::min)
     }
 }

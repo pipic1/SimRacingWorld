@@ -8,6 +8,7 @@ use crate::terrain::{LandCover, nearby};
 use crate::{CHUNK_SIZE, Collider, ColliderShape, Instance, InstanceBatch, Marker, World};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
+use std::f32::consts::TAU;
 use track_core::{LeafKind, PropKind, TrackProject};
 
 /// Arbres au plus dans un monde.
@@ -85,7 +86,7 @@ pub fn trees(site: &Site, cover: &LandCover, leaves: &[LeafKind], single: &[V2])
             out.push(Placement {
                 model: BROADLEAVES[(rng.unit() * 3.0) as usize],
                 pos: [p[0], g.height, p[1]],
-                yaw: rng.range(0.0, 6.28),
+                yaw: rng.range(0.0, TAU),
                 scale: rng.range(0.7, 1.1),
             });
         }
@@ -204,7 +205,7 @@ fn scatter(
             item: Placement {
                 model,
                 pos: [p[0], g.height - 0.05, p[1]],
-                yaw: r.range(0.0, 6.28),
+                yaw: r.range(0.0, TAU),
                 scale: size * r.range(0.75, 1.3),
             },
             dist: d,
@@ -256,12 +257,12 @@ pub fn verges(site: &Site) -> Vec<Placement> {
             for _ in 0..count {
                 let o = 0.35 + 11.0 * rng.unit().powi(2);
                 let model = if rng.unit() < 0.65 { "grass_a" } else { "grass_b" };
-                let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, 6.28));
+                let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
                 put(model, node.half + o, along, yaw, rng.range(0.65, 1.25), 0.0);
             }
             if rng.unit() < 0.012 {
                 let model = if rng.unit() < 0.5 { "rock_a" } else { "rock_b" };
-                let (l, yaw) = (edge + rng.range(1.2, 6.0), rng.range(0.0, 6.28));
+                let (l, yaw) = (edge + rng.range(1.2, 6.0), rng.range(0.0, TAU));
                 put(model, l, 0.0, yaw, rng.range(0.5, 1.5), 0.6);
             }
             let heading = -node.forward[0].atan2(-node.forward[1]);

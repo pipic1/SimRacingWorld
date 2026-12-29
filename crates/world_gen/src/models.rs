@@ -63,14 +63,13 @@ fn conifer(s: &Conifer, seed: u64, detail: usize) -> Parts {
     let r0 = s.height * 0.014 + 0.04;
     let sides = if detail == 0 { 7 } else { 4 };
     let bark = [0.9, 0.86, 0.82];
-    trunk.push_cone([0.0, -0.4, 0.0], [0.0, s.height * 0.45, 0.0], r0, r0 * 0.6, sides, 1.0, bark);
+    trunk.push_cone([0.0, -0.4, 0.0], [0.0, s.height * 0.45, 0.0], r0, r0 * 0.6, sides, bark);
     trunk.push_cone(
         [0.0, s.height * 0.45, 0.0],
         [0.0, s.height * 0.97, 0.0],
         r0 * 0.6,
         0.02,
         sides,
-        1.0,
         bark,
     );
     let whorls = if detail == 0 { s.whorls } else { s.whorls * 5 / 10 };
@@ -174,7 +173,7 @@ fn conifer_far(s: &Conifer) -> Parts {
     let mut parts = vec![(MaterialId::Needles, leaf)];
     if s.bare > 0.2 {
         let mut trunk = MeshData::default();
-        trunk.push_cone([0.0, -0.3, 0.0], [0.0, s.height * 0.6, 0.0], 0.24, 0.1, 3, 1.0, [0.9; 3]);
+        trunk.push_cone([0.0, -0.3, 0.0], [0.0, s.height * 0.6, 0.0], 0.24, 0.1, 3, [0.9; 3]);
         parts.push((MaterialId::Bark, trunk));
     }
     parts
@@ -199,7 +198,7 @@ fn broadleaf(s: &Broadleaf, seed: u64, detail: usize) -> Parts {
     let r0 = s.height * 0.02 + 0.05;
     let fork = [rng.range(-0.2, 0.2), (s.height - 1.7 * ry).max(1.2), rng.range(-0.2, 0.2)];
     let sides = if detail == 0 { 8 } else { 4 };
-    trunk.push_cone([0.0, -0.4, 0.0], fork, r0, r0 * 0.72, sides, 1.0, s.bark);
+    trunk.push_cone([0.0, -0.4, 0.0], fork, r0, r0 * 0.72, sides, s.bark);
     // Lobes répartis en spirale sur l'ellipsoïde du houppier.
     let lobes: Vec<(V3, f32)> = (0..s.lobes)
         .map(|k| {
@@ -212,7 +211,7 @@ fn broadleaf(s: &Broadleaf, seed: u64, detail: usize) -> Parts {
         })
         .collect();
     for (c, _) in lobes.iter().take(if detail == 0 { s.lobes } else { 3 }) {
-        trunk.push_cone(fork, *c, r0 * 0.5, 0.03, if detail == 0 { 5 } else { 3 }, 1.0, s.bark);
+        trunk.push_cone(fork, *c, r0 * 0.5, 0.03, if detail == 0 { 5 } else { 3 }, s.bark);
     }
     let (count, size) =
         if detail == 0 { (s.cards, s.size) } else { (s.cards * 36 / 100, s.size * 1.45) };
@@ -250,15 +249,7 @@ fn broadleaf(s: &Broadleaf, seed: u64, detail: usize) -> Parts {
 fn broadleaf_far(s: &Broadleaf) -> Parts {
     let (mut trunk, mut leaf) = (MeshData::default(), MeshData::default());
     let [rx, ry] = s.crown;
-    trunk.push_cone(
-        [0.0, -0.3, 0.0],
-        [0.0, s.height - ry, 0.0],
-        s.height * 0.022,
-        0.08,
-        3,
-        1.0,
-        s.bark,
-    );
+    trunk.push_cone([0.0, -0.3, 0.0], [0.0, s.height - ry, 0.0], s.height * 0.022, 0.08, 3, s.bark);
     for k in 0..3 {
         let a = k as f32 * PI / 3.0 + 0.3;
         let r = [a.cos() * rx * 2.25, 0.0, a.sin() * rx * 2.25];
@@ -334,12 +325,19 @@ fn hedge(seed: u64, cards: usize) -> Parts {
         let (a, b) = (ring[i], ring[i + 1]);
         let n = normalize([0.0, 0.35 + (b[0] - a[0]).abs(), (a[0] + b[0]) * 0.9]);
         let v = |x: f32, p: V2, uv: V2| Vertex { p: [x, p[1], p[0]], n, uv, c: dark };
-        leaf.push_fan(&[
-            v(-1.05, a, [0.3, 0.68]),
-            v(1.05, a, [0.7, 0.68]),
-            v(1.05, b, [0.7, 0.32]),
-            v(-1.05, b, [0.3, 0.32]),
-        ]);
+        let height = (b[0] - a[0]).hypot(b[1] - a[1]) * 0.2;
+        for k in 0..3 {
+            // Motif en miroir d'un panneau à l'autre.
+            let (x0, x1) = (-1.05 + k as f32 * 0.7, -0.35 + k as f32 * 0.7);
+            let (u0, u1) = if k % 2 == 0 { (0.38, 0.62) } else { (0.62, 0.38) };
+            let (v0, v1) = (0.5 + height * 0.5, 0.5 - height * 0.5);
+            leaf.push_fan(&[
+                v(x0, a, [u0, v0]),
+                v(x1, a, [u1, v0]),
+                v(x1, b, [u1, v1]),
+                v(x0, b, [u0, v1]),
+            ]);
+        }
     }
     for k in 0..cards {
         let x = lerp(-0.95, 0.95, (k as f32 + 0.5) / cards as f32) + rng.range(-0.1, 0.1);
@@ -466,7 +464,7 @@ fn disc(mesh: &mut MeshData, c: V3, axis: V3, r: f32, sides: usize, tint: V3) {
 fn hay_bale(sides: u32) -> Parts {
     let mut m = MeshData::default();
     let (a, b) = ([-0.6, 0.58, 0.0], [0.6, 0.58, 0.0]);
-    m.push_cone(a, b, 0.6, 0.6, sides, 1.0, [1.0; 3]);
+    m.push_cone(a, b, 0.6, 0.6, sides, [1.0; 3]);
     disc(&mut m, a, [-1.0, 0.0, 0.0], 0.6, sides as usize, [0.85; 3]);
     disc(&mut m, b, [1.0, 0.0, 0.0], 0.6, sides as usize, [0.85; 3]);
     vec![(MaterialId::Straw, m)]
@@ -479,9 +477,9 @@ fn tire_stack(sides: u32) -> Parts {
         let y = k as f32 * 0.21;
         let shift = [0.03 * (k as f32 * 2.1).sin(), 0.0, 0.03 * (k as f32 * 1.3).cos()];
         let at = |h: f32| add(shift, [0.0, y + h, 0.0]);
-        m.push_cone(at(0.0), at(0.04), 0.28, 0.33, sides, 1.0, band);
-        m.push_cone(at(0.04), at(0.165), 0.33, 0.33, sides, 1.0, band);
-        m.push_cone(at(0.165), at(0.205), 0.33, 0.28, sides, 1.0, band);
+        m.push_cone(at(0.0), at(0.04), 0.28, 0.33, sides, band);
+        m.push_cone(at(0.04), at(0.165), 0.33, 0.33, sides, band);
+        m.push_cone(at(0.165), at(0.205), 0.33, 0.28, sides, band);
     }
     disc(&mut m, [0.0, 1.045, 0.0], [0.0, 1.0, 0.0], 0.28, sides as usize, [0.4; 3]);
     vec![(MaterialId::Rubber, m)]
@@ -491,7 +489,7 @@ fn tire_stack(sides: u32) -> Parts {
 fn road_sign() -> Parts {
     let (mut metal, mut white, mut red) =
         (MeshData::default(), MeshData::default(), MeshData::default());
-    metal.push_cone([0.0, -0.4, 0.0], [0.0, 2.55, 0.0], 0.03, 0.03, 6, 1.0, [0.8; 3]);
+    metal.push_cone([0.0, -0.4, 0.0], [0.0, 2.55, 0.0], 0.03, 0.03, 6, [0.8; 3]);
     let tri = |r: f32, z: f32| -> [V3; 3] {
         std::array::from_fn(|k| {
             let a = PI * 0.5 + k as f32 * TAU / 3.0;
@@ -540,9 +538,9 @@ fn start_arch(span: f32) -> Parts {
 /// Balise de virage : fût blanc et bague rouge.
 fn marker_post() -> Parts {
     let (mut white, mut red) = (MeshData::default(), MeshData::default());
-    white.push_cone([0.0, -0.2, 0.0], [0.0, 0.68, 0.0], 0.075, 0.07, 7, 1.0, [0.95; 3]);
-    red.push_cone([0.0, 0.68, 0.0], [0.0, 0.8, 0.0], 0.072, 0.072, 7, 1.0, [1.0; 3]);
-    white.push_cone([0.0, 0.8, 0.0], [0.0, 0.95, 0.0], 0.07, 0.066, 7, 1.0, [0.95; 3]);
+    white.push_cone([0.0, -0.2, 0.0], [0.0, 0.68, 0.0], 0.075, 0.07, 7, [0.95; 3]);
+    red.push_cone([0.0, 0.68, 0.0], [0.0, 0.8, 0.0], 0.072, 0.072, 7, [1.0; 3]);
+    white.push_cone([0.0, 0.8, 0.0], [0.0, 0.95, 0.0], 0.07, 0.066, 7, [0.95; 3]);
     disc(&mut white, [0.0, 0.95, 0.0], [0.0, 1.0, 0.0], 0.066, 7, [0.95; 3]);
     vec![(MaterialId::WhitePaint, white), (MaterialId::RedPaint, red)]
 }
@@ -554,7 +552,7 @@ fn snow_pole() -> Parts {
         let y = k as f32 * 0.35;
         let mesh = if k % 2 == 0 { &mut white } else { &mut red };
         let low = if k == 0 { -0.3 } else { y };
-        mesh.push_cone([0.0, low, 0.0], [0.0, y + 0.35, 0.0], 0.028, 0.028, 5, 1.0, [0.95; 3]);
+        mesh.push_cone([0.0, low, 0.0], [0.0, y + 0.35, 0.0], 0.028, 0.028, 5, [0.95; 3]);
     }
     disc(&mut red, [0.0, 2.1, 0.0], [0.0, 1.0, 0.0], 0.028, 5, [1.0; 3]);
     vec![(MaterialId::WhitePaint, white), (MaterialId::RedPaint, red)]
