@@ -230,7 +230,7 @@ fn asphalt(size: u32, seed: u64) -> Canvas {
         let net = worley(seed ^ 7, u + 0.035 * du, v + 0.035 * dv, 5, 5, 1.0);
         let zone = smoothstep(0.02, 0.3, cloud(seed ^ 8, u, v, 3, 3));
         let crack = smoothstep(0.02, 0.006, net.edge()) * zone;
-        c = shade(c, 1.0 - 0.55 * crack);
+        c = shade(c, 1.0 - 0.34 * crack);
         h -= 0.006 * crack;
         Texel::new(c, h, 0.93 - 0.1 * worn * stone)
     })
@@ -597,7 +597,7 @@ fn grass_blades(size: u32, seed: u64) -> Canvas {
         let x = 0.5 + rng.range(-0.44, 0.44) * rng.range(0.5, 1.0);
         let lean = (x - 0.5) * 0.9 + rng.range(-0.3, 0.3);
         let dry = rng.unit() < 0.22;
-        let c = if dry { [0.55, 0.5, 0.31] } else { [0.33, 0.385, 0.165] };
+        let c = if dry { [0.5, 0.48, 0.28] } else { [0.285, 0.385, 0.155] };
         let k = lerp(0.72, 1.1, layer) * rng.range(0.85, 1.15);
         let reach = 0.92 * (1.0 - 0.75 * (x - 0.5).abs() * 2.0);
         canvas.blade(

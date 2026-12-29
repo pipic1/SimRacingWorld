@@ -264,7 +264,7 @@ impl<'a> Tint<'a> {
         let fine = fbm(self.seed ^ 6, p[0] / 6.0, p[1] / 6.0, 0, 2);
         let dry = (self.dryness + 0.35 * broad + 0.1 * fine).clamp(0.0, 1.0);
         let light = 0.95 + 0.12 * fine + 0.12 * broad;
-        let mut c = [lerp(0.8, 1.9, dry), lerp(1.05, 1.3, dry), lerp(0.9, 1.15, dry)];
+        let mut c = [lerp(0.84, 1.9, dry), lerp(1.0, 1.28, dry), lerp(0.9, 1.15, dry)];
         if depth(&self.meadows, p) > 0.0 {
             c = [c[0] * 1.08, c[1] * 1.1, c[2] * 0.95];
         }

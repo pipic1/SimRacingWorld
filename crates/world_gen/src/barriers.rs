@@ -125,6 +125,7 @@ impl Barriers<'_, '_> {
                         && self.site.main_outside(p) > gap - 0.2
                         && self.site.road_outside(p) > 2.5
                         && self.site.building(p) > 1.2
+                        && self.site.barrier(p) > 0.2
                         && self.site.stream(p) > 0.5;
                     let y = self.site.ground.terrain(p[0], p[1]).map(|g| g.height);
                     next = y.filter(|_| fits).map(|y| (kind, Post { p, y }));

@@ -11,7 +11,7 @@ use track_core::{ShoulderKind, SurfaceType};
 /// Débord et chute de la jupe qui plonge sous le terrain.
 const SKIRT: [f32; 2] = [0.45, 0.6];
 /// Soulèvement des routes secondaires au-dessus du terrain.
-pub const LIFT: f32 = 0.05;
+pub const LIFT: f32 = 0.06;
 
 pub fn material_of(s: SurfaceType) -> MaterialId {
     match s {

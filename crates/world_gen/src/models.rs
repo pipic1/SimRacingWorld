@@ -73,7 +73,7 @@ fn conifer(s: &Conifer, seed: u64, detail: usize) -> Parts {
         1.0,
         bark,
     );
-    let whorls = if detail == 0 { s.whorls } else { s.whorls * 6 / 10 };
+    let whorls = if detail == 0 { s.whorls } else { s.whorls * 5 / 10 };
     for w in 0..whorls {
         let t = w as f32 / whorls as f32;
         let y = s.height * lerp(s.bare, 0.965, t.powf(0.92));
@@ -142,6 +142,16 @@ fn conifer(s: &Conifer, seed: u64, detail: usize) -> Parts {
             [s.tint; 2],
         );
     }
+    // Silhouette sombre au cœur : pas de jour entre les étages de branches.
+    let low = s.height * s.bare + 0.3;
+    for k in 0..3 {
+        let a = k as f32 * PI / 3.0 + 0.4;
+        let w = s.radius * 1.55;
+        let n = normalize([-a.sin() * 0.3, 1.0, a.cos() * 0.3]);
+        let up = [0.0, s.height * 0.95 - low, 0.0];
+        let dark = [scale(s.tint, 0.3), scale(s.tint, 0.55)];
+        card(&mut leaf, [0.0, low, 0.0], [a.cos() * w, 0.0, a.sin() * w], up, n, dark);
+    }
     vec![(MaterialId::Bark, trunk), (MaterialId::Needles, leaf)]
 }
 
@@ -205,7 +215,7 @@ fn broadleaf(s: &Broadleaf, seed: u64, detail: usize) -> Parts {
         trunk.push_cone(fork, *c, r0 * 0.5, 0.03, if detail == 0 { 5 } else { 3 }, 1.0, s.bark);
     }
     let (count, size) =
-        if detail == 0 { (s.cards, s.size) } else { (s.cards * 3 / 10, s.size * 1.65) };
+        if detail == 0 { (s.cards, s.size) } else { (s.cards * 36 / 100, s.size * 1.45) };
     for k in 0..count {
         let (c, r) = lobes[k % lobes.len()];
         // Direction uniforme sur la sphère.
@@ -263,6 +273,11 @@ fn broadleaf_far(s: &Broadleaf) -> Parts {
             [scale(s.tint, 0.6), scale(s.tint, 1.02)],
         );
     }
+    // Carte horizontale : le houppier reste plein vu de haut.
+    let w = rx * 2.1;
+    let y = s.height - ry * 0.9;
+    let tint = [scale(s.tint, 0.95); 2];
+    card(&mut leaf, [0.0, y, w * 0.5], [w, 0.0, 0.0], [0.0, 0.0, -w], [0.0, 1.0, 0.0], tint);
     vec![(MaterialId::Bark, trunk), (MaterialId::Leaves, leaf)]
 }
 
@@ -301,7 +316,7 @@ fn tuft(seed: u64, count: usize, size: V2) -> Parts {
             [a.cos() * w, 0.0, a.sin() * w],
             up,
             [0.0, 1.0, 0.0],
-            [[0.62; 3], [1.12; 3]],
+            [[0.6; 3], [0.98; 3]],
         );
     }
     vec![(MaterialId::GrassBlades, leaf)]
@@ -558,10 +573,10 @@ pub fn library(span: f32) -> Vec<Model> {
         tint,
     };
     let conifers = [
-        ("spruce_a", c(17.0, 2.9, 0.07, 17, 0.42, 0.92, [0.92, 0.95, 0.9])),
-        ("spruce_b", c(12.5, 2.4, 0.03, 14, 0.36, 0.85, [1.05, 1.08, 0.95])),
-        ("fir", c(20.0, 3.3, 0.14, 18, 0.18, 0.78, [0.85, 0.92, 0.95])),
-        ("pine", c(15.0, 3.4, 0.52, 9, 0.02, 0.45, [1.2, 1.2, 0.95])),
+        ("spruce_a", c(17.0, 2.9, 0.06, 24, 0.55, 0.92, [0.92, 0.95, 0.9])),
+        ("spruce_b", c(12.5, 2.4, 0.02, 20, 0.5, 0.85, [1.05, 1.08, 0.95])),
+        ("fir", c(20.0, 3.3, 0.12, 25, 0.3, 0.8, [0.85, 0.92, 0.95])),
+        ("pine", c(15.0, 3.4, 0.5, 12, 0.08, 0.45, [1.2, 1.2, 0.95])),
     ];
     for (k, (name, s)) in conifers.iter().enumerate() {
         let seed = 100 + k as u64;

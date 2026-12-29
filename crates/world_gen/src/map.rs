@@ -1,6 +1,6 @@
 //! Prépare les éléments cartographiques : routes secondaires, eau, occupation du sol.
 
-use crate::geom::{Polygon, V2, dist2, lerp};
+use crate::geom::{Polygon, V2, dist2, lerp, smoothstep};
 use crate::path::{Node, Path, Section};
 use crate::relief::{Lake, Relief};
 use crate::terrain::LandCover;
@@ -123,7 +123,7 @@ impl MapData {
             }
         }
         for (pts, width, surface) in &self.roads {
-            let line = resample(&smooth(pts), 2.0);
+            let line = resample(&smooth(pts), 1.5);
             // La spéciale emprunte souvent une route de la carte : ne pas la doubler.
             let doubled = |i: usize| {
                 let p = line[i];
@@ -144,7 +144,16 @@ impl MapData {
                 if end - start >= 5 {
                     let run = &line[start..end];
                     let raw: Vec<f32> = run.iter().map(|p| relief.natural(p[0], p[1])).collect();
-                    let y = average(&average(&raw, 5), 5);
+                    let mut y = average(&average(&raw, 7), 7);
+                    // Rejoint progressivement l'altitude de la spéciale au carrefour.
+                    for (y, p) in y.iter_mut().zip(run) {
+                        if let Some(h) = relief.main.nearest(*p, 45.0) {
+                            let edge = h.node.half + relief.main.section.shoulder;
+                            let l = h.lateral.clamp(-edge, edge);
+                            let level = h.node.pos[1] + h.node.drop(&relief.main.section, l);
+                            *y = lerp(level, *y, smoothstep(edge + 2.0, 42.0, h.gap));
+                        }
+                    }
                     let sec = Section { crown: 0.015, shoulder: 0.0, ditch: false };
                     relief.roads.push(Path::from_points(run, &y, width * 0.5, *surface, sec));
                 }

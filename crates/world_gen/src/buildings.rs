@@ -155,10 +155,10 @@ pub fn build(
         }
         let low = heights.iter().copied().fold(f32::MAX, f32::min);
         let high = heights.iter().copied().fold(f32::MIN, f32::max);
-        let floor = high + 0.15;
+        let floor = lerp(low, high, 0.7) + 0.15;
         let span = rect.as_ref().map_or(3.0, |r| r.half[1]);
         let rise = if b.roof == RoofKind::Flat { 0.0 } else { (span * 0.75).clamp(0.8, 5.0) };
-        let eaves = floor + (b.height - rise * 0.8).max(2.6);
+        let eaves = (floor + (b.height - rise * 0.8).max(2.6)).max(high + 2.0);
         let mid = [(b.ring.min[0] + b.ring.max[0]) * 0.5, (b.ring.min[1] + b.ring.max[1]) * 0.5];
         let mut site = Site { bank, chunk: chunk_of(mid[0], mid[1]) };
 

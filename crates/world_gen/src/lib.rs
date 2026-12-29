@@ -34,7 +34,7 @@ use map::MapData;
 use path::{Path, Section};
 use relief::Relief;
 use site::Site;
-use track_core::{Centerline, SurfaceType, TrackProject};
+use track_core::{Centerline, SurfaceType, TrackProject, TrackSample};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GenError {
@@ -86,6 +86,15 @@ pub fn generate(project: &TrackProject) -> Result<World, GenError> {
         map.buildings.into_iter().filter(|b| buildings::usable(&relief, b)).collect();
     buildings::build(&houses, &ground_index, project.seed, &mut bank, &mut colliders);
     let mut site = Site::new(&relief, &ground_index, houses.iter().map(|b| &b.ring).collect());
+    // Passage libre des arches : chaussée et accotements. Rien ne pousse sur les pieds.
+    let span = |s: &TrackSample| s.width + 2.0 * section.extra() + 1.0;
+    for d in [start_distance(&line), finish_distance(&line)] {
+        let s = line.sample_at(d);
+        for side in [-0.5, 0.5] {
+            let [x, _, z] = s.offset(side * (span(&s) + 0.75));
+            site.block([x, z], [x, z], 1.3);
+        }
+    }
     let mut items = Vec::new();
     let mut barriers = Barriers {
         site: &mut site,
@@ -114,13 +123,21 @@ pub fn generate(project: &TrackProject) -> Result<World, GenError> {
     items.extend(trees);
     items.extend(flora::verges(&site));
     items.extend(flora::props(project, &world));
-    // Passage libre de l'arche : chaussée et accotements.
-    let span = world.line.sample_at(world.start_distance()).width + 2.0 * section.extra() + 1.0;
+    let span = span(&world.line.sample_at(world.start_distance()));
     let models = models::library(span);
     flora::colliders(&site, &models, &items, span, &mut world.colliders);
     world.batches = flora::batches(&models, &items);
     world.archetypes = models.into_iter().map(|m| m.archetype).collect();
     Ok(world)
+}
+
+fn start_distance(line: &Centerline) -> f32 {
+    if line.closed { 0.0 } else { (line.length * 0.05).min(8.0) }
+}
+
+fn finish_distance(line: &Centerline) -> f32 {
+    let len = line.length;
+    if line.closed { len } else { len - (len * 0.1).min(30.0) }
 }
 
 impl World {
@@ -143,14 +160,13 @@ impl World {
 
     /// Abscisse de la ligne de départ, où démarre le chronomètre.
     pub fn start_distance(&self) -> f32 {
-        if self.line.closed { 0.0 } else { (self.line.length * 0.05).min(8.0) }
+        start_distance(&self.line)
     }
 
     /// Abscisse de l'arrivée. Une spéciale ouverte garde une zone de freinage après
     /// la ligne ; un circuit se boucle à sa longueur totale.
     pub fn finish_distance(&self) -> f32 {
-        let len = self.line.length;
-        if self.line.closed { len } else { len - (len * 0.1).min(30.0) }
+        finish_distance(&self.line)
     }
 
     fn marker(&self, distance: f32, lateral: f32) -> Marker {
