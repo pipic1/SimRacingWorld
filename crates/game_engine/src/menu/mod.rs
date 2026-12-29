@@ -53,6 +53,10 @@ enum Action {
     Effects,
     Sound,
     Quality,
+    Occlusion,
+    Volumetrics,
+    Blur,
+    Tone,
     Hud,
     Line,
     Camera,
@@ -160,6 +164,10 @@ fn rows(page: Page) -> Vec<Action> {
             A::Effects,
             A::Sound,
             A::Quality,
+            A::Occlusion,
+            A::Volumetrics,
+            A::Blur,
+            A::Tone,
             A::Hud,
             A::Line,
             A::Camera,
@@ -193,6 +201,10 @@ fn label(action: Action) -> &'static str {
         Action::Effects => "Volume pneus, vent, chocs",
         Action::Sound => "Son",
         Action::Quality => "Qualité graphique",
+        Action::Occlusion => "Occlusion ambiante",
+        Action::Volumetrics => "Brume volumétrique",
+        Action::Blur => "Flou de mouvement",
+        Action::Tone => "Rendu des couleurs",
         Action::Hud => "Affichage",
         Action::Line => "Trajectoire au sol",
         Action::Camera => "Caméra",
@@ -238,6 +250,10 @@ impl Deck<'_> {
                 Quality::High => "Haute",
             }
             .into(),
+            Action::Occlusion => yes(s.occlusion),
+            Action::Volumetrics => yes(s.volumetrics),
+            Action::Blur => yes(s.blur),
+            Action::Tone => if s.aces { "ACES" } else { "AgX" }.into(),
             Action::Hud => s.hud.label().into(),
             Action::Line => yes(s.line),
             Action::Camera => self.rig.kind().label().into(),
@@ -275,6 +291,10 @@ impl Deck<'_> {
                 self.settings.hud = HudLevel::ALL[cycle(self.settings.hud as usize, 3)];
             }
             Action::Line => self.settings.line ^= true,
+            Action::Occlusion => self.settings.occlusion ^= true,
+            Action::Volumetrics => self.settings.volumetrics ^= true,
+            Action::Blur => self.settings.blur ^= true,
+            Action::Tone => self.settings.aces ^= true,
             Action::Sound => self.mute.0 ^= true,
             Action::Autopilot => self.auto.0 ^= true,
             Action::Gearbox => {
@@ -890,12 +910,15 @@ fn apply_quality(
     mut quality: ResMut<Quality>,
     camera: Single<Entity, With<GameCamera>>,
     sun: Query<Entity, With<DirectionalLight>>,
+    mut applied: Local<Option<[bool; 4]>>,
 ) {
-    if *quality == settings.quality {
+    let effects = [settings.occlusion, settings.volumetrics, settings.blur, settings.aces];
+    let changed = applied.replace(effects).is_some_and(|old| old != effects);
+    if *quality == settings.quality && !changed {
         return;
     }
     *quality = settings.quality;
-    crate::camera::dress(&mut commands.entity(*camera), *quality);
+    crate::camera::dress(&mut commands.entity(*camera), *quality, &settings);
     crate::scene::set_shadows(&mut commands, *quality, sun.iter());
 }
 

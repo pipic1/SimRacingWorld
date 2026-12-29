@@ -297,7 +297,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color = vec4(ground.color, 1.0);
     pbr.material.perceptual_roughness = clamp(ground.rough, 0.3, 1.0);
     pbr.material.metallic = 0.0;
-    pbr.diffuse_occlusion = vec3(ground.occlusion);
+    // L'occlusion d'écran est déjà dans `pbr` : la matière la complète.
+    pbr.diffuse_occlusion *= vec3(ground.occlusion);
     if spot.detailed {
         pbr.N = normalize(normal + ground.tilt * (1.0 - 0.5 * spot.far));
     }

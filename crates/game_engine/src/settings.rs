@@ -177,6 +177,14 @@ pub struct Settings {
     pub hud: HudLevel,
     /// Trajectoire peinte sur la route.
     pub line: bool,
+    /// Occlusion ambiante à l'écran (et ombres de contact en qualité haute).
+    pub occlusion: bool,
+    /// Brume volumétrique, en qualité haute.
+    pub volumetrics: bool,
+    /// Flou de mouvement.
+    pub blur: bool,
+    /// Rendu des couleurs ACES ; sinon AgX.
+    pub aces: bool,
     /// Multiplicateur de braquage, 0,5 à 1,5.
     pub sensitivity: f32,
     /// Zone morte du stick, 0 à 0,4.
@@ -194,6 +202,10 @@ impl Default for Settings {
             quality: if cfg!(target_os = "android") { Quality::Low } else { Quality::High },
             hud: HudLevel::Full,
             line: false,
+            occlusion: true,
+            volumetrics: true,
+            blur: true,
+            aces: true,
             sensitivity: 1.0,
             deadzone: 0.08,
             keys: Act::ALL.map(|a| a.defaults().0),
@@ -257,6 +269,14 @@ impl Settings {
             self.sensitivity,
             self.deadzone,
         );
+        let yes = |v: bool| if v { "oui" } else { "non" };
+        out += &format!(
+            "occlusion = {}\nbrume_volumetrique = {}\nflou = {}\nrendu = {}\n",
+            yes(self.occlusion),
+            yes(self.volumetrics),
+            yes(self.blur),
+            if self.aces { "aces" } else { "agx" },
+        );
         for act in Act::ALL {
             if let Some(k) = KEYS.iter().find(|k| k.0 == self.key(act)) {
                 out += &format!("touche.{} = {}\n", act.slug(), k.1);
@@ -284,6 +304,10 @@ impl Settings {
                 "sensibilite" => s.sensitivity = within(value, 0.5, 1.5).unwrap_or(1.0),
                 "zone_morte" => s.deadzone = within(value, 0.0, 0.4).unwrap_or(s.deadzone),
                 "trajectoire" => s.line = value != "non",
+                "occlusion" => s.occlusion = value != "non",
+                "brume_volumetrique" => s.volumetrics = value != "non",
+                "flou" => s.blur = value != "non",
+                "rendu" => s.aces = value != "agx",
                 "qualite" => {
                     s.quality = match value {
                         "basse" => Quality::Low,

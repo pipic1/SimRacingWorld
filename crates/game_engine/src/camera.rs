@@ -1,12 +1,19 @@
 //! Caméras de jeu.
 
 use crate::Quality;
+use crate::settings::Settings;
 use crate::stage::{Stage, Tick};
+use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::Hdr;
+use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::light::ShadowFilteringMethod;
+use bevy::light::{FogVolume, ShadowFilteringMethod, VolumetricFog};
+use bevy::pbr::{
+    ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
+};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
+use bevy::render::camera::{MipBias, TemporalJitter};
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -37,6 +44,10 @@ pub struct CameraRig {
 #[derive(Component)]
 pub struct GameCamera;
 
+/// Volume de brume qui accompagne la caméra.
+#[derive(Component)]
+struct Veil;
+
 pub struct CameraPlugin {
     pub kind: CameraKind,
 }
@@ -45,7 +56,7 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(CameraRig::new(self.kind))
             .add_systems(Startup, spawn)
-            .add_systems(Update, follow.in_set(Tick::Show));
+            .add_systems(Update, (follow, veil).chain().in_set(Tick::Show));
     }
 }
 
@@ -163,31 +174,67 @@ impl CameraRig {
     }
 }
 
-fn spawn(mut commands: Commands, quality: Res<Quality>) {
+fn spawn(mut commands: Commands, quality: Res<Quality>, settings: Res<Settings>) {
     let mut camera = commands.spawn((
         GameCamera,
         Camera3d::default(),
         Hdr,
-        Tonemapping::AgX,
         Projection::Perspective(PerspectiveProjection { near: 0.08, far: 150_000.0, ..default() }),
-        // AgX seul rend les teintes ternes : un peu de contraste et de saturation.
-        ColorGrading::with_identical_sections(
-            ColorGradingGlobal { post_saturation: 1.08, ..default() },
-            ColorGradingSection { contrast: 1.08, ..default() },
-        ),
-        Msaa::Off,
     ));
-    dress(&mut camera, *quality);
+    dress(&mut camera, *quality, &settings);
+    commands.spawn((
+        Veil,
+        FogVolume { density_factor: 0.006, ..default() },
+        Transform::from_scale(vec3(160.0, 40.0, 160.0)),
+    ));
 }
 
 /// Effets d'image de chaque niveau de qualité.
-pub fn dress(camera: &mut EntityCommands, quality: Quality) {
-    if quality == Quality::Low {
-        camera.remove::<Bloom>().insert((ShadowFilteringMethod::Hardware2x2, Msaa::Off));
+pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings) {
+    if settings.aces {
+        camera.insert((Tonemapping::AcesFitted, ColorGrading::default()));
     } else {
-        let bloom = Bloom { intensity: 0.08, ..Bloom::NATURAL };
-        camera.insert((bloom, ShadowFilteringMethod::default(), Msaa::Sample4));
+        // AgX seul rend les teintes ternes : un peu de contraste et de saturation.
+        let grading = ColorGrading::with_identical_sections(
+            ColorGradingGlobal { post_saturation: 1.08, ..default() },
+            ColorGradingSection { contrast: 1.08, ..default() },
+        );
+        camera.insert((Tonemapping::AgX, grading));
     }
+    // Le SSAO et l'anticrénelage temporel excluent le MSAA.
+    camera.insert(Msaa::Off);
+    // Retirés puis remis selon le niveau : sans TAA, la gigue ferait trembler l'image.
+    camera.remove::<(TemporalAntiAliasing, TemporalJitter, MipBias, ScreenSpaceAmbientOcclusion)>();
+    camera.remove::<(ContactShadows, VolumetricFog, Bloom)>();
+    camera.remove::<(DepthPrepass, NormalPrepass, MotionVectorPrepass)>();
+    if quality == Quality::Low {
+        camera.insert(ShadowFilteringMethod::Hardware2x2);
+        return;
+    }
+    let bloom = Bloom { intensity: 0.08, ..Bloom::NATURAL };
+    camera.insert((bloom, ShadowFilteringMethod::default(), TemporalAntiAliasing::default()));
+    let high = quality == Quality::High;
+    if settings.occlusion {
+        let quality_level = if high {
+            ScreenSpaceAmbientOcclusionQualityLevel::High
+        } else {
+            ScreenSpaceAmbientOcclusionQualityLevel::Medium
+        };
+        camera.insert(ScreenSpaceAmbientOcclusion { quality_level, ..default() });
+        if high {
+            camera.insert(ContactShadows::default());
+        }
+    }
+    if high && settings.volumetrics {
+        camera.insert(VolumetricFog { step_count: 48, ambient_intensity: 0.05, ..default() });
+    }
+}
+
+fn veil(
+    camera: Single<&Transform, (With<GameCamera>, Without<Veil>)>,
+    mut veil: Single<&mut Transform, With<Veil>>,
+) {
+    veil.translation = camera.translation + Vec3::Y * 8.0;
 }
 
 fn follow(

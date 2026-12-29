@@ -13,7 +13,7 @@ use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::light::{
     CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster,
-    NotShadowReceiver, Skybox,
+    NotShadowReceiver, Skybox, VolumetricLight,
 };
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -86,7 +86,13 @@ impl Plugin for ScenePlugin {
 fn spawn_sun(mut commands: Commands, quality: Res<Quality>) {
     commands.spawn((
         Sun,
-        DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() },
+        DirectionalLight {
+            shadow_maps_enabled: true,
+            contact_shadows_enabled: true,
+            illuminance: 0.0,
+            ..default()
+        },
+        VolumetricLight,
         cascades(*quality),
     ));
 }
@@ -185,14 +191,17 @@ fn receive(
         for (mesh, aabb, origin) in ground {
             // Le relief est lisse à l'échelle des ombres portées : l'y inscrire doublerait
             // le coût des cascades pour de l'acné sur les pentes rasantes.
-            commands.spawn((
+            let mut ground_entity = commands.spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(material.clone()),
                 Transform::from_translation(origin),
                 aabb,
-                NotShadowCaster,
                 ChildOf(root),
             ));
+            // En qualité haute, les talus portent leurs ombres par soleil rasant.
+            if *quality < Quality::High {
+                ground_entity.insert(NotShadowCaster);
+            }
         }
     }
     for chunk in chunks {
@@ -282,7 +291,9 @@ fn receive(
         .collect();
 
     light(&sky, &mut sun);
-    dress_camera(&mut commands, *camera, sky, &mut images);
+    // L'ambiance renforcée bouchait les ombres ; sans occlusion ni TAA, elle reste.
+    let ambient = if *quality == Quality::Low { 2.25 } else { 1.5 };
+    dress_camera(&mut commands, *camera, sky, ambient, &mut images);
 
     let mut next = Stage::new(world, &project);
     if let Some(old) = &stage {
@@ -297,14 +308,20 @@ fn light(sky: &Sky, sun: &mut (Mut<DirectionalLight>, Mut<Transform>)) {
     *sun.1 = Transform::IDENTITY.looking_to(-sky.sun_dir, Vec3::Y);
 }
 
-fn dress_camera(commands: &mut Commands, camera: Entity, sky: Sky, images: &mut Assets<Image>) {
+fn dress_camera(
+    commands: &mut Commands,
+    camera: Entity,
+    sky: Sky,
+    ambient: f32,
+    images: &mut Assets<Image>,
+) {
     commands.entity(camera).insert((
         Skybox { image: Some(images.add(sky.background)), brightness: 1.0, ..default() },
         EnvironmentMapLight {
             diffuse_map: images.add(sky.diffuse),
             specular_map: images.add(sky.specular),
             // Supérieur à 1 : tient lieu des rebonds entre surfaces, absents du rendu.
-            intensity: 2.25,
+            intensity: ambient,
             ..default()
         },
         Exposure { ev100: sky.ev100 },

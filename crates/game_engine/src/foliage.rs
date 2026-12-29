@@ -19,6 +19,10 @@ impl MaterialExtension for Wind {
     fn vertex_shader() -> ShaderRef {
         "embedded://game_engine/foliage.wesl".into()
     }
+
+    fn prepass_vertex_shader() -> ShaderRef {
+        "embedded://game_engine/foliage_prepass.wesl".into()
+    }
 }
 
 pub struct FoliagePlugin;
@@ -26,6 +30,7 @@ pub struct FoliagePlugin;
 impl Plugin for FoliagePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "foliage.wesl");
+        embedded_asset!(app, "foliage_prepass.wesl");
         app.add_plugins(MaterialPlugin::<FoliageMaterial>::default());
     }
 }
@@ -57,9 +62,8 @@ pub fn skin(
         return Skin::Plain(standard.add(m));
     }
     let low = quality == Quality::Low;
-    // Avec l'anticrénelage matériel, la découpe suit la couverture : feuilles sans
-    // scintillement. Sinon, simple seuil.
-    m.alpha_mode = if low { AlphaMode::Mask(0.5) } else { AlphaMode::AlphaToCoverage };
+    // Découpe franche : l'anticrénelage temporel adoucit les bords.
+    m.alpha_mode = AlphaMode::Mask(0.5);
     m.cull_mode = None;
     // Les normales arrondies valent pour les deux faces d'une carte : les retourner au
     // dos plongerait la moitié du houppier dans le noir.
