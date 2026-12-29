@@ -1,3 +1,4 @@
+use crate::GroundIndex;
 use track_core::{Centerline, SurfaceType};
 
 /// Maillage indexé, positions relatives à l'origine de son conteneur.
@@ -87,6 +88,19 @@ impl MaterialId {
             Self::RedPaint => "red_paint",
             Self::Straw => "straw",
             Self::Rubber => "rubber",
+        }
+    }
+
+    /// Côté en mètres d'une répétition de texture. Les UV des maillages en tiennent
+    /// déjà compte : une unité d'UV = une répétition complète.
+    pub fn tile_size(self) -> f32 {
+        match self {
+            Self::Asphalt | Self::Rock => 4.0,
+            Self::Gravel | Self::Dirt | Self::Grass | Self::Plaster => 3.0,
+            Self::Field => 5.0,
+            Self::DryStone | Self::RoofTile | Self::RoofSlate => 2.0,
+            Self::Water => 8.0,
+            _ => 1.0,
         }
     }
 
@@ -199,7 +213,8 @@ pub struct Markers {
     pub finish_line: [Marker; 2],
 }
 
-/// Relief final après terrassement de la route (ne contient pas la chaussée).
+/// Relief final après terrassement (ne contient pas la chaussée), échantillonné sur
+/// une grille régulière d'aperçu. Pour la surface exacte, utiliser [`World::ground`].
 #[derive(Debug, Clone)]
 pub struct Heightfield {
     pub grid: track_core::TerrainGrid,
@@ -224,4 +239,13 @@ pub struct World {
     /// Accotement, nécessaire à [`World::ground`].
     pub shoulder_width: f32,
     pub shoulder_surface: SurfaceType,
+    /// Index des triangles de sol interrogé par [`World::ground`].
+    pub ground_index: GroundIndex,
+}
+
+impl Markers {
+    pub(crate) const EMPTY: Self = {
+        let m = Marker { pos: [0.0; 3], heading: 0.0 };
+        Self { start: m, pit: m, start_line: [m; 2], finish_line: [m; 2] }
+    };
 }
