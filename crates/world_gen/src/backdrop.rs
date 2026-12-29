@@ -515,9 +515,10 @@ fn textures(
         |(k, (albedo, normal))| {
             let (i, j) = (k % wide, k / wide);
             // Quart de texel : centre d'un texel fin dans la grille à demi-résolution.
-            let side = |i: usize| if i % 2 == 0 { (i / 2 + hw - 1, 0.75) } else { (i / 2, 0.25) };
+            let side =
+                |i: usize| if i.is_multiple_of(2) { (i / 2 + hw - 1, 0.75) } else { (i / 2, 0.25) };
             let (i0, ti) = side(i);
-            let (j0, tj) = if j % 2 == 0 { (j / 2, 0.75) } else { (j / 2 + 1, 0.25) };
+            let (j0, tj) = if j.is_multiple_of(2) { (j / 2, 0.75) } else { (j / 2 + 1, 0.25) };
             let row = |j: usize| (j.saturating_sub(1).min(hh - 1), j.min(hh - 1));
             let (j0, j1) = row(j0);
             let at = |i: usize, j: usize| &coarse[j * hw + i % hw];
