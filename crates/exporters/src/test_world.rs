@@ -71,6 +71,33 @@ fn road(line: &Centerline) -> MeshData {
     m
 }
 
+/// Deux secteurs d'horizon, à l'est et à l'ouest.
+fn backdrop() -> Backdrop {
+    let sector = |side: f32, u: f32| BackdropSector {
+        origin: [side * 9_000.0, 0.0, 0.0],
+        mesh: MeshData {
+            uvs: vec![[u, 0.0], [u + 0.5, 0.0], [u + 0.5, 1.0], [u, 1.0]],
+            ..quad(
+                [
+                    [0.0, 0.0, side * -4_000.0],
+                    [0.0, 0.0, side * 4_000.0],
+                    [0.0, 1_500.0, side * 4_000.0],
+                    [0.0, 1_500.0, side * -4_000.0],
+                ],
+                [-side, 0.0, 0.0],
+            )
+        },
+    };
+    let texture_size = [256, 64];
+    let fill = |c: [u8; 4]| c.repeat(256 * 64);
+    Backdrop {
+        sectors: vec![sector(1.0, 0.0), sector(-1.0, 0.5)],
+        texture_size,
+        albedo: fill([200, 205, 215, 255]),
+        normal: fill([128, 128, 255, 255]),
+    }
+}
+
 /// Projet et monde cohérents : route, sol de plus de 65 535 sommets, mur, décor, 60 arbres.
 pub fn build(closed: bool) -> (TrackProject, World) {
     let mut project = TrackProject::new("Spéciale d'été no1", LatLon::new(45.87, 3.035));
@@ -171,6 +198,7 @@ pub fn build(closed: bool) -> (TrackProject, World) {
         }],
         batches,
         colliders,
+        backdrop: Some(backdrop()),
         ..base
     };
     (project, world)

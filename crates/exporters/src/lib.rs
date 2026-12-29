@@ -20,11 +20,19 @@ pub struct ExportOptions {
     /// Niveau de détail des modèles répétés près de la route (0 = le plus fin). Loin de
     /// celle-ci, le plus grossier est toujours utilisé.
     pub lod: usize,
+    /// Montagnes à l'horizon, si le monde en contient.
+    pub include_backdrop: bool,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        Self { texture_size: 1024, include_vegetation: true, max_instances: Some(40_000), lod: 1 }
+        Self {
+            texture_size: 1024,
+            include_vegetation: true,
+            max_instances: Some(40_000),
+            lod: 1,
+            include_backdrop: true,
+        }
     }
 }
 

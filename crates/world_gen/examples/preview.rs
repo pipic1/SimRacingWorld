@@ -1,6 +1,6 @@
 //! Contrôle visuel de la génération, sans GPU : petit rasteriseur logiciel.
 //!
-//! `cargo run --release -p world_gen --example preview -- <dossier> [filtre]`
+//! `cargo run --release -p world_gen --example preview -- <dossier> [filtre] [projet.rallyproj…]`
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -17,6 +17,8 @@ use world_gen::*;
 type V3 = [f32; 3];
 const SIZE: (usize, usize) = (1280, 720);
 const TEX: u32 = 512;
+/// Extinction par mètre : air clair, sommets visibles à plusieurs dizaines de km.
+const FOG: f32 = 1.0 / 45_000.0;
 
 fn sub(a: V3, b: V3) -> V3 {
     std::array::from_fn(|k| a[k] - b[k])
@@ -116,7 +118,124 @@ struct Frame<'a> {
     fog: f32,
 }
 
+/// Ciel dégradé, plus pâle à l'horizon.
+fn sky(up: f32) -> V3 {
+    let t = up.clamp(0.0, 1.0).powf(0.45);
+    [0.62 - 0.45 * t, 0.74 - 0.38 * t, 0.88 - 0.14 * t]
+}
+
 impl Frame<'_> {
+    /// Perspective aérienne : le bleu diffuse plus que le rouge.
+    fn air(&self, c: V3, d: f32) -> V3 {
+        let density = [0.55, 0.85, 1.35].map(|k: f32| (-d * self.fog * k).exp());
+        let glow = sky(0.02);
+        std::array::from_fn(|k| c[k] * density[k] + glow[k] * (1.0 - density[k]))
+    }
+
+    /// Montagnes : normale par pixel issue de la carte, comme dans le moteur.
+    fn backdrop(&mut self, b: &Backdrop) {
+        let [w, h] = b.texture_size.map(|v| v as usize);
+        for s in &b.sectors {
+            for t in s.mesh.indices.chunks(3) {
+                let k = [0, 1, 2].map(|k| t[k] as usize);
+                let p = k.map(|k| -> V3 {
+                    std::array::from_fn(|a| s.mesh.positions[k][a] + s.origin[a])
+                });
+                let (uv, n) = (k.map(|k| s.mesh.uvs[k]), k.map(|k| s.mesh.normals[k]));
+                let view = p.map(|p| self.cam.axes.map(|a| dot(a, sub(p, self.cam.eye))));
+                if view.iter().any(|v| v[2] < 20.0) {
+                    continue;
+                }
+                let (sx, sy) = (SIZE.0 as f32, SIZE.1 as f32);
+                let q = view.map(|v| {
+                    let f = self.cam.focal / v[2];
+                    [sx * 0.5 + v[0] * f, sy * 0.5 - v[1] * f, 1.0 / v[2]]
+                });
+                let area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1])
+                    - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
+                if area >= 0.0 {
+                    continue;
+                }
+                let range = |k: usize, max: f32| {
+                    let lo = q.iter().map(|p| p[k]).fold(f32::MAX, f32::min).max(0.0);
+                    let hi = q.iter().map(|p| p[k]).fold(f32::MIN, f32::max).min(max - 1.0);
+                    (lo as i32, hi as i32)
+                };
+                let ((x0, x1), (y0, y1)) = (range(0, sx), range(1, sy));
+                // Tangente déduite des UV, comme MikkTSpace.
+                let (e1, e2) = (sub(p[1], p[0]), sub(p[2], p[0]));
+                let (d1, d2) = (uv[1][1] - uv[0][1], uv[2][1] - uv[0][1]);
+                let det = (uv[1][0] - uv[0][0]) * d2 - (uv[2][0] - uv[0][0]) * d1;
+                let along: V3 = std::array::from_fn(|k| (e1[k] * d2 - e2[k] * d1) / det);
+                for y in y0..=y1 {
+                    for x in x0..=x1 {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let e = |a: V3, b: V3| {
+                            (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])
+                        };
+                        let w3 = [e(q[1], q[2]) / area, e(q[2], q[0]) / area, e(q[0], q[1]) / area];
+                        if w3.iter().any(|v| *v < 0.0) {
+                            continue;
+                        }
+                        let iz: f32 = (0..3).map(|i| w3[i] * q[i][2]).sum();
+                        let slot = y as usize * SIZE.0 + x as usize;
+                        if iz <= self.depth[slot] {
+                            continue;
+                        }
+                        self.depth[slot] = iz;
+                        let m: V3 = std::array::from_fn(|i| w3[i] * q[i][2] / iz);
+                        let mix =
+                            |f: &dyn Fn(usize) -> f32| m[0] * f(0) + m[1] * f(1) + m[2] * f(2);
+                        let (u, v) = (
+                            mix(&|i| uv[i][0]) * w as f32 - 0.5,
+                            mix(&|i| uv[i][1]) * h as f32 - 0.5,
+                        );
+                        let tap = |img: &[u8], lin: bool| -> V3 {
+                            let at = |i: i64, j: i64| -> V3 {
+                                let o = (j.clamp(0, h as i64 - 1) as usize * w
+                                    + i.rem_euclid(w as i64) as usize)
+                                    * 4;
+                                std::array::from_fn(|k| {
+                                    let c = img[o + k] as f32 / 255.0;
+                                    if lin { c.powf(2.2) } else { c }
+                                })
+                            };
+                            let (i, j) = (u.floor() as i64, v.floor() as i64);
+                            let (fx, fy) = (u - u.floor(), v - v.floor());
+                            let (a, b, c, d) =
+                                (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
+                            std::array::from_fn(|k| {
+                                (a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy)
+                                    + (c[k] * (1.0 - fx) + d[k] * fx) * fy
+                            })
+                        };
+                        let color = tap(&b.albedo, true);
+                        let nm = tap(&b.normal, false).map(|v| v * 2.0 - 1.0);
+                        let nv = unit(std::array::from_fn(|k| mix(&|i| n[i][k])));
+                        let along_n = dot(along, nv);
+                        let tangent = unit(std::array::from_fn(|k| along[k] - nv[k] * along_n));
+                        let up = cross(nv, tangent);
+                        let world: V3 = unit(std::array::from_fn(|k| {
+                            tangent[k] * nm[0] + up[k] * nm[1] + nv[k] * nm[2]
+                        }));
+                        self.color[slot] = self.air(self.light(world, color), 1.0 / iz);
+                    }
+                }
+            }
+        }
+    }
+
+    fn light(&self, n: V3, c: V3) -> V3 {
+        let lambert = dot(n, self.sun).max(0.0);
+        let up = 0.5 + 0.5 * n[1];
+        let l: V3 = [
+            1.9 * lambert + 0.30 + 0.22 * up,
+            1.72 * lambert + 0.31 + 0.28 * up,
+            1.38 * lambert + 0.30 + 0.42 * up,
+        ];
+        std::array::from_fn(|k| c[k] * l[k])
+    }
+
     fn draw(
         &mut self,
         mesh: &MeshData,
@@ -219,18 +338,8 @@ impl Frame<'_> {
                 }
                 self.depth[slot] = iz;
                 let n = unit(std::array::from_fn(|k| mix(&|v| v.normal[k])));
-                let lambert = dot(n, self.sun).max(0.0);
-                let up = 0.5 + 0.5 * n[1];
-                let light: V3 = [
-                    1.9 * lambert + 0.30 + 0.22 * up,
-                    1.72 * lambert + 0.31 + 0.28 * up,
-                    1.38 * lambert + 0.30 + 0.42 * up,
-                ];
-                let haze = 1.0 - (-self.fog / iz).exp();
-                let sky = [0.62, 0.72, 0.82];
-                self.color[slot] = std::array::from_fn(|k| {
-                    t[k] * mix(&|v| v.color[k]) * light[k] * (1.0 - haze) + sky[k] * haze
-                });
+                let lit = self.light(n, std::array::from_fn(|k| t[k] * mix(&|v| v.color[k])));
+                self.color[slot] = self.air(lit, 1.0 / iz);
             }
         }
     }
@@ -246,8 +355,15 @@ fn render(
     let sun = unit([0.55, 0.62, 0.45]);
     let eye = cam.eye;
     let forward = cam.axes[2];
-    let mut f =
-        Frame { cam, depth: vec![0.0; n], color: vec![[0.55, 0.68, 0.84]; n], textures, sun, fog };
+    let color = (0..n)
+        .map(|k| {
+            let x = (k % SIZE.0) as f32 - SIZE.0 as f32 * 0.5;
+            let y = SIZE.1 as f32 * 0.5 - (k / SIZE.0) as f32;
+            let d = unit([x / cam.focal, y / cam.focal, 1.0]);
+            sky((0..3).map(|i| d[i] * cam.axes[i][1]).sum())
+        })
+        .collect();
+    let mut f = Frame { cam, depth: vec![0.0; n], color, textures, sun, fog };
     for m in &world.meshes {
         f.draw(&m.mesh, m.material, |p| std::array::from_fn(|k| p[k] + m.origin[k]), |n| n);
     }
@@ -274,6 +390,9 @@ fn render(
                 );
             }
         }
+    }
+    if let Some(b) = &world.backdrop {
+        f.backdrop(b);
     }
     let mut img = RgbImage::new(SIZE.0 as u32, SIZE.1 as u32);
     for (k, c) in f.color.iter().enumerate() {
@@ -334,7 +453,15 @@ fn main() {
     };
     save(sheet(&set), "textures.png".into());
     let textures: HashMap<_, _> = set.iter().map(|(m, t)| (*m, Texture::new(t))).collect();
-    for (label, project) in [("demo", demo_project()), ("village", village())] {
+    let mut scenes = vec![("demo".to_owned(), demo_project()), ("village".to_owned(), village())];
+    for path in args {
+        let bytes = std::fs::read(&path).expect("projet illisible");
+        let stem = std::path::Path::new(&path).file_stem().unwrap_or_default();
+        let project = TrackProject::from_bytes(&bytes).expect("projet invalide");
+        scenes.push((stem.to_string_lossy().into_owned(), project));
+    }
+    scenes.retain(|s| s.0.contains(filter.split('_').next().unwrap_or("")));
+    for (label, project) in scenes {
         let clock = Instant::now();
         let world = generate(&project).expect("génération");
         let tris: usize = world.meshes.iter().map(|m| m.mesh.indices.len() / 3).sum();
@@ -360,7 +487,7 @@ fn main() {
             let (a, b) = (world.line.sample_at(d), world.line.sample_at(d + 14.0));
             let eye = [a.pos[0], a.pos[1] + 1.5, a.pos[2]];
             let target = [b.pos[0], b.pos[1] + 1.0, b.pos[2]];
-            views.push((format!("{label}_drive{k}.png"), Camera::look(eye, target, 75.0), 0.0009));
+            views.push((format!("{label}_drive{k}.png"), Camera::look(eye, target, 75.0), FOG));
         }
         let mid = world.line.sample_at(world.line.length * 0.5).pos;
         for (k, (dx, dy, dz)) in [(0.0, 420.0, 1.0), (170.0, 90.0, 190.0), (-420.0, 260.0, 420.0)]
@@ -368,7 +495,30 @@ fn main() {
             .enumerate()
         {
             let eye = [mid[0] + dx, mid[1] + dy, mid[2] + dz];
-            views.push((format!("{label}_air{k}.png"), Camera::look(eye, mid, 60.0), 0.0002));
+            views.push((format!("{label}_air{k}.png"), Camera::look(eye, mid, 60.0), FOG));
+        }
+        if let Some(b) = &world.backdrop {
+            let n: usize = b.sectors.iter().map(|s| s.mesh.indices.len() / 3).sum();
+            println!("  fond : {} secteurs, {n} triangles", b.sectors.len());
+            let [w, h] = b.texture_size;
+            for (name, img) in [("albedo", &b.albedo), ("normal", &b.normal)] {
+                let img = RgbImage::from_fn(w, h, |x, y| {
+                    let o = ((y * w + x) * 4) as usize;
+                    Rgb([img[o], img[o + 1], img[o + 2]])
+                });
+                save(img, format!("{label}_back_{name}.png"));
+            }
+            let s = world.line.sample_at(world.line.length * 0.5).pos;
+            for k in 0..8 {
+                let a = k as f32 / 8.0 * std::f32::consts::TAU;
+                let eye = [s[0], s[1] + 25.0, s[2]];
+                let to = [s[0] + a.sin() * 100.0, s[1] + 31.0, s[2] - a.cos() * 100.0];
+                views.push((format!("{label}_pan{k}.png"), Camera::look(eye, to, 62.0), FOG));
+                let far = [to[0], s[1] + 30.0, to[2]];
+                views.push((format!("{label}_tele{k}.png"), Camera::look(eye, far, 14.0), FOG));
+            }
+            let high = [s[0] - 2500.0, s[1] + 1800.0, s[2] + 2500.0];
+            views.push((format!("{label}_seam.png"), Camera::look(high, s, 60.0), FOG));
         }
         if label == "village" {
             for (k, (eye, to)) in [

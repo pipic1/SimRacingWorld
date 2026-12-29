@@ -1,10 +1,12 @@
 //! Préparation du monde commune aux deux formats.
 
 use crate::{ExportError, ExportOptions};
-use image::{ExtendedColorType, ImageEncoder, codecs::png};
+use image::{ExtendedColorType, ImageEncoder, codecs::png, imageops};
 use rayon::prelude::*;
 use std::{fs, path::Path};
-use world_gen::{Archetype, Instance, InstanceBatch, MaterialId, MeshData, World, textures};
+use world_gen::{
+    Archetype, Backdrop, Instance, InstanceBatch, MaterialId, MeshData, World, textures,
+};
 
 /// `Ok(false)` si le maillage est vide et doit être ignoré.
 pub fn check(name: &str, m: &MeshData) -> Result<bool, ExportError> {
@@ -150,7 +152,7 @@ pub fn encode_textures(
     let t = textures::synthesize(material, size, seed);
     let mut normal = rgb(&t.normal);
     if flip_green {
-        normal.iter_mut().skip(1).step_by(3).for_each(|g| *g = 255 - *g);
+        invert_green(&mut normal);
     }
     let albedo = if material.is_foliage() {
         encode_png(&t.albedo, [t.size; 2], ExtendedColorType::Rgba8)?
@@ -162,6 +164,68 @@ pub fn encode_textures(
         normal: encode_png(&normal, [t.size; 2], ExtendedColorType::Rgb8)?,
         orm: encode_png(&rgb(&t.orm), [t.size; 2], ExtendedColorType::Rgb8)?,
     })
+}
+
+/// Panorama à exporter, ou `None` s'il est absent, vide ou désactivé.
+pub fn backdrop<'a>(
+    world: &'a World,
+    opts: &ExportOptions,
+) -> Result<Option<&'a Backdrop>, ExportError> {
+    let Some(b) = world.backdrop.as_ref().filter(|_| opts.include_backdrop) else {
+        return Ok(None);
+    };
+    let [w, h] = b.texture_size;
+    let bytes = 4 * w as usize * h as usize;
+    if bytes == 0 || b.albedo.len() != bytes || b.normal.len() != bytes {
+        return Err(ExportError::InvalidMesh("backdrop".into()));
+    }
+    let mut visible = false;
+    for s in &b.sectors {
+        visible |= check("backdrop", &s.mesh)?;
+    }
+    Ok(visible.then_some(b))
+}
+
+pub struct BackdropPngs {
+    pub albedo: Vec<u8>,
+    pub normal: Vec<u8>,
+}
+
+/// Une seule image couvre tout l'horizon : son grand côté peut atteindre quatre fois
+/// `texture_size`, au-delà elle est réduite.
+pub fn backdrop_size(b: &Backdrop, texture_size: u32) -> [u32; 2] {
+    let [w, h] = b.texture_size;
+    let ratio = (4.0 * texture_size as f64 / w.max(h) as f64).min(1.0);
+    [w, h].map(|v| ((v as f64 * ratio).round() as u32).max(1))
+}
+
+pub fn encode_backdrop(
+    b: &Backdrop,
+    texture_size: u32,
+    flip_green: bool,
+) -> Result<BackdropPngs, ExportError> {
+    let [w, h] = b.texture_size;
+    let size = backdrop_size(b, texture_size);
+    let prepare = |rgba: &[u8]| {
+        let rgb = rgb(rgba);
+        if size == [w, h] {
+            return rgb;
+        }
+        let img = image::RgbImage::from_raw(w, h, rgb).expect("dimensions vérifiées");
+        imageops::resize(&img, size[0], size[1], imageops::FilterType::Triangle).into_raw()
+    };
+    let mut normal = prepare(&b.normal);
+    if flip_green {
+        invert_green(&mut normal);
+    }
+    Ok(BackdropPngs {
+        albedo: encode_png(&prepare(&b.albedo), size, ExtendedColorType::Rgb8)?,
+        normal: encode_png(&normal, size, ExtendedColorType::Rgb8)?,
+    })
+}
+
+fn invert_green(rgb: &mut [u8]) {
+    rgb.iter_mut().skip(1).step_by(3).for_each(|g| *g = 255 - *g);
 }
 
 fn rgb(rgba: &[u8]) -> Vec<u8> {

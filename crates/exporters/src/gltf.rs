@@ -19,6 +19,9 @@ const U8: u32 = 5121;
 const U16: u32 = 5123;
 const U32: u32 = 5125;
 const F32: u32 = 5126;
+/// Échantillonneurs : répété sur les deux axes, ou borné en `v` (panorama).
+const REPEAT: usize = 0;
+const REPEAT_U: usize = 1;
 
 /// Exporte le monde en mètres, Y vers le haut, origine du projet conservée.
 ///
@@ -154,6 +157,26 @@ fn write(
         roots.push(b.add_node(json!({ "name": "instances", "children": chunks })));
     }
 
+    if let Some(backdrop) = common::backdrop(world, opts)? {
+        let pngs = common::encode_backdrop(backdrop, opts.texture_size, false)?;
+        let material = b.add_backdrop_material(&pngs);
+        let mut sectors = Vec::new();
+        for (i, s) in backdrop.sectors.iter().enumerate() {
+            if s.mesh.indices.is_empty() {
+                continue;
+            }
+            let name = format!("backdrop_{i}");
+            let primitive = b.add_primitive(material, &s.mesh);
+            let mesh = push(&mut b.meshes, json!({ "name": name, "primitives": [primitive] }));
+            sectors
+                .push(b.add_node(json!({ "name": name, "mesh": mesh, "translation": s.origin })));
+            report.meshes += 1;
+            report.vertices += s.mesh.positions.len();
+            report.triangles += s.mesh.indices.len() / 3;
+        }
+        roots.push(b.add_node(json!({ "name": "backdrop", "children": sectors })));
+    }
+
     let mk = &world.markers;
     let markers: Vec<usize> = [
         ("start", &mk.start),
@@ -224,20 +247,20 @@ impl Builder {
         self.add_accessor(view, F32, kind, data.len())
     }
 
-    fn add_texture(&mut self, name: String, png: &[u8]) -> usize {
+    fn add_texture(&mut self, name: String, png: &[u8], sampler: usize) -> usize {
         let view = self.add_view(png, None);
         let image = push(
             &mut self.images,
             json!({ "name": name, "bufferView": view, "mimeType": "image/png" }),
         );
-        push(&mut self.textures, json!({ "sampler": 0, "source": image }))
+        push(&mut self.textures, json!({ "sampler": sampler, "source": image }))
     }
 
     fn add_material(&mut self, id: MaterialId, set: common::PngSet) {
         let slug = id.slug();
-        let albedo = self.add_texture(format!("{slug}_albedo"), &set.albedo);
-        let normal = self.add_texture(format!("{slug}_normal"), &set.normal);
-        let orm = self.add_texture(format!("{slug}_orm"), &set.orm);
+        let albedo = self.add_texture(format!("{slug}_albedo"), &set.albedo, REPEAT);
+        let normal = self.add_texture(format!("{slug}_normal"), &set.normal, REPEAT);
+        let orm = self.add_texture(format!("{slug}_orm"), &set.orm, REPEAT);
         let mut m = json!({
             "name": slug,
             "pbrMetallicRoughness": {
@@ -256,17 +279,36 @@ impl Builder {
         self.material_index.insert(id, index);
     }
 
+    fn add_backdrop_material(&mut self, pngs: &common::BackdropPngs) -> usize {
+        let albedo = self.add_texture("backdrop_albedo".into(), &pngs.albedo, REPEAT_U);
+        let normal = self.add_texture("backdrop_normal".into(), &pngs.normal, REPEAT_U);
+        push(
+            &mut self.materials,
+            json!({
+                "name": "backdrop",
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": { "index": albedo },
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 1.0,
+                },
+                "normalTexture": { "index": normal },
+            }),
+        )
+    }
+
     fn add_mesh<'a>(
         &mut self,
         name: &str,
         parts: impl IntoIterator<Item = (MaterialId, &'a MeshData)>,
     ) -> usize {
-        let primitives: Vec<Value> =
-            parts.into_iter().map(|(id, m)| self.add_primitive(id, m)).collect();
+        let primitives: Vec<Value> = parts
+            .into_iter()
+            .map(|(id, m)| self.add_primitive(self.material_index[&id], m))
+            .collect();
         push(&mut self.meshes, json!({ "name": name, "primitives": primitives }))
     }
 
-    fn add_primitive(&mut self, id: MaterialId, m: &MeshData) -> Value {
+    fn add_primitive(&mut self, material: usize, m: &MeshData) -> Value {
         let position = self.add_floats(&m.positions, "VEC3");
         let bound = |f: fn(f32, f32) -> f32, init| {
             m.positions.iter().fold([init; 3], |a, p| std::array::from_fn(|i| f(a[i], p[i])))
@@ -300,7 +342,7 @@ impl Builder {
         let view = self.add_view(&bytes, Some(ELEMENT_ARRAY_BUFFER));
         let indices = self.add_accessor(view, component, "SCALAR", m.indices.len());
         json!({
-            "attributes": attributes, "indices": indices, "material": self.material_index[&id],
+            "attributes": attributes, "indices": indices, "material": material,
         })
     }
 
@@ -348,9 +390,11 @@ impl Builder {
             root["buffers"] = json!([{ "byteLength": self.bin.len() }]);
         }
         if root.get("textures").is_some() {
-            // Trilinéaire, répété.
-            root["samplers"] =
-                json!([{ "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497 }]);
+            // Trilinéaires, dans l'ordre de REPEAT et REPEAT_U.
+            root["samplers"] = json!([
+                { "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497 },
+                { "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 33071 },
+            ]);
         }
         let mut text = serde_json::to_vec(&root)?;
         text.resize(text.len().next_multiple_of(4), b' ');
@@ -399,9 +443,10 @@ mod tests {
         let (_, world) = test_world::build(false);
 
         assert!(doc.as_json().asset.copyright.as_ref().unwrap().contains("OpenStreetMap"));
-        assert_eq!(images.len(), 3 * doc.materials().count());
-        assert_eq!(doc.nodes().filter(|n| n.mesh().is_some()).count(), world.meshes.len() + 60);
-        assert_eq!(doc.meshes().count(), world.meshes.len() + 2);
+        // Trois images par matériau, deux pour le panorama.
+        assert_eq!(images.len(), 3 * doc.materials().count() - 1);
+        assert_eq!(doc.nodes().filter(|n| n.mesh().is_some()).count(), world.meshes.len() + 62);
+        assert_eq!(doc.meshes().count(), world.meshes.len() + 4);
         assert_eq!(report.instances, 60);
 
         for v in doc.accessors() {
@@ -432,6 +477,26 @@ mod tests {
             let p = n.transform().decomposed().0;
             (0..3).all(|k| (c[k] + p[k] - tree.pos[k]).abs() < 2e-3)
         }));
+    }
+
+    #[test]
+    fn backdrop_has_its_own_material_and_can_be_left_out() {
+        let opts = ExportOptions { texture_size: 16, ..Default::default() };
+        let (_, bytes) = export(&opts);
+        let (doc, _, images) = ::gltf::import_slice(&bytes).unwrap();
+        let root = doc.nodes().find(|n| n.name() == Some("backdrop")).unwrap();
+        assert_eq!(root.children().count(), 2);
+        let material = doc.materials().find(|m| m.name() == Some("backdrop")).unwrap();
+        let texture = material.pbr_metallic_roughness().base_color_texture().unwrap().texture();
+        use ::gltf::texture::WrappingMode::{ClampToEdge, Repeat};
+        assert_eq!((texture.sampler().wrap_s(), texture.sampler().wrap_t()), (Repeat, ClampToEdge));
+        // Source de 256 × 64 réduite à quatre fois la taille demandée, proportions gardées.
+        let image = &images[texture.source().index()];
+        assert_eq!((image.width, image.height), (64, 16));
+
+        let (_, bytes) = export(&ExportOptions { include_backdrop: false, ..opts });
+        let (doc, ..) = ::gltf::import_slice(&bytes).unwrap();
+        assert!(doc.materials().all(|m| m.name() != Some("backdrop")));
     }
 
     #[test]
