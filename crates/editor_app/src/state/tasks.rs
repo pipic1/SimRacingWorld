@@ -169,14 +169,16 @@ pub fn export(project: &TrackProject, request: &ExportRequest, progress: Progres
     let report = match request.kind {
         ExportKind::Gltf => {
             let path = folder.join(format!("{}.glb", safe_name(&project.name)));
-            exporters::gltf::export_glb(&world, &project.name, options, &path)
+            exporters::gltf::export_project_glb(project, &world, options, &path)
         }
         ExportKind::Assetto => exporters::assetto::export(project, &world, options, folder),
     }
     .map_err(|e| e.to_string())?;
     let target = match (request.kind, report.files.first()) {
         (ExportKind::Gltf, Some(f)) => f.clone(),
-        _ => folder.clone(),
+        // Le circuit a son propre sous-dossier, où se trouve le fichier principal.
+        (ExportKind::Assetto, Some(f)) => f.parent().unwrap_or(folder).to_owned(),
+        (_, None) => folder.clone(),
     };
     Ok(Output::Export { target, report })
 }
