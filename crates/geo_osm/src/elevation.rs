@@ -114,7 +114,7 @@ fn terrarium(
         let resolution = area.size()[0] as f64 / (b[0] - a[0]).max(1e-9);
         // Inutile de charger plus fin que la grille demandée.
         let coarser_is_enough = resolution * 2.0 <= cell as f64 * 1.05;
-        if zoom <= 5 || (cols * rows <= MAX_TILES && !coarser_is_enough) {
+        if zoom <= MIN_ZOOM || (cols * rows <= MAX_TILES && !coarser_is_enough) {
             break (first, cols, rows);
         }
         zoom -= 1;
@@ -177,7 +177,55 @@ fn terrarium_tile(cfg: &Config, z: u8, x: u32, y: u32) -> Result<Vec<f32>, GeoEr
     let bytes = cache::get_or_fetch(cfg, entry, || {
         http::with_retries(cfg, std::slice::from_ref(&url), 2, |u| http::get(cfg, u, 30))
     })?;
-    decode_terrarium(&bytes)
+    let mut heights = decode_terrarium(&bytes)?;
+    // Le jeu de données a des tuiles vides à certains zooms (raccord du 45e parallèle au
+    // Lautaret, par exemple) : le zoom inférieur les comble.
+    if has_holes(&heights) {
+        if z <= MIN_ZOOM {
+            return Err(GeoError::decode("tuile Terrarium", "altitudes manquantes"));
+        }
+        fill_holes(&mut heights, &terrarium_tile(cfg, z - 1, x / 2, y / 2)?, [x % 2, y % 2]);
+    }
+    Ok(heights)
+}
+
+/// Écart impossible entre deux pixels voisins : donnée absente ou mélangée à de l'absence.
+const MAX_JUMP_M: f32 = 1000.0;
+const MIN_ZOOM: u8 = 5;
+
+fn has_holes(heights: &[f32]) -> bool {
+    const N: usize = TILE_SIZE as usize;
+    let jump = |k: usize, next: usize| (heights[k] - heights[next]).abs() > MAX_JUMP_M;
+    heights.iter().any(|h| *h < -12_000.0)
+        || (0..N * N)
+            .any(|k| (k % N + 1 < N && jump(k, k + 1)) || (k + N < N * N && jump(k, k + N)))
+}
+
+/// Remplace les pixels aberrants par ceux de la tuile parente, dont `heights` est le
+/// quart `[colonne, ligne]`.
+fn fill_holes(heights: &mut [f32], parent: &[f32], quarter: [u32; 2]) {
+    const N: i64 = TILE_SIZE as i64;
+    let coarse: Vec<f32> = (0..N * N)
+        .map(|k| {
+            let at = |v: i64, q: u32| ((q as i64 * N + v) as f64 + 0.5) * 0.5 - 0.5;
+            bicubic(at(k % N, quarter[0]), at(k / N, quarter[1]), |i, j| {
+                parent[(j.clamp(0, N - 1) * N + i.clamp(0, N - 1)) as usize]
+            })
+        })
+        .collect();
+    let bad: Vec<bool> = heights.iter().zip(&coarse).map(|(a, b)| (a - b).abs() > 400.0).collect();
+    for k in 0..N * N {
+        // Voisinage compris : l'interpolation du jeu de données y a mélangé du vide.
+        let near = (-2..=2).any(|dj| {
+            (-2..=2).any(|di| {
+                let (i, j) = (k % N + di, k / N + dj);
+                (0..N).contains(&i) && (0..N).contains(&j) && bad[(j * N + i) as usize]
+            })
+        });
+        if near {
+            heights[k as usize] = coarse[k as usize];
+        }
+    }
 }
 
 /// Altitudes d'une tuile : `R·256 + G + B/256 − 32768`.
@@ -188,14 +236,10 @@ fn decode_terrarium(bytes: &[u8]) -> Result<Vec<f32>, GeoError> {
     if img.dimensions() != (TILE_SIZE, TILE_SIZE) {
         return Err(GeoError::decode("tuile Terrarium", "dimensions inattendues"));
     }
-    let heights: Vec<f32> = img
+    Ok(img
         .pixels()
         .map(|p| p[0] as f32 * 256.0 + p[1] as f32 + p[2] as f32 / 256.0 - 32768.0)
-        .collect();
-    if heights.iter().any(|h| !(-12_000.0..=9_000.0).contains(h)) {
-        return Err(GeoError::decode("tuile Terrarium", "altitudes manquantes"));
-    }
-    Ok(heights)
+        .collect())
 }
 
 struct Mosaic {
@@ -464,8 +508,29 @@ mod tests {
         let h = decode_terrarium(&png(|x, y| 850.25 + x as f32 - y as f32 * 0.5)).unwrap();
         assert!((h[0] - 850.25).abs() < 0.01);
         assert!((h[256 * 10 + 4] - 849.25).abs() < 0.01);
-        assert!(decode_terrarium(&png(|_, _| -32768.0)).is_err());
         assert!(decode_terrarium(b"<html>").is_err());
+    }
+
+    #[test]
+    fn missing_data_is_filled_from_the_parent_tile() {
+        // Même plan incliné vu à deux zooms ; bande vide et bord mélangé dans l'enfant.
+        let plane = |x: f32, y: f32| 2000.0 + x * 1.5 - y * 0.5;
+        let grid = |f: &dyn Fn(f32, f32) -> f32| -> Vec<f32> {
+            (0..256 * 256).map(|k| f((k % 256) as f32, (k / 256) as f32)).collect()
+        };
+        let parent = grid(&|x, y| plane((x + 0.5) * 2.0 - 256.5, (y + 0.5) * 2.0 - 0.5));
+        let mut child = grid(&|x, y| match y as u32 {
+            0..=99 => plane(x, y),
+            100 => -4949.0,
+            _ => -32768.0,
+        });
+        assert!(has_holes(&child) && !has_holes(&parent));
+        fill_holes(&mut child, &parent, [1, 0]);
+        assert!(!has_holes(&child));
+        for k in (0..256 * 200).filter(|k| (4..250).contains(&(k % 256))) {
+            let expected = plane((k % 256) as f32, (k / 256) as f32);
+            assert!((child[k] - expected).abs() < 0.1, "{k} : {} / {expected}", child[k]);
+        }
     }
 
     #[test]

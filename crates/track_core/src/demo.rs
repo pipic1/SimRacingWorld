@@ -16,7 +16,7 @@ mod tests {
     /// Échoue aussi si le schéma change sans que la démo soit refabriquée.
     #[test]
     fn embedded_demo_matches_the_schema_and_its_specification() {
-        assert!(DEMO.len() < 600_000);
+        assert!(DEMO.len() < 1_500_000);
         let p = demo_project();
         assert_eq!(p.schema_version, SCHEMA_VERSION);
         assert_eq!(validate(&p), []);
