@@ -1,4 +1,4 @@
-use crate::{LatLon, Projection, TerrainGrid};
+use crate::{LatLon, Panorama, Projection, TerrainGrid};
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -24,6 +24,9 @@ pub struct TrackProject {
     pub features: Vec<MapFeature>,
     /// Relief embarqué ; `None` = terrain plat.
     pub terrain: Option<TerrainGrid>,
+    /// Sommets à l'horizon, au-delà de `terrain`.
+    #[serde(default)]
+    pub panorama: Option<Panorama>,
     /// Graine de toute la génération procédurale.
     pub seed: u64,
     /// Mentions de source des données (ex. « © OpenStreetMap contributors »).
@@ -47,6 +50,7 @@ impl TrackProject {
             props: Vec::new(),
             features: Vec::new(),
             terrain: None,
+            panorama: None,
             seed: 1,
             attributions: Vec::new(),
         }
@@ -217,8 +221,15 @@ pub struct BiomeSettings {
     /// 0 = herbe verte, 1 = herbe sèche.
     pub dryness: f32,
     pub sun: SunPreset,
+    /// Altitude des neiges en mètres ; les pentes raides restent rocheuses.
+    #[serde(default = "default_snow_line")]
+    pub snow_line: f32,
     /// Brouillard, 0 (air clair) à 1 (visibilité d'environ 150 m).
     pub fog: f32,
+}
+
+fn default_snow_line() -> f32 {
+    2800.0
 }
 
 impl Default for BiomeSettings {
@@ -237,6 +248,7 @@ impl Default for BiomeSettings {
             guardrails: true,
             dryness: 0.25,
             sun: SunPreset::GoldenHour,
+            snow_line: default_snow_line(),
             fog: 0.15,
         }
     }

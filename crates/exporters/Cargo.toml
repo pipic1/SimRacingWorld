@@ -14,3 +14,9 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 image.workspace = true
+rayon.workspace = true
+flate2 = "1"
+deunicode = "1.6"
+
+[dev-dependencies]
+gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names"] }

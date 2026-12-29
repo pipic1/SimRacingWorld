@@ -53,6 +53,9 @@ pub fn validate(p: &TrackProject) -> Vec<Issue> {
     if p.terrain.as_ref().is_some_and(|t| !t.is_consistent()) {
         push(Error, None, "Grille de relief incohérente".into());
     }
+    if p.panorama.as_ref().is_some_and(|t| !t.is_consistent()) {
+        push(Error, None, "Panorama incohérent".into());
+    }
     let b = &p.biome;
     let ratios = [
         b.road_wear,
@@ -67,6 +70,7 @@ pub fn validate(p: &TrackProject) -> Vec<Issue> {
     if ratios.iter().any(|v| !(0.0..=1.0).contains(v))
         || !(2.0..=20.0).contains(&b.road_width)
         || !(0.0..=10.0).contains(&b.shoulder_width)
+        || !(0.0..=9000.0).contains(&b.snow_line)
     {
         push(Error, None, "Réglage de biome hors limites".into());
     }

@@ -241,6 +241,28 @@ pub struct World {
     pub shoulder_surface: SurfaceType,
     /// Index des triangles de sol interrogé par [`World::ground`].
     pub ground_index: GroundIndex,
+    /// Montagnes à l'horizon, si le projet contient un panorama.
+    pub backdrop: Option<Backdrop>,
+}
+
+/// Paysage lointain : peu de triangles, aspect porté par une texture unique.
+/// Visuel uniquement ; à dessiner sans ombres projetées ni collisions.
+#[derive(Debug, Clone)]
+pub struct Backdrop {
+    /// Secteurs découpés pour le culling. Courbure terrestre déjà appliquée.
+    pub sectors: Vec<BackdropSector>,
+    /// Dimensions des deux images ; `u` = azimut (raccordable), `v` = rayon (borné).
+    pub texture_size: [u32; 2],
+    /// RGBA8 sRGB : forêts, alpages, roche, neige.
+    pub albedo: Vec<u8>,
+    /// RGBA8 linéaire, espace tangent (convention glTF).
+    pub normal: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackdropSector {
+    pub origin: [f32; 3],
+    pub mesh: MeshData,
 }
 
 impl Markers {

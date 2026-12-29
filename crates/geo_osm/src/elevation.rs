@@ -4,11 +4,12 @@ use crate::{
     Config, GeoError, Rect, cache, http,
     tiles::{TILE_SIZE, tile_url, world_pixel},
 };
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
-use track_core::{LatLon, Projection, TerrainGrid};
+use track_core::{LatLon, Panorama, Projection, TerrainGrid};
 
 /// Mentions exigées par <https://github.com/tilezen/joerd/blob/master/docs/attribution.md>.
 /// La liste est mondiale : la source dépend du lieu et du niveau de zoom.
@@ -33,6 +34,14 @@ pub const MAX_AREA_KM2: f32 = 900.0;
 const TARGET_CELL_M: f32 = 9.0;
 const MAX_NODES: f32 = 1_000_000.0;
 const MAX_TILES: usize = 64;
+
+/// Portée du panorama : le Mont Blanc se voit encore à 100 km d'un col dégagé.
+pub const PANORAMA_RADIUS_M: f32 = 100_000.0;
+const PANORAMA_RINGS: usize = 150;
+const PANORAMA_AZIMUTHS: u32 = 2048;
+/// Rayon couvert par un niveau de zoom, en largeurs de tuile : fixe le nombre de
+/// tuiles à environ 25 par niveau, plus 50 pour le dernier.
+const TILES_PER_RADIUS: f64 = 2.3;
 
 #[derive(Debug, Clone)]
 pub struct Terrain {
@@ -111,22 +120,24 @@ fn terrarium(
         zoom -= 1;
     };
     let wrap = 1u32 << zoom;
-    let tiles: Vec<[u32; 2]> = (0..rows as u32)
+    let tiles: Vec<TileId> = (0..rows as u32)
         .flat_map(|j| (0..cols as u32).map(move |i| [i, j]))
-        .map(|[i, j]| [(first[0] + i) % wrap, (first[1] + j).min(wrap - 1)])
+        .map(|[i, j]| (zoom, (first[0] + i) % wrap, (first[1] + j).min(wrap - 1)))
         .collect();
-    let mosaic = Mosaic { first, cols, rows, tiles: download(cfg, zoom, &tiles, progress)? };
+    let mosaic = Mosaic { first, cols, rows, tiles: download(cfg, &tiles, progress)? };
     Ok(resample(area, cell, |x, z| {
         let [px, py] = world_pixel(proj.to_latlon([x, z]), zoom);
         mosaic.sample(px, py)
     }))
 }
 
+/// `(zoom, x, y)`.
+type TileId = (u8, u32, u32);
+
 /// Télécharge en parallèle ; `progress` reste appelé depuis le thread courant.
 fn download(
     cfg: &Config,
-    zoom: u8,
-    tiles: &[[u32; 2]],
+    tiles: &[TileId],
     progress: &dyn Fn(f32),
 ) -> Result<Vec<Vec<f32>>, GeoError> {
     let next = AtomicUsize::new(0);
@@ -137,7 +148,7 @@ fn download(
             s.spawn(move || {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(&[x, y]) = tiles.get(i) else { break };
+                    let Some(&(zoom, x, y)) = tiles.get(i) else { break };
                     if tx.send((i, terrarium_tile(cfg, zoom, x, y))).is_err() {
                         break;
                     }
@@ -244,6 +255,127 @@ fn resample(area: &Rect, cell: f32, f: impl FnMut(f32, f32) -> f32) -> TerrainGr
     let rows: Vec<f32> = (0..nx * nz).map(|k| blur(&src, nx, 1, k - k % nx, k % nx)).collect();
     grid.heights = (0..nx * nz).map(|k| blur(&rows, nz, nx, k % nx, k / nx)).collect();
     grid
+}
+
+/// Relief lointain autour de `terrain`, l'emprise du relief détaillé. Le premier anneau
+/// est à l'intérieur de cette emprise. `progress` reçoit 0 à 1.
+pub fn fetch_panorama(
+    cfg: &Config,
+    origin: LatLon,
+    terrain: &Rect,
+    progress: &dyn Fn(f32),
+) -> Result<Panorama, GeoError> {
+    let [w, h] = terrain.size();
+    let inner = w.min(h) * 0.5 * 0.9;
+    if !origin.is_valid() || !inner.is_finite() || !(50.0..30_000.0).contains(&inner) {
+        return Err(GeoError::Invalid("emprise du relief inutilisable"));
+    }
+    let proj = Projection::new(origin);
+    let center = [(terrain.min[0] + terrain.max[0]) * 0.5, (terrain.min[1] + terrain.max[1]) * 0.5];
+    // Largeur d'une tuile de zoom 0 à cette latitude.
+    let world = 40_075_017.0 * proj.to_latlon(center).lat.to_radians().cos();
+    let zoom_at = |r: f32| {
+        let fit = (world * TILES_PER_RADIUS / r as f64).log2().floor() as u8;
+        let last = (world * TILES_PER_RADIUS * 1.6 / PANORAMA_RADIUS_M as f64).log2().floor() as u8;
+        fit.max(last).min(13)
+    };
+    // Azimuts de lecture deux fois plus serrés que ceux de la grille.
+    let rays = PANORAMA_AZIMUTHS * 2;
+    let point = |ray: u32, r: f32| {
+        let a = ray as f32 / rays as f32 * std::f32::consts::TAU;
+        proj.to_latlon([center[0] + r * a.sin(), center[1] - r * a.cos()])
+    };
+
+    let ratio = (PANORAMA_RADIUS_M / inner).powf(1.0 / (PANORAMA_RINGS - 1) as f32);
+    let radii: Vec<f32> = (0..PANORAMA_RINGS).map(|k| inner * ratio.powi(k as i32)).collect();
+    // Lectures le long d'un rayon : `(anneau, distance, zoom)`, une par pixel du modèle.
+    let mut reads: Vec<(usize, f32, u8)> = Vec::new();
+    for (ring, &r) in radii.iter().enumerate() {
+        let zoom = zoom_at(r);
+        let pixel = (world / (TILE_SIZE as f64 * (1u64 << zoom) as f64)) as f32;
+        let (from, to) = (r / ratio.sqrt(), r * ratio.sqrt());
+        let n = ((to - from) / pixel).ceil().max(1.0) as u32;
+        reads.extend((0..=n).map(|i| (ring, from + (to - from) * i as f32 / n as f32, zoom)));
+    }
+
+    let mut tiles: Vec<TileId> = Vec::new();
+    let mut seen = HashSet::new();
+    for &(_, r, zoom) in &reads {
+        for ray in (0..rays).step_by(8) {
+            let id = tile_of(world_pixel(point(ray, r), zoom), zoom);
+            if seen.insert(id) {
+                tiles.push(id);
+            }
+        }
+    }
+    let loaded = download(cfg, &tiles, progress)?;
+    let dem: HashMap<TileId, Vec<f32>> = tiles.into_iter().zip(loaded).collect();
+
+    let read = |ray: u32, r: f32, zoom: u8| bilinear(&dem, world_pixel(point(ray, r), zoom), zoom);
+    // Les tuiles donnent aussi les fonds marins ; un pays sous le niveau de la mer reste tel quel.
+    let sea = (0..rays).map(|ray| read(ray, inner, zoom_at(inner))).fold(0.0, f32::min);
+    // Plus haut point de chaque maille, rayon par rayon.
+    let mut tops = vec![f32::NEG_INFINITY; PANORAMA_RINGS * rays as usize];
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let share = (rays as usize).div_ceil(threads);
+    std::thread::scope(|s| {
+        for (part, tops) in tops.chunks_mut(share * PANORAMA_RINGS).enumerate() {
+            let (read, reads) = (&read, &reads);
+            s.spawn(move || {
+                for (i, tops) in tops.chunks_mut(PANORAMA_RINGS).enumerate() {
+                    for &(ring, r, zoom) in reads {
+                        tops[ring] = tops[ring].max(read((part * share + i) as u32, r, zoom));
+                    }
+                }
+            });
+        }
+    });
+    let mut heights = Vec::with_capacity(PANORAMA_RINGS * PANORAMA_AZIMUTHS as usize);
+    for (ring, &r) in radii.iter().enumerate() {
+        // Au loin, le plus haut point de la maille : les crêtes gardent leur altitude même
+        // entre deux nœuds. De près, l'altitude exacte, pour se raccorder à `terrain`.
+        let ridge = ((r / inner - 1.5) / 4.0).clamp(0.0, 1.0);
+        for az in 0..PANORAMA_AZIMUTHS {
+            let ray = az * 2;
+            let top = [ray + rays - 1, ray, ray + 1]
+                .map(|k| tops[(k % rays) as usize * PANORAMA_RINGS + ring])
+                .into_iter()
+                .fold(f32::NEG_INFINITY, f32::max);
+            let exact = read(ray, r, zoom_at(r));
+            let h = (exact + (top - exact) * ridge).max(sea);
+            heights.push((h * 4.0).round() as i16);
+        }
+    }
+    Ok(Panorama { center, radii, azimuths: PANORAMA_AZIMUTHS, heights })
+}
+
+fn tile_of([px, py]: [f64; 2], zoom: u8) -> TileId {
+    let n = 1i64 << zoom;
+    let tile = |v: f64| (v / TILE_SIZE as f64).floor() as i64;
+    (zoom, tile(px).rem_euclid(n) as u32, tile(py).clamp(0, n - 1) as u32)
+}
+
+/// Altitude à une position en pixels du monde ; au bord d'une tuile dont la voisine
+/// manque, le dernier pixel est prolongé.
+fn bilinear(dem: &HashMap<TileId, Vec<f32>>, [px, py]: [f64; 2], zoom: u8) -> f32 {
+    const N: f64 = TILE_SIZE as f64;
+    const LAST: f64 = N - 1.0;
+    let Some(home) = dem.get(&tile_of([px, py], zoom)) else { return 0.0 };
+    let (left, top) = ((px / N).floor() * N, (py / N).floor() * N);
+    let at = |x: f64, y: f64| {
+        let (i, j) = (x - left, y - top);
+        let inside = (0.0..N).contains(&i) && (0.0..N).contains(&j);
+        let next = if inside { None } else { dem.get(&tile_of([x, y], zoom)) };
+        let (tile, i, j) = match next {
+            Some(next) => (next, i.rem_euclid(N), j.rem_euclid(N)),
+            None => (home, i.clamp(0.0, LAST), j.clamp(0.0, LAST)),
+        };
+        tile[j as usize * TILE_SIZE as usize + i as usize]
+    };
+    let (x, y) = ((px - 0.5).floor(), (py - 0.5).floor());
+    let (tx, ty) = ((px - 0.5 - x) as f32, (py - 0.5 - y) as f32);
+    (at(x, y) * (1.0 - tx) + at(x + 1.0, y) * tx) * (1.0 - ty)
+        + (at(x, y + 1.0) * (1.0 - tx) + at(x + 1.0, y + 1.0) * tx) * ty
 }
 
 /// Relief grossier (données SRTM), interpolé vers le pas demandé.
