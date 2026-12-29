@@ -1,0 +1,4 @@
+# Etrier quatre pistons, solidaire du moyeu ; en arriere du disque (vers -Y).
+_o = [(0.165*cos(a), 0.165*sin(a)) for a in [-0.55 + 0.22*i for i in range(6)]]
+_i = [(0.092*cos(a), 0.092*sin(a)) for a in [0.55 - 0.22*i for i in range(6)]]
+caliper = extrude2d(_o + _i, -0.030, 0.040, plane="xy") | rot(0, 0, 180) | rot(0, 90, 0) | rot(90, 0, 0) | mat("red_paint+caliper", color=(0.95, 0.38, 0.05))

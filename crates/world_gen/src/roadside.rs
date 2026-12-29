@@ -85,15 +85,15 @@ pub fn furniture(site: &mut Site, start: f32, finish: f32) -> Vec<Placement> {
 }
 
 /// Pose le mobilier urbain réellement cartographié dans OSM (lampadaires, feux,
-/// panneaux stop, abribus, poteaux), en décalant hors chaussée les nœuds posés sur l'axe.
+/// panneaux stop, abribus), en décalant hors chaussée les nœuds posés sur l'axe.
 pub fn mapped_furniture(site: &mut Site, map: &crate::map::MapData) -> Vec<Placement> {
     let mut out = Vec::new();
-    let mut place = |pts: &[[f32; 2]], model: &'static str, push_off: bool| {
+    let mut place = |pts: &[[f32; 2]], model: &'static str| {
         for &raw in pts {
             let near_main = site.relief.main.nearest(raw, 28.0);
             let (mut p, yaw) = if let Some(h) = near_main {
                 let mut q = raw;
-                if push_off && h.gap <= h.node.half + 0.5 {
+                if h.gap <= h.node.half + 0.5 {
                     let sign = if h.lateral >= 0.0 { 1.0 } else { -1.0 };
                     let lat = sign * (h.node.half + site.relief.main.section.extra() + 0.65);
                     let pos = h.node.at(&site.relief.main.section, lat);
@@ -111,7 +111,7 @@ pub fn mapped_furniture(site: &mut Site, map: &crate::map::MapData) -> Vec<Place
                 match side {
                     Some(h) => {
                         let mut q = raw;
-                        if push_off && h.gap <= h.node.half + 0.5 {
+                        if h.gap <= h.node.half + 0.5 {
                             let sign = if h.lateral >= 0.0 { 1.0 } else { -1.0 };
                             let lat = sign * (h.node.half + 0.65);
                             let pos = h.node.at(
@@ -142,11 +142,10 @@ pub fn mapped_furniture(site: &mut Site, map: &crate::map::MapData) -> Vec<Place
             site.block(p, p, 0.45);
         }
     };
-    place(&map.lamps, "street_lamp", true);
-    place(&map.signals, "traffic_signal", true);
-    place(&map.stops, "stop_sign", true);
-    place(&map.bus_stops, "bus_stop", true);
-    place(&map.poles, "utility_pole", false);
+    place(&map.lamps, "street_lamp");
+    place(&map.signals, "traffic_signal");
+    place(&map.stops, "stop_sign");
+    place(&map.bus_stops, "bus_stop");
     out
 }
 
@@ -176,12 +175,12 @@ fn put_tent(
     true
 }
 
-fn heading(forward: [f32; 2]) -> f32 {
+pub fn heading(forward: [f32; 2]) -> f32 {
     -forward[0].atan2(-forward[1])
 }
 
 /// Virages serrés du tracé avec leur courbure la plus forte, positive à droite.
-fn bends(nodes: &[Node]) -> Vec<(Range<usize>, f32)> {
+pub fn bends(nodes: &[Node]) -> Vec<(Range<usize>, f32)> {
     let turn = |i: usize| {
         let (a, b) = (&nodes[i.saturating_sub(3)], &nodes[(i + 3).min(nodes.len() - 1)]);
         let (f, g) = (a.forward, b.forward);

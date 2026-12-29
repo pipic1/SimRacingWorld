@@ -489,6 +489,30 @@ fn main() {
             let target = [b.pos[0], b.pos[1] + 1.0, b.pos[2]];
             views.push((format!("{label}_drive{k}.png"), Camera::look(eye, target, 75.0), FOG));
         }
+        // Un gros plan par modèle réellement posé, vu depuis l'axe de la route.
+        for (k, a) in world.archetypes.iter().enumerate() {
+            let near = |i: &Instance| world.line.nearest(i.pos[0], i.pos[2], 120.0).map(|n| n.gap);
+            let all = world.batches.iter().filter(|b| b.archetype == k).flat_map(|b| &b.instances);
+            let Some(i) =
+                all.min_by(|a, b| near(a).unwrap_or(1e3).total_cmp(&near(b).unwrap_or(1e3)))
+            else {
+                continue;
+            };
+            let Some(n) = world.line.nearest(i.pos[0], i.pos[2], 200.0) else { continue };
+            let road = world.line.interpolate(n.index, n.t).pos;
+            let back = 1.0 + 1.6 * a.radius * i.scale;
+            let d = unit(sub(road, i.pos));
+            let eye: V3 = std::array::from_fn(|k| {
+                i.pos[k] + d[k] * back + [d[2] * back * 0.6, 0.0, -d[0] * back * 0.6][k]
+            });
+            let eye = [eye[0], world.ground(eye[0], eye[2]).height + 1.6, eye[2]];
+            let target = [i.pos[0], i.pos[1] + a.radius * 0.45, i.pos[2]];
+            views.push((
+                format!("{label}_at_{}.png", a.name),
+                Camera::look(eye, target, 60.0),
+                FOG,
+            ));
+        }
         let mid = world.line.sample_at(world.line.length * 0.5).pos;
         for (k, (dx, dy, dz)) in [(0.0, 420.0, 1.0), (170.0, 90.0, 190.0), (-420.0, 260.0, 420.0)]
             .into_iter()
@@ -521,12 +545,41 @@ fn main() {
             views.push((format!("{label}_seam.png"), Camera::look(high, s, 60.0), FOG));
         }
         if label == "village" {
+            // Planche des modèles sur fond neutre, neuf par vue.
+            let names: Vec<usize> = (0..world.archetypes.len()).collect();
+            for (page, group) in names.chunks(8).enumerate() {
+                let mut stand = world.clone();
+                stand.meshes.clear();
+                stand.backdrop = None;
+                stand.batches = Vec::new();
+                let mut x = 0.0;
+                for k in group {
+                    let r = world.archetypes[*k].radius.min(9.0);
+                    let pos = [x + r, 0.0, 0.0];
+                    let one = Instance { pos, yaw: std::f32::consts::PI - 0.6, scale: 1.0 };
+                    stand.batches.push(InstanceBatch {
+                        archetype: *k,
+                        center: pos,
+                        instances: vec![one],
+                    });
+                    x += 2.0 * r;
+                }
+                let name = format!("{label}_gallery{page}.png");
+                if name.contains(&filter) {
+                    let eye = [x * 0.5, 0.9 + x * 0.12, x * 0.75];
+                    let cam = Camera::look(eye, [x * 0.5, x * 0.06, 0.0], 72.0);
+                    save(render(&stand, &textures, cam, 0.0), name);
+                }
+            }
             for (k, (eye, to)) in [
                 ([-130.0, 35.0, 90.0], [-40.0, 0.0, 20.0]),
                 ([196.0, 11.0, -26.0], [226.0, 0.0, -26.0]),
                 ([98.0, 9.0, -112.0], [135.0, 0.0, -150.0]),
                 ([24.0, 9.0, 4.0], [0.0, 0.0, 24.0]),
                 ([204.0, 1.6, -9.0], [225.0, 0.8, -12.0]),
+                ([-55.0, 2.2, 22.0], [-45.0, 3.0, 4.0]),
+                ([-84.0, 2.2, 26.0], [-100.0, 3.0, 10.0]),
+                ([-31.0, 2.2, 26.0], [-20.0, 3.0, 42.0]),
             ]
             .into_iter()
             .enumerate()

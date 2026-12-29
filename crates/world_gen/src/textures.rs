@@ -668,7 +668,9 @@ fn paint(size: u32, seed: u64, c: V3) -> Canvas {
     Canvas::fill(size, |u, v| {
         let grain = cloud(seed ^ 1, u, v, 90, 3);
         let broad = cloud(seed ^ 2, u, v, 5, 4);
-        let chip = smoothstep(0.42, 0.5, cloud(seed ^ 3, u, v, 26, 4));
+        // Pastille sans écaille au centre, où `props` prend ses teintes unies.
+        let clean = smoothstep(0.04, 0.07, (u - 0.5).hypot(v - 0.5));
+        let chip = clean * smoothstep(0.42, 0.5, cloud(seed ^ 3, u, v, 26, 4));
         let c = blend(shade(c, 1.0 + 0.05 * grain + 0.06 * broad), [0.42, 0.41, 0.4], 0.6 * chip);
         Texel::new(c, 0.0008 * (1.0 - chip) + 0.0004 * grain, 0.6 + 0.25 * chip)
     })

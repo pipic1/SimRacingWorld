@@ -1,5 +1,8 @@
 //! Lecture de modèles glTF binaires : seules la géométrie et les noms de matériaux
 //! sont repris. Normales et UV sont recalculées pour nos textures répétées.
+//!
+//! Un matériau `slug+…` (ex. `white_paint+vert`) garde en plus sa couleur de base,
+//! recopiée en teinte de sommets : autant de coloris sans matériau supplémentaire.
 
 use crate::geom::{V2, V3, cross, dot, normalize, sub};
 use crate::{MaterialId, MeshData};
@@ -35,18 +38,25 @@ pub fn load(bytes: &[u8]) -> Result<Vec<(MaterialId, MeshData)>, GlbError> {
     let blob = file.blob.as_deref().ok_or(GlbError::BadGeometry)?;
     let scene =
         file.default_scene().or_else(|| file.scenes().next()).ok_or(GlbError::BadGeometry)?;
-    let mut soup: BTreeMap<MaterialId, Vec<[V3; 3]>> = BTreeMap::new();
+    let mut soup: BTreeMap<MaterialId, Vec<Face>> = BTreeMap::new();
     let identity = std::array::from_fn(|c| std::array::from_fn(|r| (c == r) as u8 as f32));
     let mut stack: Vec<_> = scene.nodes().map(|n| (n, identity)).collect();
     while let Some((node, parent)) = stack.pop() {
         let world = product(&parent, &node.transform().matrix());
         for primitive in node.mesh().iter().flat_map(|m| m.primitives()) {
             let name = primitive.material().name().unwrap_or_default().to_owned();
+            let (slug, tinted) = match name.split_once('+') {
+                Some((slug, _)) => (slug, true),
+                None => (name.as_str(), false),
+            };
             let material = MaterialId::ALL
                 .into_iter()
-                .find(|m| m.slug() == name)
-                .ok_or(GlbError::UnknownMaterial(name))?;
-            soup.entry(material).or_default().extend(triangles(&primitive, blob, &world)?);
+                .find(|m| m.slug() == slug)
+                .ok_or_else(|| GlbError::UnknownMaterial(name.clone()))?;
+            let [r, g, b, _] = primitive.material().pbr_metallic_roughness().base_color_factor();
+            let tint = if tinted { [r, g, b] } else { [1.0; 3] };
+            let found = triangles(&primitive, blob, &world)?;
+            soup.entry(material).or_default().extend(found.into_iter().map(|t| (t, tint)));
         }
         stack.extend(node.children().map(|n| (n, world)));
     }
@@ -55,6 +65,9 @@ pub fn load(bytes: &[u8]) -> Result<Vec<(MaterialId, MeshData)>, GlbError> {
     }
     Ok(soup.into_iter().map(|(m, tris)| (m, shade(&tris, m.tile_size()))).collect())
 }
+
+/// Triangle et sa teinte linéaire.
+type Face = ([V3; 3], V3);
 
 type Mat4 = [[f32; 4]; 4];
 
@@ -104,19 +117,21 @@ fn triangles(
 }
 
 /// Lisse les surfaces courbes, garde les arêtes vives et projette les UV en boîte.
-fn shade(tris: &[[V3; 3]], tile: f32) -> MeshData {
+fn shade(tris: &[Face], tile: f32) -> MeshData {
     // Dixième de millimètre : rassemble les coins confondus.
     let weld = |p: V3| p.map(|v| (v * 1e4).round() as i64);
-    let faces: Vec<V3> = tris.iter().map(|t| cross(sub(t[1], t[0]), sub(t[2], t[0]))).collect();
+    let faces: Vec<V3> =
+        tris.iter().map(|(t, _)| cross(sub(t[1], t[0]), sub(t[2], t[0]))).collect();
     let mut around: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-    for (f, t) in tris.iter().enumerate() {
+    for (f, (t, _)) in tris.iter().enumerate() {
         for p in t {
             around.entry(weld(*p)).or_default().push(f);
         }
     }
     let mut mesh = MeshData::default();
-    let mut known: HashMap<([i64; 3], [i32; 3], usize), u32> = HashMap::new();
-    for (t, face) in tris.iter().zip(&faces) {
+    let mut known: HashMap<([i64; 3], [i32; 3], usize, [u32; 3]), u32> = HashMap::new();
+    let tinted = tris.iter().any(|(_, c)| *c != [1.0; 3]);
+    for ((t, tint), face) in tris.iter().zip(&faces) {
         let flat = normalize(*face);
         let a = flat.map(f32::abs);
         let side = if a[1] >= a[0] && a[1] >= a[2] {
@@ -136,7 +151,7 @@ fn shade(tris: &[[V3; 3]], tile: f32) -> MeshData {
                 }
             }
             let n = normalize(sum);
-            let key = (cell, n.map(|v| (v * 1e3).round() as i32), side);
+            let key = (cell, n.map(|v| (v * 1e3).round() as i32), side, tint.map(f32::to_bits));
             let i = *known.entry(key).or_insert_with(|| {
                 let uv: V2 = match side {
                     0 => [p[2] / tile, -p[1] / tile],
@@ -146,6 +161,9 @@ fn shade(tris: &[[V3; 3]], tile: f32) -> MeshData {
                 mesh.positions.push(*p);
                 mesh.normals.push(n);
                 mesh.uvs.push(uv);
+                if tinted {
+                    mesh.colors.push([tint[0], tint[1], tint[2], 1.0]);
+                }
                 mesh.positions.len() as u32 - 1
             });
             mesh.indices.push(i);
@@ -238,6 +256,15 @@ mod tests {
             assert!((v.clone().fold(f32::MIN, f32::max) - 0.5).abs() < 1e-4);
             assert!((v.fold(f32::MAX, f32::min) + 1.0).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn suffixed_materials_keep_their_colour() {
+        let (points, indices) = prism(5);
+        let parts = load(&glb(&points, &indices, "white_paint+test", IDENTITY)).unwrap();
+        assert_eq!(parts[0].0, MaterialId::WhitePaint);
+        // Couleur de base absente du fichier : blanc, donc aucune teinte.
+        assert!(parts[0].1.colors.is_empty());
     }
 
     #[test]

@@ -1,0 +1,5 @@
+# Boite aux lettres sur potelet, facade vers +Y.
+post = union([box(0.07, 0.07, 1.25, at=(0, 0, 0.42)), box(0.30, 0.05, 0.05, at=(0, 0, 1.03))]) | mat("bark+post", color=(0.9, 0.8, 0.65))
+_box = extrude2d([(-0.17, 1.05), (0.15, 1.05), (0.19, 1.32), (-0.17, 1.39)], -0.15, 0.15, plane="yz")
+case = _box | mat("white_paint+case", color=(0.10, 0.27, 0.20))
+slot = union([box(0.17, 0.02, 0.03, at=(0, 0.180, 1.26)), box(0.03, 0.02, 0.05, at=(0, 0.166, 1.13))]) | mat("metal+slot", color=(0.75, 0.75, 0.76))

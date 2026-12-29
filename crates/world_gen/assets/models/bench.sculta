@@ -1,0 +1,4 @@
+# Banc de bois sur pieds de pierre, assise vers +Y (1.7 m).
+feet = union([box(0.16, 0.46, 0.56, at=(x, 0.02, 0.15)) for x in [-0.62, 0.62]]) | mat("dry_stone+foot", color=(0.92, 0.91, 0.88))
+wood = union([box(1.70, 0.14, 0.055, at=(0, -0.13 + 0.155 * i, 0.455)) for i in range(3)] + [box(1.70, 0.045, 0.12, at=(0, -0.235 - 0.03 * i, 0.66 + 0.16 * i)) for i in range(2)] + [box(0.08, 0.06, 0.62, at=(x, -0.275, 0.62)) | rot(0, 0, 0) for x in [-0.62, 0.62]])
+  | mat("bark+plank", color=(1.0, 0.86, 0.66))
