@@ -1,0 +1,165 @@
+diff --git a/crates/game_engine/src/camera.rs b/crates/game_engine/src/camera.rs
+index 58c3d3a..93b825e 100644
+--- a/crates/game_engine/src/camera.rs
++++ b/crates/game_engine/src/camera.rs
+@@ -144,8 +144,8 @@ fn spawn(mut commands: Commands, quality: Res<Quality>) {
+         Projection::Perspective(PerspectiveProjection { near: 0.08, far: 150_000.0, ..default() }),
+         // AgX seul rend les teintes ternes : un peu de contraste et de saturation.
+         ColorGrading::with_identical_sections(
+-            ColorGradingGlobal { post_saturation: 1.15, ..default() },
+-            ColorGradingSection { contrast: 1.06, ..default() },
++            ColorGradingGlobal { post_saturation: 1.08, ..default() },
++            ColorGradingSection { contrast: 1.08, ..default() },
+         ),
+         Msaa::Off,
+     ));
+diff --git a/crates/game_engine/src/ground.wesl b/crates/game_engine/src/ground.wesl
+index 4bb70fa..8755ce2 100644
+--- a/crates/game_engine/src/ground.wesl
++++ b/crates/game_engine/src/ground.wesl
+@@ -105,12 +105,12 @@ fn varied(id: i32, tile: f32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, spot:
+         return tap(id, p * k, dx * k, dy * k, false);
+     }
+     let near = tap(id, p * k, dx * k, dy * k, true);
+-    let r = mat2x2<f32>(0.754, 0.657, -0.657, 0.754) * (k * 0.31);
++    let r = mat2x2<f32>(0.754, 0.657, -0.657, 0.754) * (k * 0.43);
+     var wide = tap(id, r * p + 0.37, r * dx, r * dy, true);
+     // Retour de la normale dans le repère non tourné ; relief plus doux, car étiré.
+     let t = wide.tilt.xy * vec2(1.0, -1.0);
+     wide.tilt = vec3(vec2(0.754 * t.x + 0.657 * t.y, 0.657 * t.x - 0.754 * t.y), 0.0) * 0.8;
+-    return blend(near, wide, mix(0.12 + 0.5 * smoothstep(-0.35, 0.35, spot.swap), 0.85, spot.far));
++    return blend(near, wide, mix(0.1 + 0.55 * smoothstep(-0.35, 0.35, spot.swap), 0.6, spot.far));
+ }
+ 
+ // Vue de dessus ; l'axe vertical de la texture suit le sud.
+@@ -220,6 +220,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
+     // Prairie : plaques plus sèches, plus rases ou plus grasses.
+     let patchy = 0.5 * broad + 0.3 * medium + 0.35 * wide;
+     ground.color *= in.color.rgb * mix(vec3(0.82, 0.9, 0.8), vec3(1.2, 1.09, 1.12), 0.5 + 0.5 * patchy);
++    // Le vert pur trahit la synthèse : l'herbe tire vers l'olive, la paille par plaques.
++    let grey = luminance(ground.color);
++    ground.color = mix(ground.color, vec3(1.12, 0.99, 0.6) * grey, 0.42);
++    let straw = smoothstep(0.1, 0.8, 0.8 * broad + 0.5 * medium + 0.4 * wide);
++    ground.color = mix(ground.color, vec3(1.5, 1.22, 0.7) * grey, 0.45 * straw);
+     if scree > 0.02 {
+         var layer = cliff_layer(SCREE, 3.0, spot, normal);
+         layer.color *= 0.55 * stone * (1.0 + 0.16 * patchy);
+diff --git a/crates/game_engine/src/scene.rs b/crates/game_engine/src/scene.rs
+index 4a30705..3a83b86 100644
+--- a/crates/game_engine/src/scene.rs
++++ b/crates/game_engine/src/scene.rs
+@@ -289,7 +289,7 @@ fn dress_camera(commands: &mut Commands, camera: Entity, sky: Sky, images: &mut
+             diffuse_map: images.add(sky.diffuse),
+             specular_map: images.add(sky.specular),
+             // Supérieur à 1 : tient lieu des rebonds entre surfaces, absents du rendu.
+-            intensity: 1.6,
++            intensity: 1.8,
+             ..default()
+         },
+         Exposure { ev100: sky.ev100 },
+diff --git a/crates/game_engine/src/sky.rs b/crates/game_engine/src/sky.rs
+index 7f8f44b..a2d4ebb 100644
+--- a/crates/game_engine/src/sky.rs
++++ b/crates/game_engine/src/sky.rs
+@@ -105,9 +105,9 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
+     // Sol et façades reçoivent en moyenne d'autant moins de soleil direct qu'il est bas.
+     let reference = luma(sky_lux) + (0.22 + 0.5 * m.sun.y) * luma(m.sun_lux);
+     let bias = match biome.sun {
+-        SunPreset::GoldenHour => -0.15,
+-        SunPreset::Overcast => -0.25,
+-        SunPreset::Morning | SunPreset::Noon => 0.0,
++        SunPreset::GoldenHour => -0.4,
++        SunPreset::Overcast => -0.3,
++        SunPreset::Morning | SunPreset::Noon => -0.35,
+     };
+     let ev100 = (reference / (1.2 * PI)).log2() - 0.6 - bias;
+     let exposure = (-ev100).exp2() / 1.2;
+@@ -177,7 +177,7 @@ impl Air {
+             cloud_cover: match biome.sun {
+                 SunPreset::Morning => 0.42,
+                 SunPreset::Noon => 0.38,
+-                SunPreset::GoldenHour => 0.50,
++                SunPreset::GoldenHour => 0.42,
+                 SunPreset::Overcast => 1.0,
+             },
+             cloud_light: Vec3::ZERO,
+diff --git a/crates/world_gen/src/aerial.rs b/crates/world_gen/src/aerial.rs
+index 9cb4d57..287c3e4 100644
+--- a/crates/world_gen/src/aerial.rs
++++ b/crates/world_gen/src/aerial.rs
+@@ -89,10 +89,10 @@ fn albedo(pixels: &mut [u8], width: usize, radius: usize) {
+         // Le voile de l'air bleuit les gris.
+         let veil = (c[2] - c[0].max(c[1])).max(0.0);
+         c[2] -= 0.7 * veil;
+-        // Saturation bornée, clartés comprimées vers le plafond.
++        // Le voile affadit aussi les teintes : saturation rehaussée, puis bornée ; clartés comprimées vers le plafond.
+         let now = light(c).max(1e-5);
+         let chroma = c.iter().map(|v| (v / now - 1.0).abs()).fold(0.0, f32::max);
+-        let keep = if chroma > 0.75 { 0.75 / chroma } else { 1.0 };
++        let keep = (0.75 / chroma.max(1e-3)).min(1.5);
+         let knee = 0.18;
+         let target =
+             if l > knee { knee + (CEILING - knee) * (1.0 - (-(l - knee) / 0.3).exp()) } else { l };
+diff --git a/crates/world_gen/src/textures.rs b/crates/world_gen/src/textures.rs
+index 2b61221..7a40799 100644
+--- a/crates/world_gen/src/textures.rs
++++ b/crates/world_gen/src/textures.rs
+@@ -373,26 +373,39 @@ fn field(size: u32, seed: u64) -> Canvas {
+     canvas
+ }
+ 
++/// Paroi fracturée : blocs, facettes et éclats emboîtés, strates et coulures.
+ fn rock(size: u32, seed: u64) -> Canvas {
+-    Canvas::fill(size, |u, v| {
+-        let (du, dv) = (cloud(seed ^ 1, u, v, 6, 4), cloud(seed ^ 2, u, v, 6, 4));
+-        let block = worley(seed ^ 3, u + 0.05 * du, v + 0.05 * dv, 6, 8, 1.0);
+-        let facet = worley(seed ^ 4, u + 0.02 * dv, v + 0.02 * du, 17, 21, 1.0);
+-        let ridge = 1.0 - cloud(seed ^ 5, u, v, 10, 5).abs() * 2.0;
+-        let grain = cloud(seed ^ 6, u, v, 90, 3);
+-        let crack = 0.6 * smoothstep(0.07, 0.0, block.edge());
+-        let gray = 0.33 + 0.06 * (block.random(1) - 0.5) + 0.09 * (facet.random(1) - 0.5);
+-        let mut c = shade([gray, gray * 0.97, gray * 0.935], 0.92 + 0.12 * ridge + 0.13 * grain);
+-        // Lichens clairs et mousse dans les creux.
+-        let lichen = smoothstep(0.3, 0.42, cloud(seed ^ 7, u, v, 14, 4));
+-        c = blend(c, [0.52, 0.51, 0.45], 0.5 * lichen);
+-        let moss = smoothstep(0.15, 0.45, cloud(seed ^ 8, u, v, 7, 4));
+-        c = blend(c, [0.25, 0.265, 0.145], 0.55 * moss);
+-        c = shade(c, 1.0 - 0.55 * crack);
+-        let h = 0.05 * block.random(2) + 0.018 * facet.random(3) + 0.02 * ridge + 0.004 * grain
+-            - 0.07 * crack;
+-        Texel::new(c, h, 0.92)
+-    })
++    let mut canvas = Canvas::fill(size, |u, v| {
++        let (du, dv) = (cloud(seed ^ 1, u, v, 5, 5), cloud(seed ^ 2, u, v, 5, 5));
++        let block = worley(seed ^ 3, u + 0.06 * du, v + 0.06 * dv, 4, 6, 1.0);
++        let facet = worley(seed ^ 4, u + 0.03 * dv, v + 0.03 * du, 11, 15, 1.0);
++        let chip = worley(seed ^ 9, u + 0.012 * du, v + 0.012 * dv, 31, 40, 1.0);
++        let ridge = 1.0 - cloud(seed ^ 5, u, v, 8, 6).abs() * 2.0;
++        let grain = cloud(seed ^ 6, u, v, 80, 3);
++        // Chaque facette penche à sa manière : l'ombrage la détache des voisines.
++        let lean = (facet.random(4) - 0.5) * (u * 11.0).fract()
++            + (facet.random(5) - 0.5) * (v * 15.0).fract();
++        let crack = 0.9 * smoothstep(0.055, 0.0, block.edge());
++        let seam = 0.55 * smoothstep(0.05, 0.0, facet.edge());
++        let layer = ((v + 0.05 * du) * 9.0 * TAU).sin();
++        let h = 0.09 * block.random(2) + 0.035 * facet.random(3) + 0.02 * lean
++            + 0.009 * chip.random(3) + 0.03 * ridge + 0.006 * layer + 0.004 * grain
++            - 0.08 * crack - 0.025 * seam;
++        // Faces hautes lavées et claires, creux sombres.
++        let up = ((h - 0.02) / 0.13).clamp(0.0, 1.0);
++        let tone = 0.62 + 0.5 * up + 0.12 * grain + 0.1 * (chip.random(1) - 0.5) + 0.05 * layer;
++        let mut c = shade([0.36, 0.345, 0.325], tone);
++        let rust = smoothstep(0.05, 0.5, cloud(seed ^ 10, u, v, 5, 5));
++        c = blend(c, shade([0.4, 0.325, 0.245], tone), 0.55 * rust);
++        let lichen = smoothstep(0.28, 0.4, cloud(seed ^ 7, u, v, 16, 5));
++        c = blend(c, shade([0.5, 0.49, 0.42], tone), 0.45 * lichen);
++        let moss = smoothstep(0.2, 0.5, cloud(seed ^ 8, u, v, 7, 5)) * (1.0 - 0.6 * up);
++        c = blend(c, [0.235, 0.245, 0.13], 0.5 * moss);
++        c = shade(c, 1.0 - 0.62 * crack - 0.4 * seam);
++        Texel::new(c, h, 0.9)
++    });
++    canvas.level(crate::landscape::ROCK);
++    canvas
+ }
+ 
+ /// Neige de printemps tassée : ondulations molles, grain fin.
