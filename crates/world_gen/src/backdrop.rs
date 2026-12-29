@@ -5,8 +5,8 @@
 //! depuis la route : lignes de crête fines, versants cachés grossiers.
 
 use crate::geom::{V2, V3, cross, dot, lerp, normalize, smoothstep};
-use crate::landscape::Climate;
-use crate::noise::{fbm, value};
+use crate::landscape::{Climate, GRASS};
+use crate::noise::value;
 use crate::relief::Relief;
 use crate::{Backdrop, BackdropSector, MeshData};
 use rayon::prelude::*;
@@ -356,7 +356,7 @@ fn visibility(g: &Grid, eye: f32, spread: f32) -> Vec<f32> {
 
 /// `None` sans panorama exploitable.
 pub fn build(relief: &Relief, size: [u32; 2]) -> Option<Backdrop> {
-    let pano = relief.project.panorama.as_ref().filter(|p| p.is_consistent())?;
+    let pano = relief.panorama?;
     let grid = Grid::new(relief, pano);
     let nodes = &relief.main.nodes;
     let eye = nodes.iter().map(|n| n.pos[1]).sum::<f32>() / nodes.len() as f32 + 2.0;
@@ -366,16 +366,19 @@ pub fn build(relief: &Relief, size: [u32; 2]) -> Option<Backdrop> {
         .fold(0.0, f32::max);
     let mesher = Mesher::new(&grid, eye, spread);
     let (limit, tiles) = mesher.fit();
+    // La texture commence au premier anneau dessiné.
+    let first = tiles.iter().flatten().flatten().map(|q| q[1]).min()?;
     let normals: Vec<V3> = (0..grid.na * grid.nr).into_par_iter().map(|k| grid.normal(k)).collect();
     let group = tiles.len().div_ceil(24);
     let sectors =
-        tiles.par_chunks(group).filter_map(|part| sector(&grid, part, &normals)).collect();
-    let size = [size[0].clamp(64, 8192), size[1].clamp(32, 4096)];
-    let (albedo, normal) = textures(relief, &grid, &mesher, limit, &normals, size);
+        tiles.par_chunks(group).filter_map(|part| sector(&grid, part, &normals, first)).collect();
+    // Dimensions paires : le paysage est calculé à demi-résolution.
+    let size = [size[0].clamp(64, 8192) & !1, size[1].clamp(32, 4096) & !1];
+    let (albedo, normal) = textures(relief, &mesher, (limit, first), &normals, size);
     Some(Backdrop { sectors, texture_size: size, albedo, normal })
 }
 
-fn sector(grid: &Grid, tiles: &[Vec<Tri>], normals: &[V3]) -> Option<BackdropSector> {
+fn sector(grid: &Grid, tiles: &[Vec<Tri>], normals: &[V3], first: usize) -> Option<BackdropSector> {
     let mut ids = std::collections::HashMap::new();
     let mut mesh = MeshData::default();
     for t in tiles.iter().flatten() {
@@ -385,8 +388,10 @@ fn sector(grid: &Grid, tiles: &[Vec<Tri>], normals: &[V3]) -> Option<BackdropSec
                 let k = grid.at(q[0], q[1]);
                 mesh.positions.push(grid.vertex(k));
                 mesh.normals.push(normals[k]);
-                mesh.uvs
-                    .push([q[0] as f32 / grid.na as f32, 1.0 - q[1] as f32 / (grid.nr - 1) as f32]);
+                mesh.uvs.push([
+                    q[0] as f32 / grid.na as f32,
+                    1.0 - (q[1] - first) as f32 / (grid.nr - 1 - first) as f32,
+                ]);
                 mesh.positions.len() as u32 - 1
             });
             mesh.indices.push(id);
@@ -411,23 +416,45 @@ fn sector(grid: &Grid, tiles: &[Vec<Tri>], normals: &[V3]) -> Option<BackdropSec
     Some(BackdropSector { origin, mesh })
 }
 
+/// Point de la texture calculé à demi-résolution : le relief et le paysage y varient
+/// lentement, seul le grain de la roche demande la pleine finesse.
+#[derive(Clone, Copy)]
+struct Ground {
+    color: V3,
+    gradient: V2,
+    /// Normale du maillage décimé.
+    shading: V3,
+    /// Amplitude du relief fin.
+    rough: f32,
+}
+
+impl Ground {
+    fn values(&self) -> [f32; 9] {
+        let ([r, g, b], [gx, gz], [x, y, z]) = (self.color, self.gradient, self.shading);
+        [r, g, b, gx, gz, x, y, z, self.rough]
+    }
+}
+
 fn textures(
     relief: &Relief,
-    grid: &Grid,
     mesher: &Mesher,
-    limit: f32,
+    (limit, first): (f32, usize),
     normals: &[V3],
     [w, h]: [u32; 2],
 ) -> (Vec<u8>, Vec<u8>) {
+    let grid = mesher.grid;
+    let span = (grid.radii[grid.nr - 1] / grid.radii[first]).ln();
+    let ring = |v: f32| first as f32 + (1.0 - v) * (grid.nr - 1 - first) as f32;
     // Au loin, un massif sans aucun arbre ne serait pas crédible.
     let near = Climate::new(relief.project);
-    let distant = Climate { forest_density: near.forest_density.max(0.5), ..near };
-    let texels: Vec<[[u8; 4]; 2]> = (0..w * h)
+    let distant = near.forest_density.max(0.5);
+    let (hw, hh) = (w as usize / 2, h as usize / 2);
+    let coarse: Vec<[f32; 9]> = (0..hw * hh)
         .into_par_iter()
         .map(|k| {
-            let u = ((k % w) as f32 + 0.5) / w as f32;
-            let v = ((k / w) as f32 + 0.5) / h as f32;
-            let (a, r) = (u * grid.na as f32, (1.0 - v) * (grid.nr - 1) as f32);
+            let u = ((k % hw) as f32 + 0.5) / hw as f32;
+            let r = ring(((k / hw) as f32 + 0.5) / hh as f32);
+            let a = u * grid.na as f32;
             let (s, c) = (u * TAU).sin_cos();
             let radius = grid.radius(r);
             let p = [grid.center[0] + radius * s, grid.center[1] - radius * c];
@@ -435,61 +462,93 @@ fn textures(
                 let g = grid.gradient[k];
                 [grid.height[k], g[0], g[1], grid.hollow[k], grid.buried[k]]
             });
+            let shading = mesher.shading_normal(a, r, limit, normals);
+            let gradient = [gx, gz];
             if buried >= 1.0 {
-                return [[90, 100, 60, 255], [128, 128, 255, 255]];
+                return Ground { color: GRASS, gradient, shading, rough: 0.0 }.values();
             }
-            let grain = radius * TAU / w as f32;
+            // Côté moyen d'un texel, étiré le long du rayon.
+            let grain = 2.0 * radius * (TAU / w as f32 * span / h as f32).sqrt();
             let far = smoothstep(800.0, 3500.0, relief.covered_gap(p));
-            let climate = Climate {
-                forest_density: lerp(near.forest_density, distant.forest_density, far),
-                ..near
-            };
-            let cover = climate.cover(p, height, [gx, gz], hollow, 1.6 * grain);
-            let mut color = climate.color(&cover, p, height, [gx, gz], 1.6 * grain, far);
-
-            // Relief fin sous la maille, en coordonnées conformes (azimut, log du rayon) :
-            // même finesse apparente à toute distance.
-            let q = [u * w as f32 / 9.0, radius.ln() / TAU * w as f32 / 9.0];
-            let period = (w / 9) as i32;
-            let q = [q[0] * period as f32 / (w as f32 / 9.0), q[1]];
-            let bump = |d: V2| {
-                let f = fbm(climate.seed ^ 0x91, q[0] + d[0], q[1] + d[1], period, 2);
-                let ridge = value(
-                    climate.seed ^ 0x92,
-                    q[0] * 0.5 + d[0] * 0.5,
-                    q[1] * 0.5 + d[1] * 0.5,
-                    period / 2,
-                );
-                f - 0.8 * ridge.abs()
-            };
-            let (e, base) = (0.25, bump([0.0, 0.0]));
-            let detail = [(bump([e, 0.0]) - base) / e, (bump([0.0, e]) - base) / e];
-            let soft = 1.0 - cover.snow;
-            let strength = lerp(0.07, 0.0, cover.snow)
-                + soft * (0.5 * cover.rock + 0.22 * cover.forest + 0.14 * cover.scree)
-                + 0.05 * cover.snow;
-            let rough = [detail[0] * strength, detail[1] * strength];
-            let g = [gx + rough[0] * c + rough[1] * s, gz + rough[0] * s - rough[1] * c];
-            let world = normalize([-g[0], 1.0, -g[1]]);
-
+            let climate =
+                Climate { forest_density: lerp(near.forest_density, distant, far), ..near };
+            let cover = climate.cover(p, height, gradient, hollow, grain);
             let shadow =
                 1.0 - 0.42 * smoothstep(0.0, 0.9, hollow) + 0.1 * smoothstep(0.0, -0.8, hollow);
-            let cavity = 1.0 + 0.4 * strength * base;
-            color = color.map(|v| v * shadow * cavity);
-
-            let n = mesher.shading_normal(a, r, limit, normals);
-            let [t, b] = frame(n, [c, 0.0, s]);
-            let local = normalize([dot(world, t), dot(world, b), dot(world, n).max(0.05)]);
-            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            let srgb = |v: f32| {
-                let v = v.clamp(0.0, 1.0);
-                byte(if v < 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })
-            };
-            let [nx, ny, nz] = local.map(|v| byte(v * 0.5 + 0.5));
-            [[srgb(color[0]), srgb(color[1]), srgb(color[2]), 255], [nx, ny, nz, 255]]
+            let color = climate.color(&cover, p, height, gradient, grain, far).map(|v| v * shadow);
+            let bare = 0.07 + 0.55 * cover.rock + 0.2 * cover.forest + 0.2 * cover.scree;
+            Ground { color, gradient, shading, rough: lerp(bare, 0.05, cover.snow) }.values()
         })
         .collect();
-    (texels.iter().flat_map(|t| t[0]).collect(), texels.iter().flat_map(|t| t[1]).collect())
+
+    // Relief fin : arêtes et couloirs en coordonnées conformes (azimut, log du rayon), de
+    // même finesse apparente à toute distance.
+    let (wide, tall) = (w as usize, h as usize);
+    let seed = near.seed;
+    let bump: Vec<f32> = (0..wide * tall)
+        .into_par_iter()
+        .map(|k| {
+            let u = (k % wide) as f32 / w as f32;
+            let t = (k / wide) as f32 / h as f32 * span / TAU;
+            let (mut sum, mut warp) = (0.0, 0.0);
+            for (o, (period, amp)) in [(96, 1.0), (200, 0.5), (410, 0.25)].into_iter().enumerate() {
+                let f = period as f32;
+                let n = value(seed ^ (0x91 + o as u64), u * f + 0.35 * warp, t * f, period);
+                warp = n;
+                sum += amp * (0.5 - 1.6 * n.abs());
+            }
+            sum
+        })
+        .collect();
+
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    // Encodage sRGB tabulé sur la racine, précis dans les tons sombres.
+    let gamma: Vec<u8> = (0..2048)
+        .map(|k| {
+            let v = (k as f32 / 2047.0).powi(2);
+            byte(if v < 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })
+        })
+        .collect();
+    let mut albedo = vec![255u8; wide * tall * 4];
+    let mut normal = vec![255u8; wide * tall * 4];
+    albedo.par_chunks_mut(4).zip(normal.par_chunks_mut(4)).enumerate().for_each(
+        |(k, (albedo, normal))| {
+            let (i, j) = (k % wide, k / wide);
+            // Quart de texel : centre d'un texel fin dans la grille à demi-résolution.
+            let side =
+                |i: usize| if i.is_multiple_of(2) { (i / 2 + hw - 1, 0.75) } else { (i / 2, 0.25) };
+            let (i0, ti) = side(i);
+            let (j0, tj) = if j.is_multiple_of(2) { (j / 2, 0.75) } else { (j / 2 + 1, 0.25) };
+            let row = |j: usize| (j.saturating_sub(1).min(hh - 1), j.min(hh - 1));
+            let (j0, j1) = row(j0);
+            let at = |i: usize, j: usize| &coarse[j * hw + i % hw];
+            let q = [at(i0, j0), at(i0 + 1, j0), at(i0, j1), at(i0 + 1, j1)];
+            let [r, g, b, gx, gz, nx, ny, nz, rough]: [f32; 9] = std::array::from_fn(|k| {
+                lerp(lerp(q[0][k], q[1][k], ti), lerp(q[2][k], q[3][k], ti), tj)
+            });
+            // Pentes en azimut et vers l'horizon, de l'ordre de l'unité.
+            let (up, down) = (j.saturating_sub(1), (j + 1).min(tall - 1));
+            let around = bump[j * wide + (i + 1) % wide] - bump[j * wide + (i + wide - 1) % wide];
+            let around = around * w as f32 / 2.0 * 0.0047 * rough;
+            let outward =
+                (bump[up * wide + i] - bump[down * wide + i]) * h as f32 / (down - up) as f32 * TAU
+                    / span
+                    * 0.0047
+                    * rough;
+            let (s, c) = ((i as f32 + 0.5) / w as f32 * TAU).sin_cos();
+            let g2 = [gx + around * c + outward * s, gz + around * s - outward * c];
+            let world = normalize([-g2[0], 1.0, -g2[1]]);
+            let n = normalize([nx, ny, nz]);
+            let [t, bi] = frame(n, [c, 0.0, s]);
+            let local = normalize([dot(world, t), dot(world, bi), dot(world, n).max(0.05)]);
+            let cavity = 1.0 + 0.4 * rough * bump[k];
+            let srgb =
+                |v: f32| gamma[((v * cavity).clamp(0.0, 1.0).sqrt() * 2047.0 + 0.5) as usize];
+            albedo[..3].copy_from_slice(&[srgb(r), srgb(g), srgb(b)]);
+            normal[..3].copy_from_slice(&local.map(|v| byte(v * 0.5 + 0.5)));
+        },
+    );
+    (albedo, normal)
 }
 
 /// Tangente (azimut croissant) et bitangente (vers l'horizon, `v` décroissant) : celles

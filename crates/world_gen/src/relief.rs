@@ -24,6 +24,8 @@ pub struct Relief<'a> {
     /// Axes des ruisseaux ; l'altitude est celle de l'eau.
     pub streams: Vec<Path>,
     pub lakes: Vec<Lake>,
+    /// Relief lointain, s'il est exploitable.
+    pub panorama: Option<&'a Panorama>,
     /// Cases du terrain détaillé et distance de chacune à la spéciale.
     pub chunks: BTreeMap<(i32, i32), f32>,
 }
@@ -49,14 +51,22 @@ pub struct Buffers {
 impl<'a> Relief<'a> {
     pub fn new(project: &'a TrackProject, main: Path) -> Self {
         let chunks = crate::terrain::chunks(project, &main);
-        Self { project, main, roads: Vec::new(), streams: Vec::new(), lakes: Vec::new(), chunks }
+        let panorama = project.panorama.as_ref().filter(|p| p.is_consistent());
+        Self {
+            project,
+            main,
+            roads: Vec::new(),
+            streams: Vec::new(),
+            lakes: Vec::new(),
+            panorama,
+            chunks,
+        }
     }
 
     /// Relief naturel. Près du bord des mesures et au-delà, passe progressivement au
     /// panorama lointain s'il existe.
     pub fn natural(&self, x: f32, z: f32) -> f32 {
-        let pano = self.project.panorama.as_ref().filter(|p| p.is_consistent());
-        let (t, pano) = match (&self.project.terrain, pano) {
+        let (t, pano) = match (&self.project.terrain, self.panorama) {
             (Some(t), Some(p)) => (t, p),
             (Some(_), None) => return self.measured(x, z),
             (None, Some(p)) => return panorama_height(p, x, z),

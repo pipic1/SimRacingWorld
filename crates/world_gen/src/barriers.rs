@@ -2,6 +2,7 @@
 
 use crate::flora::Placement;
 use crate::geom::{MeshBank, V2, V3, Vertex, chunk_of, dist2, lerp, normalize};
+use crate::landscape::Climate;
 use crate::noise::{hash2, value};
 use crate::relief::Relief;
 use crate::site::Site;
@@ -69,6 +70,8 @@ impl Barriers<'_, '_> {
         let sec = path.section;
         let n = path.nodes.len();
         let seed = relief.project.seed;
+        // Pas de haies dans les alpages.
+        let hedge_top = Climate::new(relief.project).timber_line() - 450.0;
         for side in [-1.0f32, 1.0] {
             let which = (side > 0.0) as i32;
             let height = |l: f32, i: usize| {
@@ -98,7 +101,9 @@ impl Barriers<'_, '_> {
                 let len = 12 + (hash2(seed ^ 62, block, which) * 24.0) as usize;
                 let kind = if r < biome.wall_density {
                     Kind::Wall
-                } else if r < biome.wall_density + biome.hedge_density {
+                } else if r < biome.wall_density + biome.hedge_density
+                    && path.nodes[i].pos[1] < hedge_top
+                {
                     Kind::Hedge
                 } else {
                     Kind::None

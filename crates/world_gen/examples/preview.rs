@@ -514,7 +514,7 @@ fn main() {
                 let eye = [s[0], s[1] + 25.0, s[2]];
                 let to = [s[0] + a.sin() * 100.0, s[1] + 31.0, s[2] - a.cos() * 100.0];
                 views.push((format!("{label}_pan{k}.png"), Camera::look(eye, to, 62.0), FOG));
-                let far = [to[0], s[1] + 30.0, to[2]];
+                let far = [to[0], s[1] + 36.0, to[2]];
                 views.push((format!("{label}_tele{k}.png"), Camera::look(eye, far, 14.0), FOG));
             }
             let high = [s[0] - 2500.0, s[1] + 1800.0, s[2] + 2500.0];
