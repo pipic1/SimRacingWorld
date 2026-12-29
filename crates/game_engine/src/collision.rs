@@ -60,10 +60,9 @@ fn bounds(shape: &ColliderShape) -> ([f32; 2], [f32; 2]) {
         ColliderShape::Circle { center: c, radius: r } => {
             ([c[0] - r, c[1] - r], [c[0] + r, c[1] + r])
         }
-        ColliderShape::Capsule { a, b, radius: r } => (
-            [a[0].min(b[0]) - r, a[1].min(b[1]) - r],
-            [a[0].max(b[0]) + r, a[1].max(b[1]) + r],
-        ),
+        ColliderShape::Capsule { a, b, radius: r } => {
+            ([a[0].min(b[0]) - r, a[1].min(b[1]) - r], [a[0].max(b[0]) + r, a[1].max(b[1]) + r])
+        }
     }
 }
 

@@ -92,12 +92,8 @@ pub fn backdrop(source: &Backdrop, normal: bool) -> (Image, Option<Image>) {
 
 fn image([w, h]: [u32; 2], mips: Vec<u8>, format: TextureFormat, anisotropy: u16) -> Image {
     let extent = Extent3d { width: w, height: h, depth_or_array_layers: 1 };
-    let mut image = Image::new_uninit(
-        extent,
-        TextureDimension::D2,
-        format,
-        RenderAssetUsages::RENDER_WORLD,
-    );
+    let mut image =
+        Image::new_uninit(extent, TextureDimension::D2, format, RenderAssetUsages::RENDER_WORLD);
     image.texture_descriptor.mip_level_count = w.max(h).ilog2() + 1;
     image.data = Some(mips);
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {

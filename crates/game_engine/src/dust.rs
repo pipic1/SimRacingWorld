@@ -183,9 +183,7 @@ fn show(
             colors.push(p.color.extend(alpha).to_array());
         }
     }
-    let indices = (0..count as u32)
-        .flat_map(|k| [0, 1, 2, 0, 2, 3].map(|i| 4 * k + i))
-        .collect();
+    let indices = (0..count as u32).flat_map(|k| [0, 1, 2, 0, 2, 3].map(|i| 4 * k + i)).collect();
     let fresh = empty_mesh()
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![Vec3::Y; positions.len()])
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)

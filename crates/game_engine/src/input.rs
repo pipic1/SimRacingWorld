@@ -57,12 +57,7 @@ fn read(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     touches: Res<Touches>,
-    mut buttons: Query<(
-        &TouchButton,
-        &ComputedNode,
-        &UiGlobalTransform,
-        &mut BackgroundColor,
-    )>,
+    mut buttons: Query<(&TouchButton, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor)>,
     window: Single<&Window>,
     mut driver: ResMut<Driver>,
     mut rig: ResMut<CameraRig>,
@@ -71,7 +66,8 @@ fn read(
         keys.any_pressed(pos.iter().copied()) as i8 as f32
             - keys.any_pressed(neg.iter().copied()) as i8 as f32
     };
-    let mut steer = axis(&[KeyCode::KeyA, KeyCode::ArrowLeft], &[KeyCode::KeyD, KeyCode::ArrowRight]);
+    let mut steer =
+        axis(&[KeyCode::KeyA, KeyCode::ArrowLeft], &[KeyCode::KeyD, KeyCode::ArrowRight]);
     let mut gas = axis(&[], &[KeyCode::KeyW, KeyCode::ArrowUp]);
     let mut brake = axis(&[], &[KeyCode::KeyS, KeyCode::ArrowDown]);
     let mut handbrake = keys.pressed(KeyCode::Space);

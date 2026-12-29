@@ -10,7 +10,8 @@ use bevy::camera::Exposure;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::light::{
-    CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, NotShadowReceiver, Skybox,
+    CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, NotShadowReceiver,
+    Skybox,
 };
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;

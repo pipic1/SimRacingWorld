@@ -158,11 +158,8 @@ impl Air {
     fn new(biome: &BiomeSettings, seed: u64) -> Self {
         let (azimuth, height) = biome.sun.sun_angles_deg();
         let (azimuth, height) = (azimuth.to_radians(), height.to_radians());
-        let sun = Vec3::new(
-            azimuth.sin() * height.cos(),
-            height.sin(),
-            -azimuth.cos() * height.cos(),
-        );
+        let sun =
+            Vec3::new(azimuth.sin() * height.cos(), height.sin(), -azimuth.cos() * height.cos());
         let fog = biome.fog.clamp(0.0, 1.0);
         let overcast = biome.sun == SunPreset::Overcast;
         let mie = 6.0e-6 + 30.0e-6 * fog;
@@ -249,7 +246,8 @@ impl Air {
             let mie = self.mie * (-h / 1_200.0).exp();
             // Terme isotrope : approche la diffusion multiple, sans laquelle l'horizon
             // opposé au soleil est trop sombre.
-            let bounced = (rayleigh + Vec3::splat(mie)) * (sun * 0.55 + Vec3::new(0.09, 0.12, 0.17))
+            let bounced = (rayleigh + Vec3::splat(mie))
+                * (sun * 0.55 + Vec3::new(0.09, 0.12, 0.17))
                 / (4.0 * PI);
             light += seen * ds * (sun * (rayleigh * phase_r + mie * phase_m) + bounced);
         }

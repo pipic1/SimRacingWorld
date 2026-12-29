@@ -199,17 +199,18 @@ fn spawn(
             .spawn((Hub(i), Transform::default(), Visibility::default(), ChildOf(body)))
             .id();
         // Le voile de la jante regarde l'extérieur.
-        let outward = Transform::from_scale(Vec3::ONE)
-            .with_rotation(Quat::from_rotation_y(if side < 0.0 { std::f32::consts::PI } else { 0.0 }));
-        let spinner =
-            commands.spawn((Spinner(i), Transform::default(), Visibility::default(), ChildOf(hub))).id();
+        let outward =
+            Transform::from_scale(Vec3::ONE).with_rotation(Quat::from_rotation_y(if side < 0.0 {
+                std::f32::consts::PI
+            } else {
+                0.0
+            }));
+        let spinner = commands
+            .spawn((Spinner(i), Transform::default(), Visibility::default(), ChildOf(hub)))
+            .id();
         let flip = commands.spawn((outward, Visibility::default(), ChildOf(spinner))).id();
         for (mesh, material) in [(&tyre, &rubber), (&wheel_rim, &rim), (&disc, &steel)] {
-            commands.spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                ChildOf(flip),
-            ));
+            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), ChildOf(flip)));
         }
         let m = wheel_mount(i);
         let struts = [
@@ -309,7 +310,8 @@ fn hull() -> Mesh {
     let side: Vec<Vec<Vec3>> = zs
         .iter()
         .map(|&z| {
-            let (w, low, top) = (sample(&HALF_WIDTH, z), sample(&FLOOR, z), sample(&DECK, z) - 0.035);
+            let (w, low, top) =
+                (sample(&HALF_WIDTH, z), sample(&FLOOR, z), sample(&DECK, z) - 0.035);
             (0..=rows)
                 .map(|j| {
                     let v = j as f32 / rows as f32;
@@ -407,7 +409,8 @@ fn plates() -> Mesh {
 /// Pavillon : `(tôle, vitrages)`.
 fn cabin() -> (Mesh, Mesh) {
     // Stations calées sur les montants pour que les vitres aient des bords francs.
-    let marks: [f32; 12] = [-0.92, -0.86, -0.24, -0.16, 0.36, 0.46, 1.05, 1.16, 1.36, 1.44, 1.78, 1.86];
+    let marks: [f32; 12] =
+        [-0.92, -0.86, -0.24, -0.16, 0.36, 0.46, 1.05, 1.16, 1.36, 1.44, 1.78, 1.86];
     let mut zs = vec![marks[0]];
     let mut zone = Vec::new();
     for (k, w) in marks.windows(2).enumerate() {
@@ -473,8 +476,13 @@ fn trim() -> Mesh {
         s.block(at(side * 0.86, 0.44, -0.40), vec3(0.05, 0.012, 0.018));
         for z in [-AXLE_FRONT, AXLE_REAR] {
             // Puits de roue.
-            let rotation = if side < 0.0 { Quat::from_rotation_y(std::f32::consts::PI) } else { Quat::IDENTITY };
-            let well = Transform { translation: vec3(side * 0.48, HUB_Y, z), rotation, scale: Vec3::ONE };
+            let rotation = if side < 0.0 {
+                Quat::from_rotation_y(std::f32::consts::PI)
+            } else {
+                Quat::IDENTITY
+            };
+            let well =
+                Transform { translation: vec3(side * 0.48, HUB_Y, z), rotation, scale: Vec3::ONE };
             let profile = [(0.40, ARCH + 0.01), (0.0, ARCH + 0.01), (0.0, 0.0)];
             s.arc(well, &profile, 24, -1.75..1.75);
             s.block(at(side * 0.80, -0.21, z + 0.41), vec3(0.085, 0.055, 0.008));
@@ -497,7 +505,10 @@ fn wing() -> Mesh {
         );
     }
     let blade = |y: f32, z: f32, pitch: f32, chord: f32| {
-        (Transform::from_xyz(0.0, y, z).with_rotation(Quat::from_rotation_x(pitch)), vec3(0.71, 0.011, chord))
+        (
+            Transform::from_xyz(0.0, y, z).with_rotation(Quat::from_rotation_x(pitch)),
+            vec3(0.71, 0.011, chord),
+        )
     };
     for (t, h) in [blade(0.955, 1.68, 0.16, 0.15), blade(1.015, 1.86, 0.42, 0.06)] {
         s.block(t, h);
@@ -546,7 +557,11 @@ fn patch(from: f32, to: f32, inner: f32, outer: f32, lift: f32) -> Mesh {
                     let t = j as f32 / 8.0;
                     let x = (outer + (inner - outer) * t).min(w);
                     let v = 1.0 - x / w;
-                    vec3(x, edge + (top - edge) * (1.0 - (1.0 - v).powi(4)) + 0.018 * v + lift, z - lift)
+                    vec3(
+                        x,
+                        edge + (top - edge) * (1.0 - (1.0 - v).powi(4)) + 0.018 * v + lift,
+                        z - lift,
+                    )
                 })
                 .collect()
         })
@@ -608,7 +623,14 @@ fn wheel() -> (Mesh, Mesh, Mesh) {
     let mut rim = Shape::default();
     rim.lathe(
         id,
-        &[(-0.10, 0.20), (-0.10, 0.217), (0.10, 0.217), (0.104, 0.208), (0.098, 0.196), (-0.08, 0.186)],
+        &[
+            (-0.10, 0.20),
+            (-0.10, 0.217),
+            (0.10, 0.217),
+            (0.104, 0.208),
+            (0.098, 0.196),
+            (-0.08, 0.186),
+        ],
         36,
     );
     for k in 0..8 {

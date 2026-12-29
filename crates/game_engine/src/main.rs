@@ -51,7 +51,12 @@ fn main() -> ExitCode {
         autopilot: args.autopilot,
         quality: args.quality,
         camera: args.camera,
-        shot: args.screenshot.map(|path| Shot { path, at: args.at, time: args.time, yaw: args.yaw }),
+        shot: args.screenshot.map(|path| Shot {
+            path,
+            at: args.at,
+            time: args.time,
+            yaw: args.yaw,
+        }),
     });
     match exit {
         AppExit::Success => ExitCode::SUCCESS,

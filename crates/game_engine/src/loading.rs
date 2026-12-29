@@ -400,10 +400,8 @@ fn split_cells(
         .map(|instances| {
             let sum: Vec3 = instances.iter().map(|i| Vec3::from(i.pos)).sum();
             let center = sum / instances.len() as f32;
-            let spread = instances
-                .iter()
-                .map(|i| Vec3::from(i.pos).distance(center))
-                .fold(0.0, f32::max);
+            let spread =
+                instances.iter().map(|i| Vec3::from(i.pos).distance(center)).fold(0.0, f32::max);
             // Au-delà, chaque instance montrerait de toute façon son dernier niveau : le
             // passage au maillage fusionné est invisible.
             let near = match lods {

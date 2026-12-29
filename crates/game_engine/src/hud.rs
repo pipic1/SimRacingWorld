@@ -41,7 +41,10 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .add_systems(Startup, spawn)
-            .add_systems(PostUpdate, (refresh, notice, fade_credits).chain().before(bevy::ui::UiSystems::Prepare));
+            .add_systems(
+                PostUpdate,
+                (refresh, notice, fade_credits).chain().before(bevy::ui::UiSystems::Prepare),
+            );
     }
 }
 
@@ -110,11 +113,7 @@ fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                 row.spawn(text(Field::Speed, &digits, 7.5, INK));
                 row.spawn((
                     Text::new("km/h"),
-                    TextFont {
-                        font: (&label).into(),
-                        font_size: FontSize::VMin(2.8),
-                        ..default()
-                    },
+                    TextFont { font: (&label).into(), font_size: FontSize::VMin(2.8), ..default() },
                     TextColor(DIM),
                 ));
                 row.spawn(text(Field::Gear, &digits, 6.0, ACCENT));

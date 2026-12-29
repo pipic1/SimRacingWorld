@@ -52,9 +52,7 @@ impl Plugin for StagePlugin {
             .init_resource::<Frozen>()
             .configure_sets(
                 Update,
-                (Tick::Input, Tick::Drive, Tick::Show)
-                    .chain()
-                    .run_if(resource_exists::<Stage>),
+                (Tick::Input, Tick::Drive, Tick::Show).chain().run_if(resource_exists::<Stage>),
             )
             .add_systems(Update, drive.in_set(Tick::Drive));
     }
