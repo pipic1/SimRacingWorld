@@ -1,0 +1,12 @@
+[package]
+name = "world_gen"
+description = "Génération procédurale du monde et des textures PBR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+track_core.workspace = true
+rayon.workspace = true

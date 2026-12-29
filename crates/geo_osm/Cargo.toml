@@ -1,0 +1,16 @@
+[package]
+name = "geo_osm"
+description = "Données OpenStreetMap, relief et snapping, avec cache disque"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+track_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+log.workspace = true
+image.workspace = true
