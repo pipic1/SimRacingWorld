@@ -10,6 +10,8 @@ if [ "${GITHUB_ACTIONS:-}" = true ]; then
 fi
 b=$ANDROID_HOME/cmdline-tools/latest/bin
 image="system-images;android-34;default;x86_64"
+export ANDROID_AVD_HOME="$HOME/.android/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 (yes || true) | $b/sdkmanager --install "$image" emulator platform-tools >/dev/null
 echo no | $b/avdmanager create avd -n srw -k "$image" -d pixel_6 --force
 nohup "$ANDROID_HOME/emulator/emulator" -avd srw -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > /tmp/emulateur.log 2>&1 &

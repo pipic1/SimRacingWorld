@@ -8,11 +8,13 @@ tools=$(ls -d "$ANDROID_HOME"/build-tools/3[5-9]* | sort -V | tail -1)
 platform=$(ls -d "$ANDROID_HOME"/platforms/android-3[5-9]* | sort -V | tail -1)/android.jar
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 IFS=. read -r a b c <<< "$version"
-T=target/android; rm -rf $T; mkdir -p $T/res/mipmap-xxxhdpi $T/classes $T/apk/lib dist
+T=target/android; rm -rf $T; mkdir -p $T/res/mipmap-xxxhdpi $T/assets/examples $T/classes $T/apk/lib dist
 cp -r packaging/android/res/values $T/res/
+cp examples/*.rallyproj $T/assets/examples/
 python3 packaging/icon.py $T/res/mipmap-xxxhdpi/icone.png
 "$tools/aapt2" compile --dir $T/res -o $T/res.zip
 "$tools/aapt2" link -I "$platform" --manifest packaging/android/AndroidManifest.xml \
+    -A $T/assets \
     --min-sdk-version 28 --target-sdk-version 34 \
     --version-name "$version" --version-code $((a * 10000 + b * 100 + c)) -o $T/base.apk $T/res.zip
 javac -nowarn --release 11 -cp "$platform" -d $T/classes $(find packaging/android/java -name '*.java')

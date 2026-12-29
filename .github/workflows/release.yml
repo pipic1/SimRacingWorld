@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libudev-dev libwayland-dev libxkbcommon-dev
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal
+      - run: cargo build --release --locked -p editor_app -p game_engine
+      - run: |
+          mkdir -p dist/SimRacingWorld
+          cp target/release/editor_app target/release/game_engine README.md dist/SimRacingWorld/
+          cp -r examples dist/SimRacingWorld/
+          tar -C dist -czf dist/SimRacingWorld-linux-x86_64.tar.gz SimRacingWorld
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux
+          path: dist/SimRacingWorld-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - run: cargo build --release --locked -p editor_app -p game_engine
+      - shell: bash
+        run: |
+          mkdir -p dist/SimRacingWorld
+          cp target/release/editor_app.exe target/release/game_engine.exe README.md dist/SimRacingWorld/
+          cp -r examples dist/SimRacingWorld/
+          (cd dist && 7z a -tzip SimRacingWorld-windows-x86_64.zip SimRacingWorld)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: dist/SimRacingWorld-windows-x86_64.zip
+          if-no-files-found: error
+
+  android-lib:
+    strategy:
+      matrix:
+        arch: [aarch64, x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: packaging/android-env.sh ${{ matrix.arch }} >> "$GITHUB_ENV"
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal --target $SRW_TARGET
+      - run: cargo build --release --locked --lib --target $SRW_TARGET -p editor_app -p game_engine
+      - run: |
+          mkdir -p "lib/$SRW_ABI"
+          cp target/$SRW_TARGET/release/lib{editor_app,game_engine}.so "lib/$SRW_ABI/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-lib-${{ matrix.arch }}
+          path: lib
+          if-no-files-found: error
+
+  android-apk:
+    needs: android-lib
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-lib-*
+          merge-multiple: true
+          path: lib
+      - name: Décoder la clé de signature si fournie
+        env:
+          SRW_KEY_BASE64: ${{ secrets.SRW_KEY_BASE64 }}
+          SRW_KEY_PASS: ${{ secrets.SRW_KEY_PASS }}
+        run: |
+          if [ -n "$SRW_KEY_BASE64" ] && [ -n "$SRW_KEY_PASS" ]; then
+            printf '%s' "$SRW_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            echo "SRW_KEY=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+          fi
+      - name: Construire l'APK
+        env:
+          SRW_KEY_PASS: ${{ secrets.SRW_KEY_PASS }}
+        run: packaging/android.sh lib/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-android
+          path: dist/SimRacingWorld.apk
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, windows, android-apk]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release
+      - name: Publier la release GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh release/
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
+            release/SimRacingWorld-linux-x86_64.tar.gz \
+            release/SimRacingWorld-windows-x86_64.zip \
+            release/SimRacingWorld.apk
