@@ -11,7 +11,7 @@ use track_core::{ShoulderKind, SurfaceType};
 /// Débord et chute de la jupe qui plonge sous le terrain.
 const SKIRT: [f32; 2] = [0.45, 0.6];
 /// Soulèvement des routes secondaires au-dessus du terrain.
-const LIFT: f32 = 0.05;
+pub const LIFT: f32 = 0.05;
 
 pub fn material_of(s: SurfaceType) -> MaterialId {
     match s {
@@ -166,6 +166,7 @@ impl Paving<'_> {
                         (material_of(s), s)
                     }
                 };
+                let patch = paved_patch(seed, i, c, wear);
                 let paved = matches!(band, Band::Pavement | Band::Line);
                 let tile = material.tile_size();
                 let vertex = |node: &Node, p: V3, k: usize, v: f32| {
@@ -183,7 +184,7 @@ impl Paving<'_> {
                             let k = 0.75 - 0.35 * wear;
                             [k, k, k * 0.97]
                         }
-                        _ if paved => pavement_tint(l / node.half, p, seed),
+                        _ if paved => pavement_tint(l / node.half, p, seed).map(|v| v * patch),
                         _ => [1.0; 3],
                     };
                     Vertex { p, n: node.normal(&path.section, l), uv, c }
@@ -245,7 +246,13 @@ impl Paving<'_> {
     }
 
     /// Route secondaire, raccordée à la spéciale au droit des carrefours.
-    pub fn side(&self, path: &Path, bank: &mut MeshBank, ground: &mut Vec<GroundTriangle>) {
+    pub fn side(
+        &self,
+        path: &Path,
+        lift: f32,
+        bank: &mut MeshBank,
+        ground: &mut Vec<GroundTriangle>,
+    ) {
         let (cols, bands) = columns(path, false);
         let mut rows = grid(path, &cols);
         let mut buf = Buffers::default();
@@ -255,7 +262,7 @@ impl Paving<'_> {
                 let half = self.relief.main.section.extra();
                 // Sous la chaussée principale, visible par-dessus son accotement.
                 let under = smoothstep(-half - 0.25, -half + 0.05, s.outside);
-                p[1] = s.smooth + LIFT * under - 0.35 * (1.0 - under);
+                p[1] = s.smooth + lift * under - 0.35 * (1.0 - under);
             }
         }
         for i in 0..path.segments() {
@@ -263,7 +270,7 @@ impl Paving<'_> {
             let (a, b) = (&path.nodes[i], &path.nodes[j]);
             let material = material_of(a.surface);
             let tile = material.tile_size();
-            for (c, _) in bands.iter().enumerate() {
+            for c in 0..bands.len() {
                 let vertex = |node: &Node, p: V3, k: usize| {
                     let l = cols[k].half * node.half + cols[k].offset;
                     let c = if material == MaterialId::Grass {
@@ -283,6 +290,20 @@ impl Paving<'_> {
                 emit(bank, ground, "side", material, a.surface, &quad);
             }
         }
+    }
+}
+
+/// Rustines : bitume plus sombre et net sur une portion de la largeur.
+fn paved_patch(seed: u64, i: usize, column: usize, wear: f32) -> f32 {
+    let (block, at) = ((i / 7) as i32, i % 7);
+    let r = |k: u64| hash2(seed ^ k, block, 0);
+    let start = (r(51) * 4.0) as usize;
+    let len = 1 + (r(52) * 3.0) as usize;
+    let left = column < 6;
+    if r(53) < 0.55 * wear && (start..start + len).contains(&at) && left == (r(54) < 0.5) {
+        0.74 + 0.1 * r(55)
+    } else {
+        1.0
     }
 }
 

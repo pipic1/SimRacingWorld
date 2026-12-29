@@ -212,23 +212,17 @@ fn cloud(seed: u64, u: f32, v: f32, period: i32, octaves: u32) -> f32 {
 }
 
 fn asphalt(size: u32, seed: u64) -> Canvas {
-    // Rustine : rectangle arrondi au bitume plus récent.
-    let patch = |u: f32, v: f32| {
-        let wobble = 0.008 * cloud(seed ^ 9, u, v, 16, 2);
-        let d = ((u - 0.62).abs() - 0.13).max((v - 0.3).abs() - 0.085) + wobble;
-        (smoothstep(0.004, -0.004, d), smoothstep(0.007, 0.0, d.abs()))
-    };
     Canvas::fill(size, |u, v| {
-        let coarse = worley(seed ^ 1, u, v, 110, 110, 1.0);
-        let fine = worley(seed ^ 2, u, v, 230, 230, 1.0);
+        let coarse = worley(seed ^ 1, u, v, 190, 190, 1.0);
+        let fine = worley(seed ^ 2, u, v, 340, 340, 1.0);
         let stone = smoothstep(0.62, 0.2, coarse.f1);
         let small = smoothstep(0.65, 0.25, fine.f1);
         let broad = cloud(seed ^ 3, u, v, 4, 5);
         let worn = smoothstep(-0.25, 0.45, cloud(seed ^ 4, u, v, 6, 4));
         let gray = 0.37 + 0.035 * broad + 0.03 * worn;
         let mut c = [gray, gray * 0.992, gray * 0.975];
-        let tone = 0.8 + 0.42 * coarse.random(1);
-        c = blend(shade(c, 0.8), shade(c, tone * 1.06), stone);
+        let tone = 0.86 + 0.28 * coarse.random(1);
+        c = blend(shade(c, 0.86), shade(c, tone * 1.05), stone);
         c = shade(c, 0.94 + 0.12 * small * fine.random(2));
         let mut h = 0.0022 * stone * (0.5 + 0.5 * coarse.random(3)) + 0.0009 * small;
         // Fissures : frontières d'un Worley déformé, présentes par endroits.
@@ -238,11 +232,7 @@ fn asphalt(size: u32, seed: u64) -> Canvas {
         let crack = smoothstep(0.02, 0.006, net.edge()) * zone;
         c = shade(c, 1.0 - 0.55 * crack);
         h -= 0.006 * crack;
-        let (inside, joint) = patch(u, v);
-        c = blend(c, shade(c, 0.8), inside);
-        c = shade(c, 1.0 - 0.35 * joint);
-        h += 0.002 * inside + 0.002 * joint;
-        Texel::new(c, h, 0.93 - 0.1 * worn * stone - 0.12 * joint)
+        Texel::new(c, h, 0.93 - 0.1 * worn * stone)
     })
 }
 
@@ -291,7 +281,7 @@ fn dirt(size: u32, seed: u64) -> Canvas {
         let clod = cloud(seed ^ 2, u, v, 28, 4);
         let grain = cloud(seed ^ 3, u, v, 128, 2);
         let damp = smoothstep(-0.1, 0.5, broad);
-        let mut c = blend([0.47, 0.385, 0.29], [0.35, 0.28, 0.215], damp);
+        let mut c = blend([0.45, 0.37, 0.28], [0.395, 0.32, 0.245], damp);
         c = shade(c, 1.0 + 0.22 * clod + 0.16 * grain);
         let mut h = 0.012 * clod + 0.0025 * grain;
         for (k, (count, keep)) in [(80, 0.3), (36, 0.16)].into_iter().enumerate() {
@@ -316,11 +306,11 @@ fn grass(size: u32, seed: u64) -> Canvas {
         let at = [rng.unit(), rng.unit()];
         // Touffes : teinte et densité varient lentement.
         let clump = cloud(seed ^ 2, at[0], at[1], 7, 3);
-        let yellow = smoothstep(0.1, 0.9, rng.unit() * 0.75 + 0.5 * clump);
-        let green = blend([0.27, 0.335, 0.14], [0.44, 0.44, 0.215], yellow);
+        let yellow = smoothstep(0.1, 0.9, rng.unit() * 0.75 + 0.12 * clump);
+        let green = blend([0.255, 0.35, 0.145], [0.415, 0.445, 0.215], yellow);
         let dead = rng.unit() < 0.05;
         let base = if dead { [0.5, 0.45, 0.29] } else { green };
-        let k = lerp(0.62, 1.08, layer) * rng.range(0.85, 1.15) * (1.0 + 0.12 * clump);
+        let k = lerp(0.62, 1.08, layer) * rng.range(0.85, 1.15) * (1.0 + 0.04 * clump);
         canvas.blade(
             &Blade {
                 at,
@@ -377,8 +367,8 @@ fn rock(size: u32, seed: u64) -> Canvas {
         let facet = worley(seed ^ 4, u + 0.02 * dv, v + 0.02 * du, 17, 21, 1.0);
         let ridge = 1.0 - cloud(seed ^ 5, u, v, 10, 5).abs() * 2.0;
         let grain = cloud(seed ^ 6, u, v, 90, 3);
-        let crack = smoothstep(0.09, 0.0, block.edge());
-        let gray = 0.33 + 0.06 * (block.random(1) - 0.5) + 0.05 * (facet.random(1) - 0.5);
+        let crack = 0.6 * smoothstep(0.07, 0.0, block.edge());
+        let gray = 0.33 + 0.06 * (block.random(1) - 0.5) + 0.09 * (facet.random(1) - 0.5);
         let mut c = shade([gray, gray * 0.97, gray * 0.935], 0.92 + 0.12 * ridge + 0.13 * grain);
         // Lichens clairs et mousse dans les creux.
         let lichen = smoothstep(0.3, 0.42, cloud(seed ^ 7, u, v, 14, 4));
@@ -402,8 +392,8 @@ fn dry_stone(size: u32, seed: u64) -> Canvas {
         let grain = cloud(seed ^ 4, u, v, 70, 3);
         let rough = cloud(seed ^ 5, u, v, 22, 4);
         let gray = lerp(0.29, 0.5, s.random(1));
-        let warm = 0.05 * (s.random(2) - 0.35);
-        let mut c = [gray + warm, gray, gray - warm * 1.2];
+        let warm = 0.05 * (s.random(2) - 0.2);
+        let mut c = [gray + warm, gray, gray - warm * 0.9];
         c = shade(c, 1.0 + 0.14 * grain + 0.18 * rough);
         let lichen = smoothstep(0.32, 0.45, cloud(seed ^ 6, u, v, 16, 4));
         c = blend(c, [0.58, 0.565, 0.49], 0.45 * lichen);
@@ -492,13 +482,13 @@ fn bark(size: u32, seed: u64) -> Canvas {
     Canvas::fill(size, |u, v| {
         let warp = 0.06 * cloud(seed ^ 1, u, v, 4, 3);
         let plate = worley(seed ^ 2, u + warp, v, 9, 3, 0.9);
-        let groove = smoothstep(0.32, 0.04, plate.edge());
+        let groove = smoothstep(0.24, 0.0, plate.edge());
         let fiber = fibers(seed ^ 3, u + warp, v);
         let c = blend([0.42, 0.365, 0.305], [0.33, 0.29, 0.25], plate.random(1));
         let mut c = shade(c, 1.0 + 0.24 * fiber);
         let moss = smoothstep(0.2, 0.5, cloud(seed ^ 4, u, v, 4, 4));
         c = blend(c, [0.3, 0.32, 0.18], 0.3 * moss);
-        c = shade(c, 1.0 - 0.62 * groove);
+        c = shade(c, 1.0 - 0.5 * groove);
         Texel::new(c, 0.02 * (1.0 - groove) + 0.006 * fiber, 0.95)
     })
 }

@@ -1,0 +1,374 @@
+//! Répartition de la végétation et des accessoires, puis regroupement par case.
+
+use crate::geom::{Polygon, V2, chunk_of, smoothstep};
+use crate::models::Model;
+use crate::noise::{Rng, fbm, mix};
+use crate::site::Site;
+use crate::terrain::{LandCover, nearby};
+use crate::{CHUNK_SIZE, Collider, ColliderShape, Instance, InstanceBatch, Marker, World};
+use rayon::prelude::*;
+use std::collections::BTreeMap;
+use track_core::{LeafKind, PropKind, TrackProject};
+
+/// Arbres au plus dans un monde.
+const MAX_TREES: usize = 60_000;
+const MAX_TUFTS: f32 = 60_000.0;
+const CELL: f32 = CHUNK_SIZE / 26.0;
+/// Distance à la spéciale au-delà de laquelle le décor n'a plus de collision.
+const COLLIDER_REACH: f32 = 120.0;
+
+/// Objet posé, en attente de regroupement.
+#[derive(Debug, Clone, Copy)]
+pub struct Placement {
+    pub model: &'static str,
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub scale: f32,
+}
+
+const CONIFERS: [&str; 4] = ["spruce_a", "spruce_b", "fir", "pine"];
+const BROADLEAVES: [&str; 4] = ["oak", "beech", "ash", "birch"];
+
+struct Candidate {
+    item: Placement,
+    /// Distance approximative à la spéciale, pour alléger d'abord les lointains.
+    dist: f32,
+    draw: f32,
+}
+
+pub fn trees(site: &Site, cover: &LandCover, leaves: &[LeafKind], single: &[V2]) -> Vec<Placement> {
+    let relief = site.relief;
+    let line = relief.main.outline(24.0);
+    let reach = if line.len() > 500 { 350.0 } else { 620.0 };
+    let r = (reach / CHUNK_SIZE).ceil() as i32;
+    let mut chunks: BTreeMap<(i32, i32), f32> = BTreeMap::new();
+    for p in &line {
+        let (cx, cz) = chunk_of(p[0], p[1]);
+        for z in cz - r..=cz + r {
+            for x in cx - r..=cx + r {
+                let c = [(x as f32 + 0.5) * CHUNK_SIZE, (z as f32 + 0.5) * CHUNK_SIZE];
+                let d = crate::geom::dist2(c, *p) - CHUNK_SIZE * 0.72;
+                if d < reach {
+                    let e = chunks.entry((x, z)).or_insert(d);
+                    *e = e.min(d);
+                }
+            }
+        }
+    }
+    let chunks: Vec<_> = chunks.into_iter().collect();
+    let mut found: Vec<Candidate> = chunks
+        .par_iter()
+        .flat_map_iter(|&(chunk, dist)| scatter(site, cover, leaves, &line, chunk, dist))
+        .collect();
+    if found.len() > MAX_TREES {
+        let near = found.iter().filter(|c| c.dist < 150.0).count();
+        let keep = |near_part: bool| {
+            let budget = MAX_TREES as f32 * 0.98;
+            if near as f32 > budget {
+                if near_part { budget / near as f32 } else { 0.0 }
+            } else if near_part {
+                1.0
+            } else {
+                (budget - near as f32) / (found.len() - near) as f32
+            }
+        };
+        let (a, b) = (keep(true), keep(false));
+        found.retain(|c| c.draw < if c.dist < 150.0 { a } else { b });
+        found.truncate(MAX_TREES);
+    }
+    let mut out: Vec<Placement> = found.into_iter().map(|c| c.item).collect();
+    for p in single {
+        let free =
+            site.main_outside(*p) > 0.6 && site.road_outside(*p) > 0.3 && site.building(*p) > 0.5;
+        if let (true, Some(g)) = (free, site.ground.terrain(p[0], p[1])) {
+            let mut rng = Rng::new(mix(p[0].to_bits() as u64) ^ p[1].to_bits() as u64);
+            out.push(Placement {
+                model: BROADLEAVES[(rng.unit() * 3.0) as usize],
+                pos: [p[0], g.height, p[1]],
+                yaw: rng.range(0.0, 6.28),
+                scale: rng.range(0.7, 1.1),
+            });
+        }
+    }
+    out
+}
+
+fn scatter(
+    site: &Site,
+    cover: &LandCover,
+    leaves: &[LeafKind],
+    line: &[V2],
+    chunk: (i32, i32),
+    chunk_dist: f32,
+) -> Vec<Candidate> {
+    let project = site.relief.project;
+    let (biome, seed) = (&project.biome, project.seed);
+    let min = [chunk.0 as f32 * CHUNK_SIZE, chunk.1 as f32 * CHUNK_SIZE];
+    let line: Vec<V2> = line
+        .iter()
+        .copied()
+        .filter(|p| crate::geom::dist2(*p, [min[0] + 64.0, min[1] + 64.0]) < chunk_dist + 220.0)
+        .collect();
+    let forests: Vec<(&Polygon, LeafKind)> = cover
+        .forests
+        .iter()
+        .zip(leaves)
+        .filter(|(p, _)| p.overlaps(min, [min[0] + CHUNK_SIZE, min[1] + CHUNK_SIZE]))
+        .map(|(p, l)| (p, *l))
+        .collect();
+    let fields = nearby(&cover.fields, min, 4.0);
+    let meadows = nearby(&cover.meadows, min, 4.0);
+    let mut out = Vec::new();
+    let mut rng =
+        Rng::new(mix(seed ^ 0xF0) ^ ((chunk.0 as u32 as u64) << 32 | chunk.1 as u32 as u64));
+    let n = (CHUNK_SIZE / CELL).round() as usize;
+    for k in 0..n * n {
+        let mut r =
+            Rng::new(mix(seed).wrapping_add(k as u64) ^ (rng.unit().to_bits() as u64) << 20);
+        let p = [
+            min[0] + ((k % n) as f32 + 0.5 + r.range(-0.36, 0.36)) * CELL,
+            min[1] + ((k / n) as f32 + 0.5 + r.range(-0.36, 0.36)) * CELL,
+        ];
+        let forest = forests.iter().find(|(f, _)| f.near(p, 0.0) && f.sdf(p) < -0.5).map(|f| f.1);
+        let grove = fbm(seed ^ 0x61, p[0] / 95.0, p[1] / 95.0, 0, 4);
+        let open = forest.is_none();
+        let chance = match forest {
+            Some(_) => 0.5 + 0.35 * biome.forest_density,
+            None if biome.forest_density <= 0.0 => 0.0,
+            None => {
+                let t = 0.5 - 0.62 * biome.forest_density;
+                let core = smoothstep(t, t + 0.14, grove) * 0.68;
+                let sparse = 0.012 * biome.forest_density;
+                let quiet = meadows.iter().any(|m| m.near(p, 0.0) && m.sdf(p) < 0.0);
+                if quiet { sparse * 0.3 } else { core.max(sparse) }
+            }
+        };
+        let undergrowth = 0.22 * biome.undergrowth_density * if chance > 0.2 { 1.0 } else { 0.12 };
+        let draw = r.unit();
+        if draw > chance + undergrowth {
+            continue;
+        }
+        let bush = draw > chance;
+        let d = line.iter().map(|q| crate::geom::dist2(p, *q)).fold(f32::MAX, f32::min);
+        if bush && d > 170.0 {
+            continue;
+        }
+        let margin = if bush { 0.9 } else { 2.0 };
+        if fields.iter().any(|f| f.near(p, 2.0) && f.sdf(p) < 1.0)
+            || (d < 70.0 && site.main_outside(p) < margin)
+            || (d < 90.0 && site.barrier(p) < 0.4)
+            || site.road_outside(p) < 0.6 * margin
+            || site.building(p) < 1.2 * margin
+            || site.stream(p) < 0.8
+        {
+            continue;
+        }
+        let Some(g) = site.ground.terrain(p[0], p[1]) else { continue };
+        if g.normal[1] < 0.66 {
+            continue;
+        }
+        let kind =
+            fbm(seed ^ 0x62, p[0] / 45.0, p[1] / 45.0, 0, 3) * 0.5 + 0.5 + r.range(-0.12, 0.12);
+        let ratio = match forest {
+            Some(LeafKind::Broadleaved) => 1.1,
+            Some(LeafKind::Needleleaved) => -0.1,
+            _ => (biome.broadleaf_ratio - 0.5) * 1.25 + 0.5,
+        };
+        let pick = r.unit();
+        let model = if bush {
+            if pick < 0.6 { "bush_a" } else { "bush_b" }
+        } else if kind < ratio {
+            BROADLEAVES[if pick < 0.36 {
+                0
+            } else if pick < 0.66 {
+                1
+            } else if pick < 0.86 {
+                2
+            } else {
+                3
+            }]
+        } else {
+            CONIFERS[if pick < 0.42 {
+                0
+            } else if pick < 0.7 {
+                1
+            } else if pick < 0.9 {
+                2
+            } else {
+                3
+            }]
+        };
+        // Lisières et arbres isolés plus bas que le cœur des bois.
+        let size = if open && chance < 0.3 { 0.72 } else { 0.9 };
+        out.push(Candidate {
+            item: Placement {
+                model,
+                pos: [p[0], g.height - 0.05, p[1]],
+                yaw: r.range(0.0, 6.28),
+                scale: size * r.range(0.75, 1.3),
+            },
+            dist: d,
+            draw: r.unit(),
+        });
+    }
+    out
+}
+
+/// Bas-côtés : touffes d'herbe, rochers, balises de virage et jalons à neige.
+pub fn verges(site: &Site) -> Vec<Placement> {
+    let relief = site.relief;
+    let (path, project) = (&relief.main, relief.project);
+    let biome = &project.biome;
+    let sec = &path.section;
+    let mut rng = Rng::new(project.seed ^ 0x7E);
+    let mut out = Vec::new();
+    let nodes = path.nodes.len();
+    let tufts = (biome.undergrowth_density * 11.0).min(MAX_TUFTS / (2.0 * nodes as f32));
+    let mountain = path.nodes.iter().map(|n| n.pos[1]).fold(f32::MIN, f32::max) > 850.0;
+    let mut last_post = [f32::MIN; 2];
+    for i in 0..path.segments() {
+        let node = &path.nodes[i];
+        let (a, b) = (i.saturating_sub(3), (i + 3).min(nodes - 1));
+        let (f, g) = (path.nodes[a].forward, path.nodes[b].forward);
+        let turn = (f[0] * g[1] - f[1] * g[0]).asin()
+            / (path.nodes[b].dist - path.nodes[a].dist).abs().max(1.0);
+        for (which, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+            let edge = node.half + sec.extra();
+            let mut put =
+                |model: &'static str, l: f32, along: f32, yaw: f32, scale: f32, margin: f32| {
+                    let q = node.at(sec, side * l);
+                    let p = [q[0] + node.forward[0] * along, q[2] + node.forward[1] * along];
+                    let hit = path.nearest(p, 40.0)?;
+                    // Jamais sur la chaussée, y compris celle d'un autre tronçon.
+                    if hit.gap - hit.node.half < 0.2
+                        || site.road_outside(p) < 0.3 + margin
+                        || site.building(p) < 0.4
+                        || site.stream(p) < 0.1
+                        || site.barrier(p) < margin
+                    {
+                        return None;
+                    }
+                    let y = site.ground.hit(p[0], p[1])?.height;
+                    out.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
+                    Some(())
+                };
+            let count = (tufts + rng.unit()) as usize;
+            for _ in 0..count {
+                let o = 0.35 + 11.0 * rng.unit().powi(2);
+                let model = if rng.unit() < 0.65 { "grass_a" } else { "grass_b" };
+                let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, 6.28));
+                put(model, node.half + o, along, yaw, rng.range(0.65, 1.25), 0.0);
+            }
+            if rng.unit() < 0.012 {
+                let model = if rng.unit() < 0.5 { "rock_a" } else { "rock_b" };
+                let (l, yaw) = (edge + rng.range(1.2, 6.0), rng.range(0.0, 6.28));
+                put(model, l, 0.0, yaw, rng.range(0.5, 1.5), 0.6);
+            }
+            let heading = -node.forward[0].atan2(-node.forward[1]);
+            let outer = -turn * side > 1.0 / 90.0;
+            let spacing = if outer { 9.0 } else { 50.0 };
+            if (outer || mountain) && node.dist - last_post[which] > spacing {
+                let model = if outer { "marker_post" } else { "snow_pole" };
+                if put(model, node.half + sec.shoulder.max(0.35) + 0.15, 0.0, heading, 1.0, 0.1)
+                    .is_some()
+                {
+                    last_post[which] = node.dist;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Objets placés à la main et arches de départ et d'arrivée.
+pub fn props(project: &TrackProject, world: &World) -> Vec<Placement> {
+    let proj = project.projection();
+    let mut out = Vec::new();
+    for (k, p) in project.props.iter().enumerate() {
+        let [x, z] = proj.to_local(p.pos);
+        if !x.is_finite() || !z.is_finite() || !p.yaw_deg.is_finite() {
+            continue;
+        }
+        let model = match p.kind {
+            PropKind::HayBale => "hay_bale",
+            PropKind::TireStack => "tire_stack",
+            PropKind::RoadSign => "road_sign",
+            PropKind::StartArch => "start_arch",
+            PropKind::Tree => [CONIFERS[0], BROADLEAVES[0], BROADLEAVES[1]][k % 3],
+            PropKind::Rock => ["rock_a", "rock_b"][k % 2],
+        };
+        let scale = if p.scale.is_finite() { p.scale.clamp(0.1, 10.0) } else { 1.0 };
+        let y = world.ground(x, z).height;
+        out.push(Placement { model, pos: [x, y, z], yaw: -p.yaw_deg.to_radians(), scale });
+    }
+    let mut arch = |[a, b]: [Marker; 2]| {
+        let mid: [f32; 3] = std::array::from_fn(|k| (a.pos[k] + b.pos[k]) * 0.5);
+        out.push(Placement { model: "start_arch", pos: mid, yaw: -a.heading, scale: 1.0 });
+    };
+    arch(world.markers.start_line);
+    if world.markers.finish_line != world.markers.start_line {
+        arch(world.markers.finish_line);
+    }
+    out
+}
+
+pub fn batches(models: &[Model], items: &[Placement]) -> Vec<InstanceBatch> {
+    let mut map: BTreeMap<(usize, (i32, i32)), Vec<Instance>> = BTreeMap::new();
+    for p in items {
+        let Some(k) = models.iter().position(|m| m.archetype.name == p.model) else { continue };
+        map.entry((k, chunk_of(p.pos[0], p.pos[2]))).or_default().push(Instance {
+            pos: p.pos,
+            yaw: p.yaw,
+            scale: p.scale,
+        });
+    }
+    map.into_iter()
+        .map(|((archetype, (x, z)), instances)| {
+            let y = instances.iter().map(|i| i.pos[1]).sum::<f32>() / instances.len() as f32;
+            let center = [(x as f32 + 0.5) * CHUNK_SIZE, y, (z as f32 + 0.5) * CHUNK_SIZE];
+            InstanceBatch { archetype, center, instances }
+        })
+        .collect()
+}
+
+/// Collisions des objets proches de la spéciale.
+pub fn colliders(
+    site: &Site,
+    models: &[Model],
+    items: &[Placement],
+    span: f32,
+    out: &mut Vec<Collider>,
+) {
+    let mut near = std::collections::HashMap::new();
+    for p in items {
+        let at = [p.pos[0], p.pos[2]];
+        let circle = |center: V2, radius: f32, height: f32, softness: f32| Collider {
+            shape: ColliderShape::Circle { center, radius },
+            y: [p.pos[1] - 0.3, p.pos[1] + height],
+            softness,
+        };
+        if p.model == "start_arch" {
+            let (s, c) = p.yaw.sin_cos();
+            for side in [-1.0f32, 1.0] {
+                let l = side * (span * 0.5 + 0.375) * p.scale;
+                out.push(circle(
+                    [at[0] + c * l, at[1] - s * l],
+                    0.42 * p.scale,
+                    5.7 * p.scale,
+                    0.0,
+                ));
+            }
+            continue;
+        }
+        let Some(m) = models.iter().find(|m| m.archetype.name == p.model) else { continue };
+        let Some((radius, height)) = m.body else { continue };
+        let cell = ((at[0] / 16.0).floor() as i32, (at[1] / 16.0).floor() as i32);
+        let close = *near.entry(cell).or_insert_with(|| {
+            let c = [(cell.0 as f32 + 0.5) * 16.0, (cell.1 as f32 + 0.5) * 16.0];
+            site.relief.main.nearest(c, COLLIDER_REACH).is_some()
+        });
+        if close {
+            out.push(circle(at, radius * p.scale, height * p.scale, m.softness));
+        }
+    }
+}
