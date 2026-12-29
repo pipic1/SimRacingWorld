@@ -22,8 +22,7 @@ impl Preview {
         let stats = line.as_ref().map(TrackStats::compute).unwrap_or_default();
         let proj = project.projection();
         let path = line.iter().flat_map(|l| &l.samples);
-        let path =
-            path.map(|s| mercator(proj.to_latlon([s.pos[0], s.pos[2]]))).collect::<Vec<_>>();
+        let path = path.map(|s| mercator(proj.to_latlon([s.pos[0], s.pos[2]]))).collect::<Vec<_>>();
         let knots = line.as_ref().map(|l| knots(project, l)).unwrap_or_default();
         Self { revision, line, stats, issues, path, knots }
     }

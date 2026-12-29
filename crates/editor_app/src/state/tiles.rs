@@ -16,7 +16,11 @@ pub struct Pixels {
 pub enum Layer {
     Osm,
     /// Dessin local d'une [`Scene`], à `px` pixels de côté.
-    Relief { scene: u64, dark: bool, px: u32 },
+    Relief {
+        scene: u64,
+        dark: bool,
+        px: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -132,9 +136,9 @@ fn worker(shared: &Shared, osm: bool, fetch: &FetchTile, out: &Outbox) {
         };
         let result = match key.layer {
             Layer::Osm => fetch(key.z, key.x, key.y).and_then(|b| decode(&b)).map(Some),
-            Layer::Relief { scene: id, dark, px } => Ok(scene
-                .filter(|s| s.id == id)
-                .map(|s| s.render(key.z, key.x, key.y, px, dark))),
+            Layer::Relief { scene: id, dark, px } => {
+                Ok(scene.filter(|s| s.id == id).map(|s| s.render(key.z, key.x, key.y, px, dark)))
+            }
         };
         let mut q = shared.lock();
         q.busy.remove(&key);

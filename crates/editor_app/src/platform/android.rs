@@ -29,9 +29,8 @@ pub fn geo_config() -> geo_osm::Config {
 pub fn insets() -> Option<[i32; 4]> {
     let app = APP.get()?;
     let (r, w) = (app.content_rect(), app.native_window()?);
-    (r.right > r.left && r.bottom > r.top).then(|| {
-        [r.left, r.top, w.width() - r.right, w.height() - r.bottom].map(|v| v.max(0))
-    })
+    (r.right > r.left && r.bottom > r.top)
+        .then(|| [r.left, r.top, w.width() - r.right, w.height() - r.bottom].map(|v| v.max(0)))
 }
 
 /// Le moteur est une activité du même APK, dans son propre processus.

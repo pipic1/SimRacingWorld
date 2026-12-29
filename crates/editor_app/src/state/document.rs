@@ -9,11 +9,20 @@ const MAX_UNDO: usize = 200;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     AppendPoints(Vec<SplinePoint>),
-    InsertPoint { index: usize, point: SplinePoint },
+    InsertPoint {
+        index: usize,
+        point: SplinePoint,
+    },
     /// Remplace tout le tracé (recalage sur les routes).
     SetPoints(Vec<SplinePoint>),
-    MovePoint { index: usize, pos: LatLon },
-    SetPoint { index: usize, point: SplinePoint },
+    MovePoint {
+        index: usize,
+        pos: LatLon,
+    },
+    SetPoint {
+        index: usize,
+        point: SplinePoint,
+    },
     DeletePoint(usize),
     Reverse,
     SetClosed(bool),
@@ -24,7 +33,10 @@ pub enum Edit {
     SetInfo(Info),
     SetSeed(u64),
     AddProp(PlacedProp),
-    SetProp { index: usize, prop: PlacedProp },
+    SetProp {
+        index: usize,
+        prop: PlacedProp,
+    },
     DeleteProp(usize),
     SetGeo(Box<GeoData>),
 }

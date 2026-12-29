@@ -124,6 +124,7 @@ pub fn apply(ctx: &egui::Context, dark: bool, touch: bool) {
         v.warn_fg_color = p.warning;
         v.error_fg_color = p.error;
         v.slider_trailing_fill = true;
+        v.handle_shape = egui::style::HandleShape::Circle;
         for (w, bg) in [
             (&mut v.widgets.noninteractive, p.panel),
             (&mut v.widgets.inactive, p.raised),

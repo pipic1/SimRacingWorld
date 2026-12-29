@@ -7,7 +7,6 @@ mod profile;
 mod theme;
 mod widgets;
 
-use crate::platform;
 use crate::state::*;
 use dialogs::Dialog;
 use eframe::egui::{
@@ -76,7 +75,7 @@ impl App {
             let menu = Button::new(RichText::new(icon::LIST).size(20.0)).frame_when_inactive(false);
             egui::containers::menu::MenuButton::from_button(menu).ui(ui, |ui| {
                 ui.set_min_width(230.0);
-                let mut item = |ui: &mut Ui, symbol: &str, label: &str, keys: &str| {
+                let item = |ui: &mut Ui, symbol: &str, label: &str, keys: &str| {
                     let text = format!("{symbol}   {label}");
                     let button = Button::new(text).shortcut_text(keys).min_size(vec2(230.0, 0.0));
                     let hit = ui.add(button.frame_when_inactive(false)).clicked();
@@ -139,7 +138,9 @@ impl App {
                     let title = RichText::new(ed.title()).font(bold(15.0)).color(p.text);
                     let label = ui.add(egui::Label::new(title).truncate());
                     if ed.doc.is_dirty() {
-                        label.on_hover_text("Modifications non enregistrées (reprises au prochain démarrage)");
+                        label.on_hover_text(
+                            "Modifications non enregistrées (reprises au prochain démarrage)",
+                        );
                     }
                 });
             });
@@ -160,7 +161,7 @@ impl App {
                 let size = vec2(w, if narrow { 48.0 } else { 46.0 });
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
                 response.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, label)
+                    egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label)
                 });
                 let color = if on { p.accent } else { p.dim };
                 if response.hovered() || response.has_focus() {
@@ -183,10 +184,9 @@ impl App {
 
     fn panel(&mut self, ui: &mut Ui, narrow: bool, out: &mut Vec<Command>) {
         ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink([false, false]).show(ui, |ui| {
-            Frame::new().inner_margin(Margin { left: 16, right: 16, top: 10, bottom: 0 }).show(
-                ui,
-                |ui| panels::show(ui, self.tab, &mut self.editor, narrow, out),
-            );
+            Frame::new()
+                .inner_margin(Margin { left: 16, right: 16, top: 10, bottom: 0 })
+                .show(ui, |ui| panels::show(ui, self.tab, &mut self.editor, narrow, out));
         });
     }
 
@@ -251,7 +251,7 @@ impl App {
             return;
         }
         let at = map.center_bottom() - vec2(0.0, 64.0);
-        let area = egui::Area::new(egui::Id::new("messages")).order(egui::Order::Foreground);
+        let area = egui::Area::new(egui::Id::unique("messages")).order(egui::Order::Foreground);
         area.pivot(Align2::CENTER_BOTTOM).fixed_pos(at).constrain_to(map).show(ctx, |ui| {
             let p = Palette::current(ui);
             let width = (map.width() - 24.0).min(420.0);
@@ -314,7 +314,7 @@ fn save(ed: &Editor, out: &mut Vec<Command>) -> Option<Dialog> {
 impl eframe::App for App {
     #[cfg(target_os = "android")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if let Some([left, top, right, bottom]) = platform::insets() {
+        if let Some([left, top, right, bottom]) = crate::platform::insets() {
             let k = ctx.pixels_per_point();
             let [left, top, right, bottom] = [left, top, right, bottom].map(|v| v as f32 / k);
             raw.safe_area_insets =
@@ -332,7 +332,6 @@ impl eframe::App for App {
             theme::apply(&ctx, dark, self.touch);
         }
         let mut out = Vec::new();
-        let hover = self.editor.hover;
         self.shortcuts(&ctx, &mut out);
 
         let p = Palette::of(dark);
@@ -344,29 +343,32 @@ impl eframe::App for App {
         let bar = Frame::new().fill(p.bar).inner_margin(Margin::symmetric(8, 7));
         Panel::top("barre").frame(bar).show(ui, |ui| self.top_bar(ui, narrow, &mut out));
         let side = Frame::new().fill(p.panel);
-        let mut pointer_on_profile = false;
         if narrow {
             let height = if self.sheet { (safe.height() * 0.5).min(420.0) } else { 56.0 };
-            Panel::bottom("feuille").frame(side).resizable(false).exact_size(height).show(ui, |ui| {
-                ui.add_space(4.0);
-                self.tabs(ui, true);
-                if self.sheet {
-                    self.panel(ui, true, &mut out);
-                }
-            });
+            Panel::bottom("feuille").frame(side).resizable(false).exact_size(height).show(
+                ui,
+                |ui| {
+                    ui.add_space(4.0);
+                    self.tabs(ui, true);
+                    if self.sheet {
+                        self.panel(ui, true, &mut out);
+                    }
+                },
+            );
         } else {
             Panel::right("panneau").frame(side).resizable(false).exact_size(336.0).show(ui, |ui| {
-                Frame::new().inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 0 }).show(
-                    ui,
-                    |ui| self.tabs(ui, false),
-                );
+                Frame::new()
+                    .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 0 })
+                    .show(ui, |ui| self.tabs(ui, false));
                 self.panel(ui, false, &mut out);
             });
             let frame = side.inner_margin(Margin::symmetric(12, 6));
-            Panel::bottom("profil").frame(frame).resizable(false).exact_size(146.0).show(ui, |ui| {
-                pointer_on_profile = ui.rect_contains_pointer(ui.max_rect());
-                profile::show(ui, &mut self.editor, ui.available_height(), &mut out);
-            });
+            Panel::bottom("profil").frame(frame).resizable(false).exact_size(146.0).show(
+                ui,
+                |ui| {
+                    profile::show(ui, &mut self.editor, ui.available_height(), &mut out);
+                },
+            );
         }
         let map = CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
@@ -378,13 +380,10 @@ impl eframe::App for App {
         if let Some(d) = self.dialog.take() {
             self.dialog = dialogs::show(&ctx, d, &mut self.editor, &mut out);
         }
-        // Le repère disparaît quand le pointeur quitte la carte et le profil.
-        if ctx.input(|i| i.pointer.hover_pos()).is_none() && !self.touch {
-            self.editor.hover = None;
-        }
-
         let idle = ctx.input(|i| !i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
+        let hover = self.editor.next_hover.take();
         let changed = !out.is_empty() || self.editor.hover != hover;
+        self.editor.hover = hover;
         for command in out {
             self.editor.run(command);
         }

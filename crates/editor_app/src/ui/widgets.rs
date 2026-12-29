@@ -60,7 +60,7 @@ pub fn slider(
                         .range(range.clone())
                         .speed(speed)
                         .suffix(unit)
-                        .fixed_decimals(decimals)
+                        .custom_formatter(move |v, _| number(v as f32, decimals))
                         .custom_parser(|s| {
                             let number: String =
                                 s.chars().filter(|c| "0123456789.,-".contains(*c)).collect();
@@ -70,7 +70,8 @@ pub fn slider(
             });
         });
         ui.spacing_mut().slider_width = ui.available_width();
-        ui.add(Slider::new(value, range).show_value(false));
+        let from_left = *range.start() >= 0.0;
+        ui.add(Slider::new(value, range).show_value(false).trailing_fill(from_left));
     });
 }
 
@@ -84,21 +85,31 @@ pub fn percent(ui: &mut Ui, label: &str, value: &mut f32) {
     }
 }
 
-/// Choix exclusif en cellules égales.
+/// Choix exclusif ; la largeur libre est partagée également entre les cellules.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let p = Palette::current(ui);
     let mut changed = false;
     egui::Frame::new().fill(p.raised).corner_radius(8).inner_margin(2).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let gaps = 2.0 * (options.len() - 1) as f32;
-        let w = (ui.available_width() - gaps) / options.len() as f32;
-        ui.horizontal(|ui| {
-            for (option, label) in options {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let cells: Vec<_> = options
+            .iter()
+            .map(|(option, label)| {
                 let on = value == option;
-                let h = ui.spacing().interact_size.y - 2.0;
-                let (rect, response) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+                let color = if on { p.text } else { p.dim };
+                let galley = ui.painter().layout_no_wrap((*label).into(), font.clone(), color);
+                (*option, *label, on, galley)
+            })
+            .collect();
+        let text: f32 = cells.iter().map(|c| c.3.size().x).sum();
+        let pad = (ui.available_width() - gaps - text) / options.len() as f32;
+        ui.horizontal(|ui| {
+            for (option, label, on, galley) in cells {
+                let size = vec2(galley.size().x + pad, ui.spacing().interact_size.y - 2.0);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                 response.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, *label)
+                    egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label)
                 });
                 if on {
                     let fill = if p.dark { p.hover } else { Color32::WHITE };
@@ -110,15 +121,10 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
                     let stroke = Stroke::new(1.0, p.accent);
                     ui.painter().rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
                 }
-                let color = if on { p.text } else { p.dim };
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                let galley = ui.painter().layout_no_wrap((*label).into(), font, color);
-                // Libellé trop long : tronqué plutôt que débordant.
-                let painter = ui.painter().with_clip_rect(rect);
                 let at = rect.center() - galley.size() * 0.5;
-                painter.galley(egui::pos2(at.x.max(rect.left() + 3.0), at.y), galley, color);
+                ui.painter().galley(at, galley, p.text);
                 if response.clicked() && !on {
-                    *value = *option;
+                    *value = option;
                     changed = true;
                 }
             }
@@ -136,9 +142,7 @@ pub fn toggle(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
         *value = !*value;
         response.mark_changed();
     }
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *value, label)
-    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, label));
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout(label.into(), font, p.text, rect.width() - 50.0);
     let y = rect.center().y - galley.size().y * 0.5;

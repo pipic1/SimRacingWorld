@@ -8,10 +8,7 @@ pub const MAX_ZOOM: f64 = 20.0;
 
 pub fn mercator(p: LatLon) -> [f64; 2] {
     let s = p.lat.clamp(-85.05, 85.05).to_radians().sin();
-    [
-        p.lon / 360.0 + 0.5,
-        0.5 - ((1.0 + s) / (1.0 - s)).ln() / (4.0 * std::f64::consts::PI),
-    ]
+    [p.lon / 360.0 + 0.5, 0.5 - ((1.0 + s) / (1.0 - s)).ln() / (4.0 * std::f64::consts::PI)]
 }
 
 pub fn from_mercator([x, y]: [f64; 2]) -> LatLon {

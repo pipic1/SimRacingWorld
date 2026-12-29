@@ -5,7 +5,9 @@ use super::document::GeoData;
 use super::tiles::Pixels;
 use super::view::{from_mercator, mercator};
 use std::sync::Arc;
-use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
+};
 use track_core::{FeatureKind, LatLon, LeafKind, Projection, TerrainGrid};
 
 /// Données d'un projet préparées pour le dessin.
@@ -30,6 +32,8 @@ struct Tint {
     outside: [f32; 3],
     contour: [f32; 3],
     contour_alpha: f32,
+    /// Force de l'ombrage, puis ses bornes.
+    contrast: f32,
     shade: [f32; 2],
     broadleaf: [u8; 4],
     needle: [u8; 4],
@@ -48,6 +52,7 @@ const DARK: Tint = Tint {
     outside: [34., 39., 43.],
     contour: [222., 206., 176.],
     contour_alpha: 0.16,
+    contrast: 1.0,
     shade: [0.62, 1.32],
     broadleaf: [74, 104, 74, 150],
     needle: [50, 84, 72, 170],
@@ -65,8 +70,9 @@ const LIGHT: Tint = Tint {
     land: [[214., 224., 208.], [226., 230., 212.], [237., 230., 212.], [243., 238., 228.]],
     outside: [232., 235., 236.],
     contour: [140., 104., 66.],
-    contour_alpha: 0.26,
-    shade: [0.72, 1.08],
+    contour_alpha: 0.34,
+    contrast: 0.6,
+    shade: [0.80, 1.05],
     broadleaf: [150, 186, 138, 140],
     needle: [118, 164, 132, 150],
     field: [226, 208, 152, 100],
@@ -82,9 +88,9 @@ const LIGHT: Tint = Tint {
 impl Scene {
     pub fn new(id: u64, origin: LatLon, geo: Arc<GeoData>) -> Self {
         let range = geo.terrain.as_ref().map_or([0.0, 1.0], |t| {
-            t.heights.iter().fold([f32::INFINITY, f32::NEG_INFINITY], |[lo, hi], h| {
-                [lo.min(*h), hi.max(*h)]
-            })
+            t.heights
+                .iter()
+                .fold([f32::INFINITY, f32::NEG_INFINITY], |[lo, hi], h| [lo.min(*h), hi.max(*h)])
         });
         let shapes = geo
             .features
@@ -176,7 +182,7 @@ fn relief(map: &mut Pixmap, tint: &Tint, h: &[f32], n: usize, meters: f32) {
         // Soleil au nord-ouest, convention cartographique ; relief légèrement accentué.
         let (sx, sz) = (dx / meters * 1.6, dz / meters * 1.6);
         let light = (0.72 + 0.49 * sx + 0.49 * sz) / (1.0 + sx * sx + sz * sz).sqrt() / 0.72;
-        let light = light.clamp(tint.shade[0], tint.shade[1]);
+        let light = (1.0 + (light - 1.0) * tint.contrast).clamp(tint.shade[0], tint.shade[1]);
 
         let slope = dx.hypot(dz);
         let mut line = 0.0;

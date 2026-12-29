@@ -1,6 +1,6 @@
 //! Tâches longues : réseau, génération et écriture disque.
 
-use super::{Editor, Event, GeoData, Outbox, tiles::FetchTile};
+use super::{Editor, Event, GeoData, tiles::FetchTile};
 use crate::platform;
 use exporters::{ExportOptions, ExportReport};
 use std::path::PathBuf;
@@ -48,9 +48,19 @@ pub struct Area {
 pub enum Output {
     Area(Area),
     /// Prolongement du tracé de `from` à `to`.
-    Route { path: Vec<LatLon>, from: LatLon, to: LatLon },
-    Snapped { path: Vec<LatLon>, revision: u64 },
-    Export { target: PathBuf, report: ExportReport },
+    Route {
+        path: Vec<LatLon>,
+        from: LatLon,
+        to: LatLon,
+    },
+    Snapped {
+        path: Vec<LatLon>,
+        revision: u64,
+    },
+    Export {
+        target: PathBuf,
+        report: ExportReport,
+    },
 }
 
 pub type Outcome = Result<Output, String>;

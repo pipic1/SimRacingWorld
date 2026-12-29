@@ -74,8 +74,7 @@ impl MapUi {
 
     pub fn show(&mut self, ui: &mut Ui, ed: &mut Editor, touch: bool, out: &mut Vec<Command>) {
         self.frame += 1;
-        let (rect, response) =
-            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         ed.view.size = [rect.width(), rect.height()];
         if ed.fit_pending {
             ed.fit_pending = false;
@@ -90,6 +89,7 @@ impl MapUi {
         ghost(ui, &painter, rect, &response, ed, hit, &p);
         track(&painter, rect, ed, &p);
         points(&painter, rect, ed, hit, touch, &p);
+        end_labels(&painter, rect, ed, &p);
         props(&painter, rect, ed, hit, &p);
         hover_mark(&painter, rect, ed, &p);
         self.controls(ui, rect, ed, touch, out);
@@ -172,10 +172,7 @@ impl MapUi {
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
         let hit = pointer.and_then(|pos| hit_test(ed, rect, pos, reach));
         if let (Some(pos), true) = (response.hover_pos(), self.drag.is_none()) {
-            let near = line_hit(ed, rect, pos, 28.0).map(|(d, _)| d);
-            if near.is_some() || response.contains_pointer() {
-                ed.hover = near;
-            }
+            ed.next_hover = line_hit(ed, rect, pos, 28.0).map(|(d, _)| d);
         }
         if response.clicked()
             && let Some(at) = response.interact_pointer_pos()
@@ -272,7 +269,9 @@ impl MapUi {
                     if let Some(t) = self.textures.get_mut(&parent) {
                         t.used = self.frame;
                         let side = f64::from(1u32 << up);
-                        let u = |v: u32, d: u32| ((f64::from(v % (1 << up)) + f64::from(d)) / side) as f32;
+                        let u = |v: u32, d: u32| {
+                            ((f64::from(v % (1 << up)) + f64::from(d)) / side) as f32
+                        };
                         let uv = Rect::from_min_max(pos2(u(x, 0), u(y, 0)), pos2(u(x, 1), u(y, 1)));
                         painter.image(t.texture.id(), area, uv, tint);
                         break;
@@ -293,7 +292,7 @@ impl MapUi {
         let p = Palette::current(ui);
         let inner = rect.shrink(12.0);
         let bar = |ui: &mut Ui, id: &str, anchor: Align2, add: &mut dyn FnMut(&mut Ui)| {
-            egui::Area::new(ui.id().with(id))
+            egui::Area::new(ui.scope_id().with(id))
                 .order(egui::Order::Middle)
                 .constrain_to(rect)
                 .pivot(anchor)
@@ -398,9 +397,10 @@ fn footer(ui: &Ui, rect: Rect, ed: &Editor, p: &Palette) {
     painter.galley(at, galley, p.text);
 
     let mpp = ed.view.meters_per_point();
-    let Some(length) = [5e5, 2e5, 1e5, 5e4, 2e4, 1e4, 5e3, 2e3, 1e3, 500., 200., 100., 50., 20., 10., 5., 2.]
-        .into_iter()
-        .find(|m| m / mpp <= 110.0)
+    let Some(length) =
+        [5e5, 2e5, 1e5, 5e4, 2e4, 1e4, 5e3, 2e3, 1e3, 500., 200., 100., 50., 20., 10., 5., 2.]
+            .into_iter()
+            .find(|m| m / mpp <= 110.0)
     else {
         return;
     };
@@ -470,11 +470,16 @@ fn hit_test(ed: &Editor, rect: Rect, at: Pos2, reach: f32) -> Option<Hit> {
     }
 }
 
-/// Trop serrés, les points masqueraient le tracé : seule la ligne reste.
-fn points_visible(ed: &Editor) -> bool {
+/// Écart moyen entre points de contrôle, en points d'écran.
+fn point_spacing(ed: &Editor) -> f32 {
     let n = ed.project().points.len();
     let length = ed.preview.as_ref().and_then(|p| p.line.as_ref()).map_or(0.0, |l| l.length);
-    n < 3 || f64::from(length) / ed.view.meters_per_point() / n as f64 > 9.0
+    if n < 3 { f32::MAX } else { length / ed.view.meters_per_point() as f32 / n as f32 }
+}
+
+/// Trop serrés, les points masqueraient le tracé : seule la ligne reste.
+fn points_visible(ed: &Editor) -> bool {
+    point_spacing(ed) > 7.0
 }
 
 fn place(ed: &Editor, rect: Rect, at: Pos2, kind: PropKind) -> Command {
@@ -572,7 +577,7 @@ fn track(painter: &egui::Painter, rect: Rect, ed: &Editor, p: &Palette) {
     }
 
     // Chevrons du sens de course.
-    let spacing = 110.0 * ed.view.meters_per_point() as f32;
+    let spacing = 150.0 * ed.view.meters_per_point() as f32;
     let mut d = spacing * 0.5;
     while d < line.length {
         let k = ((d / line.step) as usize).min(n - 1);
@@ -580,15 +585,21 @@ fn track(painter: &egui::Painter, rect: Rect, ed: &Editor, p: &Palette) {
         if rect.contains(at) {
             let f = Vec2::from(line.samples[k].forward);
             let r = f.rot90();
-            let s = (width * 0.55).clamp(3.5, 9.0);
-            let tip = at + f * s * 0.7;
-            let ink = Color32::from_rgb(52, 48, 44);
-            let wings = vec![tip - f * s + r * s * 0.8, tip, tip - f * s - r * s * 0.8];
-            painter.line(wings, Stroke::new(1.6, ink));
+            let s = (width * 0.7).clamp(5.5, 13.0);
+            let back = at - f * s * 0.6;
+            let arrow = vec![at + f * s, back + r * s * 0.8, back - r * s * 0.8];
+            let ink = Color32::from_rgb(38, 38, 38);
+            painter.add(Shape::convex_polygon(arrow, ink, Stroke::NONE));
         }
         d += spacing;
     }
+}
 
+/// Étiquettes de départ et d'arrivée.
+fn end_labels(painter: &egui::Painter, rect: Rect, ed: &Editor, p: &Palette) {
+    let Some(preview) = &ed.preview else { return };
+    let Some(line) = &preview.line else { return };
+    let n = preview.path.len();
     let ends = [(0, icon::FLAG, "Départ"), (n - 1, icon::FLAG_CHECKERED, "Arrivée")];
     for (i, symbol, label) in ends.into_iter().take(if line.closed { 1 } else { 2 }) {
         let at = rect.min + Vec2::from(ed.view.world_to_screen(preview.path[i]));
@@ -597,7 +608,7 @@ fn track(painter: &egui::Painter, rect: Rect, ed: &Editor, p: &Palette) {
             FontId::proportional(13.0),
             if i == 0 { p.on_accent } else { p.text },
         );
-        let min = at + vec2(-galley.size().x * 0.5, -galley.size().y - width * 0.5 - 16.0);
+        let min = at + vec2(-galley.size().x * 0.5, -galley.size().y - 18.0);
         let pill = Rect::from_min_size(min, galley.size()).expand2(vec2(8.0, 3.0));
         let fill = if i == 0 { p.accent } else { p.panel };
         painter.rect_filled(pill, 9.0, fill);
@@ -614,6 +625,8 @@ fn points(
     p: &Palette,
 ) {
     let visible = points_visible(ed);
+    // Vus de loin, les points rapetissent pour laisser voir la route.
+    let shrink = (point_spacing(ed) / 26.0).clamp(0.55, 1.0);
     let more = if touch { 1.5 } else { 0.0 };
     for (i, pt) in ed.project().points.iter().enumerate() {
         let selected = ed.selection == Selection::Point(i);
@@ -622,7 +635,7 @@ fn points(
             continue;
         }
         let hot = hit == Some(Hit::Point(i));
-        let r = if selected || hot { 6.5 } else { 4.5 } + more;
+        let r = if selected || hot { 6.5 + more } else { (4.5 + more) * shrink };
         if selected {
             painter.circle_filled(at, r + 6.0, p.accent.gamma_multiply(0.35));
         }
@@ -648,7 +661,13 @@ fn props(painter: &egui::Painter, rect: Rect, ed: &Editor, hit: Option<Hit>, p: 
         let tip = vec![base + side, base + dir * 6.0, base - side];
         painter.add(Shape::convex_polygon(tip, fill, Stroke::NONE));
         painter.circle(at, r, fill, Stroke::new(1.0, p.line));
-        painter.text(at, Align2::CENTER_CENTER, prop_icon(prop.kind), FontId::proportional(14.0), ink);
+        painter.text(
+            at,
+            Align2::CENTER_CENTER,
+            prop_icon(prop.kind),
+            FontId::proportional(14.0),
+            ink,
+        );
     }
 }
 
@@ -663,9 +682,8 @@ fn hover_mark(painter: &egui::Painter, rect: Rect, ed: &Editor, p: &Palette) {
 
 /// Description courte des données embarquées.
 pub fn features_summary(ed: &Editor) -> String {
-    let count = |f: fn(&FeatureKind) -> bool| {
-        ed.project().features.iter().filter(|x| f(&x.kind)).count()
-    };
+    let count =
+        |f: fn(&FeatureKind) -> bool| ed.project().features.iter().filter(|x| f(&x.kind)).count();
     let parts = [
         (count(|k| matches!(k, FeatureKind::Building { .. })), "bâtiments"),
         (count(|k| matches!(k, FeatureKind::Forest { .. })), "forêts"),

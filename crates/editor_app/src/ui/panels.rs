@@ -160,7 +160,7 @@ fn surface_choice(ui: &mut Ui, value: &mut Option<SurfaceType>, inherited: Surfa
     let auto = format!("Comme la spéciale ({})", inherited.label().to_lowercase());
     egui::ComboBox::from_id_salt("revetement")
         .width(ui.available_width())
-        .selected_text(value.map_or(auto.as_str(), SurfaceType::label))
+        .selected_text(value.map_or_else(|| auto.clone(), |s| s.label().into()))
         .show_ui(ui, |ui| {
             ui.selectable_value(value, None, auto.as_str());
             for s in SurfaceType::ALL {
@@ -250,13 +250,11 @@ fn biome(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
     }
 
     section(ui, "Variante");
-    ui.horizontal(|ui| {
-        let seed = ed.project().seed;
-        if ui.button(format!("{}  Autre variante", icon::DICE_FIVE)).clicked() {
-            out.push(Command::Edit(Edit::SetSeed(seed.wrapping_add(1))));
-        }
-        hint(ui, &format!("n° {seed} · végétation et détails redistribués"));
-    });
+    let seed = ed.project().seed;
+    if wide_button(ui, &format!("{}  Autre variante", icon::DICE_FIVE), true).clicked() {
+        out.push(Command::Edit(Edit::SetSeed(seed.wrapping_add(1))));
+    }
+    hint(ui, &format!("Variante n° {seed} : redistribue la végétation et les détails."));
 }
 
 fn report(ui: &mut Ui, ed: &mut Editor, narrow: bool, out: &mut Vec<Command>) {
@@ -395,7 +393,10 @@ fn project(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
     if wide_button(ui, &text, !busy).clicked() {
         out.push(Command::Download);
     }
-    hint(ui, "Remplace le relief et les éléments autour du tracé. Ils sont ensuite enregistrés dans le projet.");
+    hint(
+        ui,
+        "Remplace le relief et les éléments autour du tracé. Ils sont ensuite enregistrés dans le projet.",
+    );
     for a in &ed.project().attributions {
         hint(ui, a);
     }

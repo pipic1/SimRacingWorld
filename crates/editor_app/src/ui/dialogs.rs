@@ -2,16 +2,24 @@ use super::theme::{Palette, bold};
 use super::widgets::*;
 use crate::platform::{self, Pick};
 use crate::state::*;
-use eframe::egui::{self, Id, Modal, RichText, ScrollArea, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align, Id, Layout, Modal, RichText, ScrollArea, TextEdit, Ui, vec2};
 use egui_phosphor::regular as icon;
 use exporters::ExportOptions;
 use std::path::PathBuf;
 use track_core::LatLon;
 
 pub enum Dialog {
-    New { name: String, place: String },
-    Open { files: Vec<PathBuf> },
-    SaveAs { name: String, then: Option<Command> },
+    New {
+        name: String,
+        place: String,
+    },
+    Open {
+        files: Vec<PathBuf>,
+    },
+    SaveAs {
+        name: String,
+        then: Option<Command>,
+    },
     Export(ExportRequest),
     /// Le projet courant serait perdu.
     Confirm(Command),
@@ -83,8 +91,9 @@ pub fn show(
 ) -> Option<Dialog> {
     let screen = ctx.content_rect();
     let mut dialog = Some(dialog);
-    let response = Modal::new(Id::new("dialogue")).show(ctx, |ui| {
-        ui.set_width((screen.width() - 72.0).min(400.0));
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(20);
+    let response = Modal::new(Id::unique("dialogue")).frame(frame).show(ctx, |ui| {
+        ui.set_width((screen.width() - 64.0).min(400.0));
         ui.set_max_height(screen.height() - 120.0);
         ui.spacing_mut().item_spacing.y = 10.0;
         if let Some(d) = dialog.take() {
@@ -101,8 +110,10 @@ fn title(ui: &mut Ui, text: &str) {
 /// Boutons alignés à droite, action principale en dernier. Renvoie `(fermer, valider)`.
 fn buttons(ui: &mut Ui, action: &str, enabled: bool) -> (bool, bool) {
     ui.add_space(6.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let ok = primary(ui, action, enabled).clicked();
+    let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let enter = enabled && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        let ok = primary(ui, action, enabled).clicked() || enter;
         (ui.button("Annuler").clicked(), ok)
     })
     .inner
@@ -114,12 +125,7 @@ fn field(ui: &mut Ui, label: &str, value: &mut String) -> egui::Response {
     ui.add(TextEdit::singleline(value).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)))
 }
 
-fn content(
-    ui: &mut Ui,
-    dialog: Dialog,
-    ed: &mut Editor,
-    out: &mut Vec<Command>,
-) -> Option<Dialog> {
+fn content(ui: &mut Ui, dialog: Dialog, ed: &mut Editor, out: &mut Vec<Command>) -> Option<Dialog> {
     match dialog {
         Dialog::New { mut name, mut place } => {
             title(ui, "Nouveau projet");
@@ -196,13 +202,14 @@ fn content(
         }
         Dialog::Export(mut r) => {
             title(ui, "Exporter");
-            let kinds =
-                [(ExportKind::Gltf, "glTF (.glb)"), (ExportKind::Assetto, "Assetto Corsa")];
+            let kinds = [(ExportKind::Gltf, "glTF (.glb)"), (ExportKind::Assetto, "Assetto Corsa")];
             segmented(ui, &mut r.kind, &kinds);
             hint(
                 ui,
                 match r.kind {
-                    ExportKind::Gltf => "Un seul fichier avec ses textures, pour Blender, Unity, Godot ou Unreal.",
+                    ExportKind::Gltf => {
+                        "Un seul fichier avec ses textures, pour Blender, Unity, Godot ou Unreal."
+                    }
                     ExportKind::Assetto => "Un dossier de circuit à finaliser dans ksEditor.",
                 },
             );

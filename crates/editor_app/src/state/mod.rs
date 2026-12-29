@@ -66,7 +66,10 @@ pub enum Command {
     Select(Selection),
     SetTool(Tool),
     Configure(Settings),
-    New { name: String, origin: LatLon },
+    New {
+        name: String,
+        origin: LatLon,
+    },
     Demo,
     Open(PathBuf),
     Save,
@@ -146,6 +149,8 @@ pub struct Editor {
     pub preview: Option<Preview>,
     /// Distance survolée sur la carte ou le profil.
     pub hover: Option<f32>,
+    /// Même donnée relevée pendant l'image en cours, affichée à la suivante.
+    pub next_hover: Option<f32>,
     pub notices: Vec<Notice>,
     pub jobs: Vec<Job>,
     pub tiles: TilePool,
@@ -181,11 +186,7 @@ impl Editor {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        let restored = if open.is_some() {
-            None
-        } else {
-            TrackProject::load(autosave_path()).ok()
-        };
+        let restored = if open.is_some() { None } else { TrackProject::load(autosave_path()).ok() };
         let doc = match restored {
             Some(p) => Document::new(p, session.path, !session.dirty, 1),
             None => Document::new(demo_project(), None, true, 1),
@@ -215,6 +216,7 @@ impl Editor {
             fit_pending: true,
             preview: None,
             hover: None,
+            next_hover: None,
             notices: Vec::new(),
             jobs: Vec::new(),
             tiles: TilePool::spawn(fetch, out.clone()),
@@ -317,8 +319,7 @@ impl Editor {
             Command::Open(path) => {
                 let out = self.out.clone();
                 std::thread::spawn(move || {
-                    let result =
-                        TrackProject::load(&path).map(Box::new).map_err(|e| e.to_string());
+                    let result = TrackProject::load(&path).map(Box::new).map_err(|e| e.to_string());
                     out.send(Event::Opened { path, result });
                 });
             }
@@ -390,11 +391,8 @@ impl Editor {
         let points = &self.project().points;
         if !self.settings.follow_roads || points.is_empty() {
             let last = points.last().copied().unwrap_or_default();
-            let point = SplinePoint {
-                width: last.width,
-                surface: last.surface,
-                ..SplinePoint::new(pos)
-            };
+            let point =
+                SplinePoint { width: last.width, surface: last.surface, ..SplinePoint::new(pos) };
             return self.edit(Edit::AppendPoints(vec![point]));
         }
         self.route_queue.push_back(pos);
@@ -534,7 +532,9 @@ impl Editor {
                         }
                         self.autosave_at = Some(Instant::now());
                     }
-                    Err(e) => self.notify(NoticeKind::Error, format!("Échec d'enregistrement : {e}")),
+                    Err(e) => {
+                        self.notify(NoticeKind::Error, format!("Échec d'enregistrement : {e}"))
+                    }
                 },
                 Event::Session(Err(e)) => {
                     self.notify(NoticeKind::Error, format!("Synchronisation impossible : {e}"));
@@ -670,8 +670,7 @@ impl Editor {
     }
 
     fn save_to(&mut self, path: PathBuf) {
-        let format =
-            if self.settings.binary { ProjectFormat::Binary } else { ProjectFormat::Json };
+        let format = if self.settings.binary { ProjectFormat::Binary } else { ProjectFormat::Json };
         let (project, out) = (self.project().clone(), self.out.clone());
         let (revision, document) = (self.doc.revision(), self.doc_id);
         self.doc.seal();
