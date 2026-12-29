@@ -266,6 +266,13 @@ impl Path {
         best
     }
 
+    /// Distance approchée au nœud le plus proche, à toute portée.
+    pub fn nearest_node(&self, p: V2) -> f32 {
+        let step = (self.nodes.len() / 64).max(1);
+        let d = |n: &Node| dist2(p, [n.pos[0], n.pos[2]]);
+        self.nodes.iter().step_by(step).map(d).fold(f32::MAX, f32::min)
+    }
+
     /// Un point par tronçon voisin (minimum local de la distance le long de l'axe) :
     /// deux brins d'un lacet donnent deux résultats.
     pub fn branches(&self, p: V2, reach: f32, scratch: &mut Vec<(u32, f32)>, out: &mut Vec<Hit>) {
