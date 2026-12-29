@@ -253,24 +253,24 @@ pub fn library(span: f32) -> Vec<Model> {
             if young { 0.7 } else { 0.0 },
         ));
     }
-    for (name, seed, size, tint) in [
-        ("bush_a", 300, [1.7, 1.5], [1.0, 1.0, 0.95]),
-        ("bush_b", 301, [1.4, 0.9], [1.2, 1.12, 0.8]),
-        ("bush_c", 302, [2.1, 2.3], [0.9, 0.98, 0.9]),
+    for (name, seed, size, tint, scrub) in [
+        ("bush_a", 300, [1.7, 1.5], [1.05, 0.98, 0.9], false),
+        ("bush_b", 301, [1.7, 1.0], [1.4, 1.25, 0.9], true),
+        ("bush_c", 302, [2.1, 2.2], [0.92, 0.95, 0.88], false),
     ] {
         let lods = vec![
-            (35.0, trees::bush(seed, 26, size, tint)),
-            (110.0, trees::bush(seed, 11, size, tint)),
-            (260.0, trees::bush(seed, 4, size, tint)),
+            (35.0, trees::bush(seed, 26, size, tint, scrub)),
+            (110.0, trees::bush(seed, 11, size, tint, scrub)),
+            (260.0, trees::bush(seed, 4, size, tint, scrub)),
         ];
         out.push(model(name, lods, Some((0.45, 0.8)), 1.0));
     }
     // Teintes proches du sol de prairie : la touffe en sort sans s'y découper.
-    let dry = [1.08, 0.98, 0.8];
+    let dry = [1.2, 1.08, 1.3];
     for (name, seed, cards, size, tile, tint) in [
-        ("grass_a", 310, 4, [0.7, 0.36], foliage::MEADOW, [0.92, 0.92, 0.85]),
-        ("grass_b", 311, 4, [0.8, 0.62], foliage::TALL, dry),
-        ("grass_c", 312, 5, [0.95, 0.85], foliage::TALL, [0.95, 0.95, 0.82]),
+        ("grass_a", 310, 4, [1.15, 0.38], foliage::MEADOW, [1.2, 1.08, 1.35]),
+        ("grass_b", 311, 4, [1.2, 0.55], foliage::TALL, dry),
+        ("grass_c", 312, 5, [1.4, 0.85], foliage::TALL, [1.12, 1.04, 1.25]),
         ("grass_d", 313, 4, [0.75, 0.58], foliage::WEEDS, [0.95, 0.95, 0.9]),
     ] {
         let tuft = |n| trees::tuft(seed, n, size, tile, tint);
