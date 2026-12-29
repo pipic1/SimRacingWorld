@@ -1,0 +1,99 @@
+# Plan : passage à un rendu rallye réaliste
+
+Cible : Bevy 0.20.1, PC. Android garde le rendu actuel (`Quality::Low`). Le HUD ne change pas.
+Les valeurs ci-dessous sont des points de départ, les coûts des estimations non mesurées.
+Budget proposé, à confirmer : au moins 120 i/s en `High` à 1080p.
+
+## Audit
+
+| Sujet | Aujourd'hui | Manque |
+|---|---|---|
+| Image (`camera.rs`) | AgX, bloom, MSAA 4x | AO, anticrénelage temporel, flou, vignette, grain |
+| Lumière (`scene.rs`, `sky.rs`) | Ciel et IBL cuits au chargement, CSM (4 cascades, 260 m) | L'ambiance à 2,25 bouche les ombres ; le terrain ne projette aucune ombre |
+| Brume | `DistanceFog` exponentiel | Brume de hauteur, rayons volumétriques |
+| Sol naturel (`ground.wesl`) | 6 couches, anti-répétition, projection sur les pentes | Humidité, contraste de rugosité ; orthophoto délavée en village |
+| Route (`road.rs`, `textures.rs`) | `StandardMaterial` par surface, teinte par sommet | Traces de gomme, poussière, humidité, détail proche |
+| Voiture (`car.rs`) | Clearcoat 0,8, couche de boue uniforme, ombre de contact en quad | Boue par zones, occlusion des passages de roue |
+| Particules (`dust.rs`) | 260 billboards CPU, un seul appel de rendu | Fondu doux à la profondeur, projection de gravier |
+| Caméra (`camera.rs`) | FOV 46 à 60°, amorti en lacet | Décentrage en virage, roulis, secousses |
+
+L'aspect plat vient surtout de la lumière : ambiance forte et aucune occlusion. L'étape 1 passe donc en premier.
+
+**Limite.** L'image de référence doit beaucoup à ses contenus : forêt dense, herbes, rochers, voiture très détaillée.
+Les shaders seuls ne les remplacent pas, et un village ne ressemblera pas à un col boisé.
+
+## Étape 1 : lumière, atmosphère, image (fort impact, coût moyen)
+
+Fichiers : `camera.rs`, `scene.rs`, `sky.rs`, `foliage.rs`, `foliage.wesl`, `settings.rs`.
+
+- MSAA remplacé par TAA (`Medium`, `High`). Bevy l'exige pour le SSAO.
+  - Le feuillage passe d'`AlphaToCoverage` à `Mask(0.5)`.
+  - `foliage.wesl` doit aussi alimenter les prepasses (profondeur, normales, vitesses), sinon le vent laisse des traînées.
+- `ScreenSpaceAmbientOcclusion` : qualité `Medium` ou `High`, épaisseur d'objet 0,25.
+- `ContactShadows` en `High` : longueur 0,3 m, 16 pas.
+- `EnvironmentMapLight.intensity` : de 2,25 à 1,4. Exposition à réajuster ensuite.
+- `Tonemapping::AcesFitted` (contraste 1,0, saturation 1,0). ACES est plus contrasté qu'AgX et sature les hautes lumières : option pour revenir à AgX.
+- Brume volumétrique en `High` : `FogVolume` qui suit la caméra, 48 pas, densité 0,02. `DistanceFog` reste pour le lointain.
+- Ombres : terrain proche projeteur en `High`, pour le soleil rasant.
+- Pas de sonde de réflexion locale : l'IBL du ciel suffit à ce stade.
+
+Contrôle : même vue avant et après. Attendu : pieds de murs et dessous de voiture assombris, ombres lisibles, aucune traînée derrière les arbres.
+
+## Étape 2 : route et sol (fort impact, coût faible à moyen)
+
+Fichiers : nouveaux `road.rs` et `road.wesl` dans `game_engine`, `ground.wesl`, `world_gen/src/road.rs`, `textures.rs`.
+
+- `RoadMaterial` (`ExtendedMaterial<StandardMaterial, _>`), piloté par la position en travers de la route :
+  - bandes de gomme polies (rugosité 0,6 contre 0,9 autour) ;
+  - gravillons et poussière sur les bords et la corde ;
+  - flaques et humidité par bruit monde dans les creux (rugosité 0,08, albédo × 0,55) ;
+  - normale de détail répétée tous les 0,4 m, effacée au-delà de 25 m.
+- Pistes en gravier et terre : ornières creusées par la normale, pierres contrastées.
+- Orthophoto : albédo ramené vers 0,75, saturation relevée, pour corriger le blanc délavé.
+- La projection sur les pentes existe déjà ; elle n'est pas refaite.
+
+Contrôle : contre-jour rasant, où les bandes polies et l'humidité doivent accrocher la lumière.
+
+## Étape 3 : voiture et particules (impact moyen à fort, coût faible à moyen)
+
+Fichiers : `car.rs`, nouveaux `car_paint.wesl`, `particles.wesl`, `debris.rs`, `dust.rs`.
+
+- Peinture : la couche de boue devient un masque calculé dans le shader (repère de la caisse) : bas de caisse, arrière des roues, hayon.
+- Quatre niveaux d'encrassement séparés (avant, arrière, flancs, hayon), nourris par la surface, la vitesse et le patinage. La boue mate le clearcoat (rugosité 0,85).
+- Occlusion par sommet dans les passages de roue et sous le châssis.
+- Nappe de poussière : éclairée, fondue sur la profondeur (douceur 0,6 m), 600 particules en `High`.
+- Projectiles : gravillons et mottes instanciés (un maillage partagé, modelable avec Sculta), gravité, un rebond sur `World::ground`, durée 1,5 s, 300 au maximum.
+
+Contrôle : démarrage sur gravier, puis passage gravier vers asphalte. La boue reste, la poussière s'arrête.
+
+## Étape 4 : caméra, post-effets, optimisation
+
+Fichiers : `camera.rs`, nouveau `grade.wesl`, `settings.rs`, `menu/mod.rs`.
+
+- Décentrage vers l'intérieur du virage : 0,6 m au maximum, amorti 4 s⁻¹.
+- Roulis : 2° au maximum, selon l'accélération latérale.
+- Secousses selon la surface et la vitesse : 1 cm au maximum.
+- FOV : la plage actuelle, plus 3° pendant le boost.
+- `MotionBlur` : `shutter_angle` 0,3, 4 échantillons, désactivable.
+- Vignette 0,2, grain 0,015.
+- Options séparées : AO, brume volumétrique, flou, particules, ombres.
+
+| Effet | Low | Medium | High |
+|---|---|---|---|
+| TAA | non | oui | oui |
+| SSAO | non | moyen | élevé |
+| Brume volumétrique, ombres de contact | non | non | oui |
+| Flou de mouvement | non | oui | oui |
+| Gravillons | 0 | 120 | 300 |
+
+LOD et instanciation de la végétation existent déjà ; on les ajuste seulement si le budget n'est pas tenu.
+
+## Méthode
+
+Chaque étape est un lot de commits, sans compilation ni test de mon côté : les essais sont les tiens.
+Les API sont vérifiées dans les sources de Bevy 0.20.1. `Cargo.lock` ne change pas.
+Les erreurs de shader n'apparaissent qu'au lancement, dans la console.
+
+```powershell
+cargo run --release -p game_engine --locked -- --project examples\alpes.rallyproj --quality high
+```
