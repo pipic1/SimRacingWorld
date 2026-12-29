@@ -10,6 +10,7 @@ use crate::shape::{Shape, sample};
 use crate::stage::{Stage, Tick};
 use crate::vehicle::{AXLE_FRONT, AXLE_REAR, WHEEL_RADIUS, wheel_mount};
 use bevy::asset::RenderAssetUsages;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -34,6 +35,9 @@ struct Strut {
     tip: Vec3,
 }
 
+#[derive(Component)]
+struct GroundShade;
+
 #[derive(Resource)]
 struct Lamps {
     brake: Handle<StandardMaterial>,
@@ -51,7 +55,7 @@ impl Plugin for CarPlugin {
 /// Avant et arrière de la caisse.
 const NOSE: f32 = -1.98;
 const TAIL: f32 = 1.96;
-const ARCH: f32 = 0.415;
+const ARCH: f32 = 0.385;
 
 /// Hauteur du capot, de la ceinture de caisse puis du hayon.
 const DECK: [(f32, f32); 9] = [
@@ -148,6 +152,7 @@ fn spawn(
         (trim(), black.clone()),
         (wing(), black.clone()),
         (accents(), accent),
+        (sockets(), black.clone()),
         (headlights(), head),
         (taillights(), brake),
         (exhaust(), steel.clone()),
@@ -155,6 +160,24 @@ fn spawn(
     for (mesh, material) in parts {
         commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), ChildOf(body)));
     }
+
+    // Ombre de contact : les ombres portées sont trop diffuses sous la caisse, surtout
+    // par temps couvert, et la voiture semblerait flotter.
+    commands.spawn((
+        GroundShade,
+        Mesh3d(meshes.add(Plane3d::new(Vec3::Y, vec2(1.15, 2.35)))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::BLACK,
+            base_color_texture: Some(images.add(shade())),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            depth_bias: 8.0,
+            ..default()
+        })),
+        Transform::default(),
+        Visibility::Hidden,
+        NotShadowCaster,
+    ));
 
     let (tyre, wheel_rim, disc) = wheel();
     let (tyre, wheel_rim, disc) = (meshes.add(tyre), meshes.add(wheel_rim), meshes.add(disc));
@@ -181,7 +204,7 @@ fn spawn(
         }
         let m = wheel_mount(i);
         let struts = [
-            (vec3(m.x - side * 0.22, 0.32, m.z), vec3(-side * 0.17, 0.05, 0.0), 0.035, &steel),
+            (vec3(m.x - side * 0.22, 0.32, m.z), vec3(-side * 0.17, 0.05, 0.0), 0.035, &rubber),
             (vec3(side * 0.34, -0.19, m.z - 0.12), vec3(-side * 0.10, -0.08, 0.0), 0.022, &black),
             (vec3(side * 0.34, -0.19, m.z + 0.14), vec3(-side * 0.10, -0.08, 0.0), 0.022, &black),
         ];
@@ -197,13 +220,15 @@ fn spawn(
     }
 }
 
-type Moving<'w, 's, T> = Query<'w, 's, (&'static T, &'static mut Transform)>;
-
 fn animate(
     stage: Res<Stage>,
     rig: Res<CameraRig>,
     lamps: Res<Lamps>,
     body: Single<(&mut Transform, &mut Visibility), With<CarBody>>,
+    shade: Single<
+        (&mut Transform, &mut Visibility),
+        (With<GroundShade>, Without<CarBody>, Without<Hub>, Without<Spinner>, Without<Strut>),
+    >,
     mut wheels: ParamSet<(
         Query<(&Hub, &mut Transform), Without<CarBody>>,
         Query<(&Spinner, &mut Transform), Without<CarBody>>,
@@ -216,6 +241,17 @@ fn animate(
     let (mut transform, mut visible) = body.into_inner();
     *transform = Transform { translation: car.visual_pos(), rotation: car.rot, scale: Vec3::ONE };
     visible.set_if_neq(if rig.is_onboard() { Visibility::Hidden } else { Visibility::Inherited });
+
+    let (mut at, mut shaded) = shade.into_inner();
+    let contacts = car.wheels.map(|w| w.contact);
+    let normal = (contacts[1] - contacts[2]).cross(contacts[0] - contacts[3]);
+    let normal = normal.normalize_or(Vec3::Y);
+    let grounded = car.wheels.iter().filter(|w| w.grounded).count() >= 3;
+    let tilt = Quat::from_rotation_arc(car.rot * Vec3::Y, normal);
+    let middle = contacts.iter().sum::<Vec3>() / 4.0 + (car.visual_pos() - car.pos);
+    *at = Transform::from_translation(middle + normal * 0.03).with_rotation(tilt * car.rot);
+    let show = grounded && !rig.is_onboard();
+    shaded.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
 
     let hub = |i: usize| wheel_mount(i) - Vec3::Y * car.wheels[i].length;
     for (Hub(i), mut t) in &mut wheels.p0() {
@@ -341,7 +377,7 @@ fn hull() -> Mesh {
 /// Pavillon : `(tôle, vitrages)`.
 fn cabin() -> (Mesh, Mesh) {
     // Stations calées sur les montants pour que les vitres aient des bords francs.
-    let marks = [-0.92, -0.86, -0.24, -0.16, 0.36, 0.46, 1.05, 1.16, 1.36, 1.44, 1.78, 1.86];
+    let marks: [f32; 12] = [-0.92, -0.86, -0.24, -0.16, 0.36, 0.46, 1.05, 1.16, 1.36, 1.44, 1.78, 1.86];
     let mut zs = vec![marks[0]];
     let mut zone = Vec::new();
     for (k, w) in marks.windows(2).enumerate() {
@@ -350,7 +386,7 @@ fn cabin() -> (Mesh, Mesh) {
         zone.extend(std::iter::repeat_n(k, n));
     }
     // Hauteurs relatives du flanc ; les bornes 2 et 6 cernent les vitres latérales.
-    let heights = [0.0, 0.06, 0.14, 0.35, 0.56, 0.74, 0.86, 0.95, 1.0];
+    let heights: [f32; 9] = [0.0, 0.06, 0.14, 0.35, 0.56, 0.74, 0.86, 0.95, 1.0];
     let section: Vec<Vec<Vec3>> = zs
         .iter()
         .map(|&z| {
@@ -382,10 +418,9 @@ fn cabin() -> (Mesh, Mesh) {
     };
     let make = |glass: bool| {
         let mut shape = Shape::default();
-        let uv = |p: Vec3| {
-            if p.y > sample(&ROOF, p.z) - 0.06 || p.z < -0.2 { top_uv(p) } else { side_uv(p) }
-        };
-        shape.grid(&section, uv, |i, j| is_glass(i, j) == glass);
+        let last = heights.len() - 1;
+        shape.grid(&section, side_uv, |i, j| j < last && is_glass(i, j) == glass);
+        shape.grid(&section, top_uv, |i, j| j >= last && is_glass(i, j) == glass);
         shape.mirror();
         shape.build()
     };
@@ -399,7 +434,7 @@ fn trim() -> Mesh {
     let at = Transform::from_xyz;
     s.block(at(0.0, -0.075, -1.985), vec3(0.46, 0.055, 0.05));
     s.block(at(0.0, 0.055, -1.985), vec3(0.30, 0.028, 0.05));
-    s.block(at(0.0, -0.225, -1.93), vec3(0.72, 0.018, 0.14));
+    s.block(at(0.0, -0.20, -1.90), vec3(0.72, 0.018, 0.14));
     s.block(at(0.0, -0.10, 1.95), vec3(0.62, 0.075, 0.045));
     s.block(at(0.0, -0.23, 0.0), vec3(0.62, 0.03, 1.70));
     for side in [-1.0f32, 1.0] {
@@ -410,7 +445,8 @@ fn trim() -> Mesh {
             // Puits de roue.
             let rotation = if side < 0.0 { Quat::from_rotation_y(std::f32::consts::PI) } else { Quat::IDENTITY };
             let well = Transform { translation: vec3(side * 0.48, HUB_Y, z), rotation, scale: Vec3::ONE };
-            s.lathe(well, &[(0.40, ARCH + 0.01), (0.0, ARCH + 0.01), (0.0, 0.0)], 28);
+            let profile = [(0.40, ARCH + 0.01), (0.0, ARCH + 0.01), (0.0, 0.0)];
+            s.arc(well, &profile, 24, -1.75..1.75);
             s.block(at(side * 0.80, -0.27, z + 0.44), vec3(0.11, 0.13, 0.008));
         }
     }
@@ -424,7 +460,7 @@ fn trim() -> Mesh {
 fn wing() -> Mesh {
     let mut s = Shape::default();
     for side in [-1.0f32, 1.0] {
-        s.block(Transform::from_xyz(side * 0.72, 0.90, 1.70), vec3(0.012, 0.13, 0.20));
+        s.block(Transform::from_xyz(side * 0.72, 0.945, 1.71), vec3(0.012, 0.10, 0.155));
         s.block(
             Transform::from_xyz(side * 0.40, 0.84, 1.58).with_rotation(Quat::from_rotation_x(0.5)),
             vec3(0.014, 0.13, 0.07),
@@ -450,9 +486,22 @@ fn accents() -> Mesh {
     s.build()
 }
 
-/// Optiques affleurantes, découpées dans la surface de la coque.
+/// Deux projecteurs ronds par côté, posés dans un logement noir.
 fn headlights() -> Mesh {
-    patch(-1.955, -1.72, 0.40, 0.74, 0.012)
+    let mut s = Shape::default();
+    for side in [-1.0f32, 1.0] {
+        for (x, y, z, r) in [(0.50, 0.150, -1.945, 0.058), (0.645, 0.160, -1.905, 0.052)] {
+            let toward = vec3(side * 0.16, 0.30, -1.0).normalize();
+            let at = vec3(side * x, y, z);
+            s.rod(at - toward * 0.05, at + toward * 0.018, r);
+        }
+    }
+    s.build()
+}
+
+/// Logement des optiques, découpé dans la surface de la coque.
+fn sockets() -> Mesh {
+    patch(-1.965, -1.80, 0.41, 0.73, 0.006)
 }
 
 fn patch(from: f32, to: f32, inner: f32, outer: f32, lift: f32) -> Mesh {
@@ -542,6 +591,25 @@ fn wheel() -> (Mesh, Mesh, Mesh) {
     let mut disc = Shape::default();
     disc.lathe(id, &[(-0.01, 0.0), (-0.01, 0.155), (0.012, 0.155), (0.012, 0.0)], 32);
     (tyre.build(), rim.build(), disc.build())
+}
+
+fn shade() -> Image {
+    let n = 64;
+    let data = (0..n * n)
+        .flat_map(|i| {
+            let p = vec2((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+            let edge = (p.abs() * vec2(1.15, 2.35) - vec2(0.55, 1.65)).max(Vec2::ZERO).length();
+            let a = (1.0 - edge / 0.58).clamp(0.0, 1.0);
+            [255, 255, 255, (a * a * (3.0 - 2.0 * a) * 185.0) as u8]
+        })
+        .collect();
+    Image::new(
+        Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
 }
 
 const LIVERY_W: u32 = 1024;

@@ -234,6 +234,8 @@ fn build(
                 let source = world_gen::textures::synthesize(id, size, project.seed);
                 (id, assets::textures(source, id.is_foliage(), detailed, anisotropy))
             })
+            .collect::<Vec<_>>()
+            .into_iter()
             .collect()
     });
     let sky = sky::bake(&project.biome, project.seed, quality);
@@ -256,8 +258,13 @@ fn split_cells(
     instances: &[Instance],
     tangents: bool,
 ) -> Vec<Cell> {
-    let Some(last) = lods.last() else { return Vec::new() };
+    let (Some(first), Some(last)) = (lods.first(), lods.last()) else { return Vec::new() };
     let far = last.max_distance * reach;
+    // Les touffes d'herbe sont trop nombreuses pour être des entités, et leur niveau fin
+    // ne coûte que quelques triangles : toujours fusionnées, sans second niveau.
+    let grass = first.parts.iter().all(|p| p.0 == MaterialId::GrassBlades);
+    let lods = if grass { &lods[..1] } else { lods };
+    let shown = if grass { first } else { last };
     let size = if far < 200.0 { 32.0 } else { 64.0 };
     let mut groups: HashMap<(i32, i32), Vec<Instance>> = HashMap::default();
     for i in instances {
@@ -279,7 +286,7 @@ fn split_cells(
                 [.., previous, _] => previous.max_distance * reach + spread + 4.0,
                 _ => 0.0,
             };
-            let merged = last
+            let merged = shown
                 .parts
                 .iter()
                 .map(|(id, data)| {

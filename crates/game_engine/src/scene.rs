@@ -157,8 +157,8 @@ fn receive(
             let count = model.lods.len();
             let mut parts = Vec::new();
             for (k, lod) in model.lods.into_iter().enumerate() {
-                // Fondu croisé sur 10 % ; le dernier niveau est relayé par la fusion.
-                let fade = |d: f32| if d > 0.0 { d * 0.95..d * 1.05 } else { 0.0..0.0 };
+                // Fondu croisé sur 6 % ; le dernier niveau est relayé par la fusion.
+                let fade = |d: f32| if d > 0.0 { d * 0.97..d * 1.03 } else { 0.0..0.0 };
                 let end = if k + 1 == count { 1e6..1e6 } else { fade(lod.end) };
                 let range =
                     VisibilityRange { start_margin: fade(lod.start), end_margin: end, ..default() };
@@ -186,7 +186,7 @@ fn receive(
                     aabb,
                     VisibilityRange {
                         start_margin: 0.0..0.0,
-                        end_margin: far * 0.85..far,
+                        end_margin: far * 0.92..far,
                         use_aabb: false,
                     },
                     ChildOf(parent),

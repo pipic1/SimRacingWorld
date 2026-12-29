@@ -104,6 +104,15 @@ fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
             })
             .with_children(|row| {
                 row.spawn(text(Field::Speed, &digits, 7.5, INK));
+                row.spawn((
+                    Text::new("km/h"),
+                    TextFont {
+                        font: (&label).into(),
+                        font_size: FontSize::VMin(2.8),
+                        ..default()
+                    },
+                    TextColor(DIM),
+                ));
                 row.spawn(text(Field::Gear, &digits, 6.0, ACCENT));
             });
             p.spawn(gauge(Gauge::Rpm, 0.9));
@@ -134,8 +143,8 @@ fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
             },
         ))
         .with_children(|p| {
-            p.spawn(text(Field::Credits, &label, 1.9, DIM));
-            p.spawn(text(Field::Fps, &label, 1.9, DIM));
+            p.spawn(text(Field::Credits, &label, 1.6, DIM));
+            p.spawn((text(Field::Fps, &label, 1.9, DIM), TextLayout::no_wrap()));
         });
     commands
         .spawn((
@@ -160,6 +169,13 @@ fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
             ))
             .with_child(text(Field::Notice, &label, 3.6, INK));
         });
+}
+
+/// Première phrase d'une mention, sans parenthèses, bornée.
+fn brief(credit: &str) -> &str {
+    let end = [" (", ". "].iter().filter_map(|m| credit.find(m)).min().unwrap_or(credit.len());
+    let end = credit.char_indices().map(|(i, _)| i).nth(80).map_or(end, |cap| end.min(cap));
+    credit[..end].trim_end()
 }
 
 fn notice(
@@ -200,7 +216,7 @@ fn refresh(
     }
     for (field, mut text) in &mut texts {
         let value = match field {
-            Field::Speed => format!("{:3.0} km/h", (car.forward_speed() * 3.6).abs()),
+            Field::Speed => format!("{:3.0}", (car.forward_speed() * 3.6).abs()),
             Field::Gear => match car.gear {
                 g if g < 0 => "R".into(),
                 g => format!("{}{g}", if stage.controls.manual { "M" } else { "" }),
@@ -216,7 +232,14 @@ fn refresh(
                 (None, Phase::Ready) => stage.name.clone(),
                 (None, _) => format!("{:.1} km", race.distance / 1000.0),
             },
-            Field::Credits => stage.attributions.join(" · "),
+            // Mentions complètes à l'arrêt au départ, abrégées ensuite.
+            Field::Credits if race.phase == Phase::Ready && car.forward_speed() < 3.0 => {
+                stage.attributions.join(" · ")
+            }
+            Field::Credits => {
+                let short: Vec<_> = stage.attributions.iter().map(|a| brief(a)).collect();
+                short.join(" · ")
+            }
             Field::Fps if fps_due => diagnostics
                 .get(&FrameTimeDiagnosticsPlugin::FPS)
                 .and_then(|d| d.smoothed())

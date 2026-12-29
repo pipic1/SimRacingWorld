@@ -62,13 +62,9 @@ impl Stage {
     pub fn new(world: Arc<RallyWorld>, name: String, attributions: Vec<String>) -> Self {
         let start = world.markers.start;
         let car = Vehicle::spawn(&*world, start.pos[0], start.pos[2], start.heading);
-        let gate = middle(&world.markers.start_line);
-        let along = |p: [f32; 2], or: f32| {
-            world.line.nearest(p[0], p[1], 50.0).map_or(or, |n| n.distance)
-        };
-        let gate = along(gate, 0.0);
-        let mut race = Race::new(&world.line, gate, world.finish_distance());
-        race.relocate(along([start.pos[0], start.pos[2]], gate));
+        let mut race = Race::new(&world.line, world.start_distance(), world.finish_distance());
+        let before = world.line.nearest(start.pos[0], start.pos[2], 50.0);
+        race.relocate(before.map_or(0.0, |n| n.distance));
         Self {
             obstacles: ColliderGrid::new(&world.colliders),
             pilot: Autopilot::new(&world.line),
@@ -120,11 +116,6 @@ impl Stage {
             self.reset_to_road();
         }
     }
-}
-
-fn middle(gate: &[world_gen::Marker; 2]) -> [f32; 2] {
-    let [a, b] = gate.map(|m| m.pos);
-    [0.5 * (a[0] + b[0]), 0.5 * (a[2] + b[2])]
 }
 
 fn drive(

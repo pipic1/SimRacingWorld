@@ -4,6 +4,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
+use std::ops::Range;
 
 #[derive(Default)]
 pub struct Shape {
@@ -100,9 +101,21 @@ impl Shape {
     /// Révolution autour de l'axe X local d'un profil `(x, rayon)`. Un tronçon parcouru
     /// vers +X regarde l'extérieur, vers −X l'intérieur.
     pub fn lathe(&mut self, at: Transform, profile: &[(f32, f32)], segments: usize) {
+        self.arc(at, profile, segments, 0.0..TAU);
+    }
+
+    /// Comme [`Self::lathe`], sur une partie du tour ; l'angle 0 pointe vers +Y.
+    pub fn arc(
+        &mut self,
+        at: Transform,
+        profile: &[(f32, f32)],
+        segments: usize,
+        turn: Range<f32>,
+    ) {
         let points: Vec<Vec<Vec3>> = (0..=segments)
             .map(|i| {
-                let (s, c) = (i as f32 / segments as f32 * TAU).sin_cos();
+                let a = turn.start + (turn.end - turn.start) * i as f32 / segments as f32;
+                let (s, c) = a.sin_cos();
                 profile
                     .iter()
                     .map(|&(x, r)| at.transform_point(Vec3::new(x, r * c, -r * s)))

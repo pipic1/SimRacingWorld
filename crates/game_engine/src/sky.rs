@@ -25,7 +25,7 @@ const ATMOSPHERE: f32 = 6_460_000.0;
 const RAYLEIGH: Vec3 = Vec3::new(5.8e-6, 13.5e-6, 33.1e-6);
 const OZONE: Vec3 = Vec3::new(0.65e-6, 1.88e-6, 0.085e-6);
 /// Épaisseur équivalente de la couche de brume au sol (m).
-const FOG_LAYER: f32 = 260.0;
+const FOG_LAYER: f32 = 70.0;
 /// Exposant et intensité du halo solaire dans la brume.
 pub const GLOW_EXPONENT: f32 = 10.0;
 
@@ -90,20 +90,21 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
         }),
     );
     let grey = m.fog.element_sum() / 3.0;
-    m.fog = m.fog.lerp(Vec3::splat(grey), 0.45);
+    m.fog = m.fog.lerp(Vec3::splat(grey), 0.25);
     let ambient = sky_lux / PI;
     m.cloud_shade = ambient * 0.9 + m.sun_lux * 0.05;
     m.cloud_light = ambient * 0.9 + m.sun_lux * 0.30;
 
     // Exposition : un gris moyen éclairé par la scène tombe au milieu de la courbe.
     let luma = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-    let reference = luma(sky_lux) + 0.55 * luma(m.sun_lux);
+    // Sol et façades reçoivent en moyenne d'autant moins de soleil direct qu'il est bas.
+    let reference = luma(sky_lux) + (0.22 + 0.5 * m.sun.y) * luma(m.sun_lux);
     let bias = match biome.sun {
         SunPreset::GoldenHour => -0.15,
         SunPreset::Overcast => -0.25,
         SunPreset::Morning | SunPreset::Noon => 0.0,
     };
-    let ev100 = (reference / (1.2 * PI)).log2() - 0.35 - bias;
+    let ev100 = (reference / (1.2 * PI)).log2() - 0.75 - bias;
     let exposure = (-ev100).exp2() / 1.2;
 
     let face = match quality {
@@ -328,7 +329,7 @@ fn dirs(size: u32) -> impl IndexedParallelIterator<Item = Vec3> {
     })
 }
 
-fn render(size: u32, f: impl Fn(Vec3) -> Vec3 + Sync) -> Cube {
+fn render(size: u32, f: impl Fn(Vec3) -> Vec3 + Sync + Send) -> Cube {
     Cube { size, texels: dirs(size).map(f).collect() }
 }
 

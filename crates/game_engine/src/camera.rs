@@ -6,6 +6,7 @@ use bevy::camera::Hdr;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
+use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum CameraKind {
@@ -94,6 +95,7 @@ impl CameraRig {
             }
             CameraKind::Aerial => {
                 let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::NEG_Z);
+                /*DBG*/ if let Ok(v) = std::env::var("DBG_EYE") { let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect(); self.transform = Transform::from_translation(pos + car.rot * vec3(v[0], v[1], v[2])).looking_at(pos + Vec3::Y * 0.2, Vec3::Y); return; }
                 let eye = pos - flat * 55.0 + Vec3::Y * 38.0;
                 let eye = self.transform.translation.lerp(eye, blend(3.0));
                 Transform::from_translation(eye).looking_at(pos + flat * 25.0, Vec3::Y)
@@ -109,9 +111,9 @@ impl CameraRig {
                 let current = self.transform.forward();
                 let current = Vec3::new(current.x, 0.0, current.z).normalize_or(flat);
                 let dir = current.lerp(flat, blend(5.5)).normalize_or(flat);
-                let back = 5.4 + 0.022 * speed;
+                let back = 5.9 + 0.022 * speed;
                 let slope = fwd.y.clamp(-0.4, 0.4);
-                let mut eye = pos - dir * back + Vec3::Y * (1.75 - 0.75 * slope * back);
+                let mut eye = pos - dir * back + Vec3::Y * (1.95 - 0.75 * slope * back);
                 let lag = blend(12.0);
                 eye.y = self.transform.translation.y + (eye.y - self.transform.translation.y) * lag;
                 // Marge au-dessus du sol sur tout le trajet caméra-voiture.
@@ -121,7 +123,7 @@ impl CameraRig {
                     eye.y += (ground - p.y).max(0.0);
                 }
                 Transform::from_translation(eye)
-                    .looking_at(pos + Vec3::Y * 0.75 + dir * 2.0, Vec3::Y)
+                    .looking_at(pos + Vec3::Y * 0.55 + dir * 2.0, Vec3::Y)
             }
         };
     }
@@ -134,6 +136,11 @@ fn spawn(mut commands: Commands, quality: Res<Quality>) {
         Hdr,
         Tonemapping::AgX,
         Projection::Perspective(PerspectiveProjection { near: 0.08, far: 9_000.0, ..default() }),
+        // AgX seul rend les teintes ternes : un peu de contraste et de saturation.
+        ColorGrading::with_identical_sections(
+            ColorGradingGlobal { post_saturation: 1.22, ..default() },
+            ColorGradingSection { contrast: 1.12, ..default() },
+        ),
         Msaa::Off,
     ));
     if *quality > Quality::Low {
