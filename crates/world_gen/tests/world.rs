@@ -275,6 +275,34 @@ fn nothing_stands_on_the_road() {
 }
 
 #[test]
+fn tight_bends_get_chevrons_and_barriers() {
+    let w = generate(&hairpin()).unwrap();
+    let placed = |prefix: &str| -> Vec<(String, Instance)> {
+        w.batches
+            .iter()
+            .map(|b| (&w.archetypes[b.archetype].name, b))
+            .filter(|(name, _)| name.starts_with(prefix))
+            .flat_map(|(name, b)| b.instances.iter().map(|i| (name.clone(), *i)))
+            .collect()
+    };
+    let chevrons = placed("chevron");
+    assert!(chevrons.len() >= 2 && placed("barrier").len() >= 4);
+    for a in w.archetypes.iter().filter(|a| a.name.starts_with("chevron")) {
+        let (_, red) = a.lods[0].parts.iter().find(|p| p.0 == MaterialId::RedPaint).unwrap();
+        assert!(red.normals.iter().all(|n| n[2] < -0.99), "chevrons au dos du panneau");
+    }
+    for (name, i) in chevrons {
+        let near = w.line.nearest(i.pos[0], i.pos[2], 60.0).unwrap();
+        let s = w.line.interpolate(near.index, near.t);
+        // Face au pilote, flèche vers l'intérieur du virage.
+        let face = [-i.yaw.sin(), -i.yaw.cos()];
+        assert!(face[0] * s.forward[0] + face[1] * s.forward[1] < -0.7);
+        let lateral = (i.pos[0] - s.pos[0]) * s.right[0] + (i.pos[2] - s.pos[2]) * s.right[1];
+        assert_eq!(name == "chevron_right", lateral < 0.0);
+    }
+}
+
+#[test]
 fn archetypes_face_outward_within_budget() {
     let w = generate(&circuit()).unwrap();
     for a in &w.archetypes {

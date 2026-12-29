@@ -12,6 +12,7 @@ mod barriers;
 mod buildings;
 mod flora;
 mod geom;
+pub mod glb;
 mod ground;
 mod map;
 mod models;
@@ -19,6 +20,7 @@ mod noise;
 mod path;
 mod relief;
 mod road;
+mod roadside;
 mod site;
 mod terrain;
 pub mod textures;
@@ -104,6 +106,7 @@ pub fn generate(project: &TrackProject) -> Result<World, GenError> {
     };
     barriers.mapped(&map.hedges, &map.walls);
     barriers.roadside(&relief);
+    items.extend(roadside::furniture(&mut site, start_distance(&line)));
 
     let mut world = World {
         markers: Markers::EMPTY,
