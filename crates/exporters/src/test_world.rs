@@ -1,7 +1,7 @@
-//! Petit monde construit à la main : tests rapides, indépendants de `world_gen::generate`.
+//! Petit monde au contenu maîtrisé, posé sur les repères de `world_gen::generate`.
 
 use std::path::PathBuf;
-use track_core::{Centerline, LatLon, SplinePoint, SurfaceType, TerrainGrid, TrackProject};
+use track_core::{Centerline, LatLon, SplinePoint, SurfaceType, TrackProject};
 use world_gen::*;
 
 pub struct TempDir(pub PathBuf);
@@ -83,7 +83,7 @@ pub fn build(closed: bool) -> (TrackProject, World) {
         &[[-150.0, 60.0], [-50.0, -40.0], [50.0, 40.0], [150.0, -60.0]]
     };
     project.points = points.iter().map(|&p| SplinePoint::new(proj.to_latlon(p))).collect();
-    let line = Centerline::build(&project).unwrap();
+    let base = generate(&project).unwrap();
 
     let mesh = |name: &str, material, physics, origin, mesh| WorldMesh {
         name: name.into(),
@@ -108,7 +108,7 @@ pub fn build(closed: bool) -> (TrackProject, World) {
             MaterialId::Asphalt,
             PhysicsClass::Ground(SurfaceType::Asphalt),
             [0.0; 3],
-            road(&line),
+            road(&base.line),
         ),
         mesh(
             "wall",
@@ -162,17 +162,6 @@ pub fn build(closed: bool) -> (TrackProject, World) {
         })
         .collect();
 
-    let marker = |d: f32, lateral: f32| {
-        let s = line.sample_at(d);
-        Marker { pos: s.offset(lateral), heading: s.heading() }
-    };
-    let end = if closed { 15.0 } else { line.length - 10.0 };
-    let markers = Markers {
-        start: marker(5.0, 0.0),
-        pit: marker(5.0, 0.0),
-        start_line: [marker(15.0, -2.75), marker(15.0, 2.75)],
-        finish_line: [marker(end, -2.75), marker(end, 2.75)],
-    };
     let world = World {
         meshes,
         archetypes: vec![Archetype {
@@ -182,13 +171,7 @@ pub fn build(closed: bool) -> (TrackProject, World) {
         }],
         batches,
         colliders,
-        terrain: Heightfield {
-            grid: TerrainGrid::from_fn([-250.0, -250.0], 10.0, 51, 51, |_, _| 0.0),
-        },
-        markers,
-        shoulder_width: project.biome.shoulder_width,
-        shoulder_surface: SurfaceType::Grass,
-        line,
+        ..base
     };
     (project, world)
 }

@@ -14,9 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use track_core::{Centerline, SurfaceType, TrackProject, TrackSample, TrackStats};
-use world_gen::{
-    CHUNK_SIZE, Collider, ColliderShape, Marker, MaterialId, MeshData, PhysicsClass, World,
-};
+use world_gen::{CHUNK_SIZE, Collider, ColliderShape, MaterialId, MeshData, PhysicsClass, World};
 
 /// Limite du format KN5 (indices 16 bits).
 pub const MAX_VERTICES: usize = 65_535;
@@ -401,25 +399,12 @@ fn empties(world: &World) -> Vec<fbx::Empty> {
         });
     };
 
-    let along = |m: &Marker| line.nearest(m.pos[0], m.pos[2], 100.0).map_or(0.0, |n| n.distance);
-    let middle = |[a, b]: &[Marker; 2]| Marker {
-        pos: std::array::from_fn(|i| 0.5 * (a.pos[i] + b.pos[i])),
-        heading: a.heading,
-    };
     let start = &world.markers.start;
-    let start_at = along(start);
-    let mut line_at = along(&middle(&world.markers.start_line));
-    // La voiture doit franchir la ligne pour déclencher le chrono.
-    let ahead =
-        if line.closed { (line_at - start_at).rem_euclid(line.length) } else { line_at - start_at };
-    if ahead < 5.0 {
-        line_at = start_at + 8.0;
-    }
-
+    let (start_at, finish_at) = (world.start_distance(), world.finish_distance());
     add("AC_START_0".into(), start.pos, start.heading);
     add("AC_PIT_0".into(), world.markers.pit.pos, world.markers.pit.heading);
     if line.closed {
-        let s = line.sample_at(line_at - 80.0f32.min(line.length * 0.25));
+        let s = line.sample_at(start_at - 80.0f32.min(line.length * 0.25));
         add("AC_HOTLAP_START_0".into(), s.pos, s.heading());
     } else {
         add("AC_HOTLAP_START_0".into(), start.pos, start.heading);
@@ -432,16 +417,15 @@ fn empties(world: &World) -> Vec<fbx::Empty> {
     };
     if line.closed {
         for k in 0..3u8 {
-            let at = line_at + line.length * k as f32 / 3.0;
+            let at = start_at + line.length * k as f32 / 3.0;
             gate(&format!("AC_TIME_{k}"), line.sample_at(at));
         }
     } else {
-        let finish_at = along(&middle(&world.markers.finish_line)).max(line_at + 1.0);
-        gate("AC_AB_START", line.sample_at(line_at));
+        gate("AC_AB_START", line.sample_at(start_at));
         gate("AC_AB_FINISH", line.sample_at(finish_at));
         // Entre A et B, le jeu pose lui-même le départ : AC_TIME_0 est l'unique
         // temps intermédiaire qu'il accepte.
-        gate("AC_TIME_0", line.sample_at(0.5 * (line_at + finish_at)));
+        gate("AC_TIME_0", line.sample_at(0.5 * (start_at + finish_at)));
     }
     out
 }
@@ -752,8 +736,9 @@ mod tests {
             let along = |e: &fbx::Empty| {
                 world.line.nearest(e.translation[0], e.translation[2], 20.0).unwrap().distance
             };
-            let gap = along(get(&format!("{}_L", gates[0]))) - along(start);
-            assert!(gap > 4.0 && gap < 60.0, "{gap}");
+            let gap = (along(get(&format!("{}_L", gates[0]))) - along(start))
+                .rem_euclid(world.line.length);
+            assert!(gap > 4.0 && gap < 10.0, "{gap}");
         }
     }
 

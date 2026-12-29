@@ -508,3 +508,86 @@ fn video(id: i64, name: &str, file: &str) -> Node {
         ],
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u32_at(b: &[u8], i: usize) -> usize {
+        u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize
+    }
+
+    /// Parcourt les enregistrements en vérifiant décalages et terminateurs ; renvoie
+    /// la position suivant le bloc et ajoute `chemin → position des propriétés`.
+    fn walk(b: &[u8], mut at: usize, path: &str, seen: &mut Vec<(String, usize)>) -> usize {
+        loop {
+            let (end, props, len) = (u32_at(b, at), u32_at(b, at + 4), b[at + 12] as usize);
+            if end == 0 {
+                assert!(b[at..at + 13].iter().all(|&v| v == 0));
+                return at + 13;
+            }
+            let name = std::str::from_utf8(&b[at + 13..at + 13 + len]).unwrap();
+            let start = at + 13 + len;
+            let body = start + u32_at(b, at + 8);
+            assert!(body <= end && end <= b.len(), "{path}/{name}");
+            assert!(props > 0 || body == start);
+            let full = format!("{path}/{name}");
+            seen.push((full.clone(), start));
+            if body < end {
+                assert_eq!(walk(b, body, &full, seen), end, "{full}");
+            }
+            at = end;
+        }
+    }
+
+    #[test]
+    fn records_nest_exactly_and_objects_are_linked() {
+        let mesh = MeshData {
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            normals: vec![[0.0, 3.0, 0.0]; 3],
+            uvs: vec![[0.0, 0.25]; 3],
+            colors: vec![],
+            indices: vec![0, 1, 2],
+        };
+        let material =
+            |n: &str| Material { name: n.into(), diffuse: "a.png".into(), normal: "b.png".into() };
+        let scene = Scene {
+            materials: vec![material("un"), material("deux")],
+            meshes: vec![MeshObject {
+                name: "1ROAD_A".into(),
+                material: 1,
+                translation: [1.0, 2.0, 3.0],
+                mesh,
+            }],
+            empties: vec![Empty {
+                name: "AC_START_0".into(),
+                translation: [0.0; 3],
+                yaw_deg: 90.0,
+            }],
+        };
+        let b = scene.encode().unwrap();
+        assert!(b.starts_with(b"Kaydara FBX Binary  \0\x1a\0"));
+        assert!(b.ends_with(&FOOTER_MAGIC));
+        let mut seen = Vec::new();
+        let after = walk(&b, 27, "", &mut seen);
+        assert_eq!(b[after..after + 16], FOOTER_ID);
+        let count = |p: &str| seen.iter().filter(|(n, _)| n == p).count();
+        assert_eq!(count("/Objects/Model"), 2);
+        assert_eq!(count("/Objects/Geometry"), 1);
+        assert_eq!(count("/Objects/Material"), 2);
+        assert_eq!(count("/Objects/Texture"), 4);
+
+        // Chaque lien désigne un objet existant (ou la racine).
+        let id = |at: usize| i64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap());
+        let is_object = |n: &str| n.matches('/').count() == 2 && n.starts_with("/Objects/");
+        let ids: Vec<i64> =
+            seen.iter().filter(|(n, _)| is_object(n)).map(|(_, at)| id(*at)).collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
+        for (_, at) in seen.iter().filter(|(n, _)| n == "/Connections/C") {
+            // « S », longueur, « OO » ou « OP ».
+            let (child, parent) = (id(at + 7), id(at + 16));
+            assert!(ids.contains(&child) && (parent == 0 || ids.contains(&parent)));
+        }
+    }
+}
