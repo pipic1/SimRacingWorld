@@ -6,8 +6,10 @@ mod autopilot;
 mod camera;
 mod car;
 mod collision;
+mod condition;
 mod dust;
 mod ghost;
+mod guide;
 mod hud;
 mod input;
 mod loading;
@@ -16,13 +18,17 @@ mod menu;
 mod pacenotes;
 mod race;
 mod scene;
+mod settings;
 mod shape;
 mod shot;
 mod sky;
+mod splits;
 mod stage;
+mod telemetry;
 mod vehicle;
 
 pub use camera::CameraKind;
+pub use menu::Page;
 pub use shot::Shot;
 
 use bevy::prelude::*;
@@ -46,10 +52,13 @@ pub struct Options {
     /// Recharge le projet à chaque modification du fichier.
     pub watch: bool,
     pub autopilot: bool,
-    pub quality: Quality,
+    /// `None` : celle des réglages du joueur.
+    pub quality: Option<Quality>,
     pub camera: CameraKind,
     /// Rend une image puis quitte.
     pub shot: Option<Shot>,
+    /// Taille de la fenêtre.
+    pub size: Option<(u32, u32)>,
 }
 
 /// Lance le moteur et rend la main à la fermeture de la fenêtre.
@@ -59,7 +68,7 @@ pub fn run(options: Options) -> AppExit {
     let window = Window {
         title: "SimRacingWorld".into(),
         name: Some("simracingworld".into()),
-        resolution: (1280, 720).into(),
+        resolution: options.size.unwrap_or((1280, 720)).into(),
         present_mode: if shooting { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync },
         mode: if mobile {
             WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
@@ -68,6 +77,11 @@ pub fn run(options: Options) -> AppExit {
         },
         ..default()
     };
+
+    // Une capture ne dépend pas des préférences de la machine.
+    let saved = if shooting { None } else { settings::Settings::load() };
+    let mut settings = saved.unwrap_or_default();
+    settings.quality = options.quality.unwrap_or(settings.quality);
 
     let mut app = App::new();
     app.add_plugins(
@@ -83,7 +97,8 @@ pub fn run(options: Options) -> AppExit {
             }),
     )
     .insert_resource(if mobile { WinitSettings::mobile() } else { WinitSettings::continuous() })
-    .insert_resource(options.quality)
+    .insert_resource(settings.quality)
+    .insert_resource(settings)
     .insert_resource(ClearColor(Color::srgb(0.05, 0.06, 0.07)))
     .insert_resource(GlobalAmbientLight::NONE)
     .add_plugins((
@@ -94,7 +109,7 @@ pub fn run(options: Options) -> AppExit {
         input::InputPlugin,
         car::CarPlugin,
         dust::DustPlugin,
-        marks::MarksPlugin,
+        (marks::MarksPlugin, guide::GuidePlugin),
         ghost::GhostPlugin,
         audio::AudioPlugin { enabled: !shooting },
         menu::MenuPlugin,
@@ -119,8 +134,9 @@ fn main() {
         project,
         watch: true,
         autopilot: false,
-        quality: Quality::Low,
+        quality: None,
         camera: CameraKind::Chase,
         shot: None,
+        size: None,
     });
 }

@@ -1,8 +1,10 @@
 //! Capture d'image sans interaction, pour vérifier le rendu et pour l'intégration
 //! continue.
 
-use crate::camera::CameraRig;
+use crate::camera::{CameraRig, GameCamera};
 use crate::dust::Dust;
+use crate::input::TouchUi;
+use crate::menu::{Focus, Page, Paused, Photo};
 use crate::scene::Settling;
 use crate::stage::{Frozen, Stage, Tick};
 use bevy::prelude::*;
@@ -18,6 +20,9 @@ pub struct Shot {
     pub time: f32,
     /// Azimut de visée imposé, en degrés depuis le nord.
     pub yaw: Option<f32>,
+    /// Page de menu à ouvrir.
+    pub menu: Option<Page>,
+    pub touch: bool,
 }
 
 /// Images rendues avant la capture : textures envoyées, ombres et végétation stables.
@@ -42,6 +47,9 @@ fn prepare(
     mut stage: ResMut<Stage>,
     mut rig: ResMut<CameraRig>,
     mut dust: ResMut<Dust>,
+    mut touch: ResMut<TouchUi>,
+    (mut paused, mut focus): (ResMut<Paused>, ResMut<Focus>),
+    (mut photo, camera): (ResMut<Photo>, Single<&mut Transform, With<GameCamera>>),
 ) {
     if std::mem::replace(&mut *done, true) {
         return;
@@ -61,6 +69,16 @@ fn prepare(
         stage.advance(dt, controls);
         rig.update(dt, &stage);
         dust.update(dt, &stage.car);
+    }
+    touch.force = shot.touch;
+    if let Some(page) = shot.menu {
+        paused.0 = true;
+        focus.open(page);
+        if page == Page::Photo {
+            let mut camera = camera.into_inner();
+            *camera = rig.transform();
+            photo.open(&camera);
+        }
     }
 }
 

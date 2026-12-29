@@ -19,11 +19,11 @@ pub struct Race {
     pub best: Option<f32>,
     pub last: Option<f32>,
     pub laps: u32,
-    /// Temps cumulés aux trois secteurs du run courant (0 = 1/3, 1 = 2/3, 2 = arrivée).
-    pub splits: [Option<f32>; 3],
+    /// Temps cumulés aux intermédiaires du run courant ; le dernier est l'arrivée.
+    pub splits: Vec<Option<f32>>,
     /// Meilleurs temps cumulés de chaque secteur.
-    pub best_splits: [Option<f32>; 3],
-    /// Dernier secteur franchi : `(indice 0..3, temps cumulé, écart vs record)`.
+    pub best_splits: Vec<Option<f32>>,
+    /// Dernier secteur franchi : `(indice, temps cumulé, écart vs record)`.
     pub last_split: Option<(usize, f32, Option<f32>)>,
     /// Position le long de l'axe, en mètres.
     pub distance: f32,
@@ -47,8 +47,8 @@ impl Race {
             best: None,
             last: None,
             laps: 0,
-            splits: [None; 3],
-            best_splits: [None; 3],
+            splits: vec![None; sectors(length)],
+            best_splits: vec![None; sectors(length)],
             last_split: None,
             distance: start,
             done: 0.0,
@@ -63,7 +63,7 @@ impl Race {
         self.phase = Phase::Ready;
         self.time = 0.0;
         self.done = 0.0;
-        self.splits = [None; 3];
+        self.splits.fill(None);
         self.last_split = None;
         self.distance = distance;
     }
@@ -71,6 +71,26 @@ impl Race {
     /// Avancement de 0 à 1.
     pub fn progress(&self) -> f32 {
         (self.done / self.length).clamp(0.0, 1.0)
+    }
+
+    /// Mètres parcourus depuis la ligne de départ.
+    pub fn done(&self) -> f32 {
+        self.done.clamp(0.0, self.length)
+    }
+
+    pub fn length(&self) -> f32 {
+        self.length
+    }
+
+    /// Distances des intermédiaires depuis le départ, arrivée comprise.
+    pub fn marks(&self) -> impl Iterator<Item = f32> + '_ {
+        let n = self.splits.len();
+        (1..=n).map(move |k| self.length * k as f32 / n as f32)
+    }
+
+    /// Abscisse sur l'axe d'un point situé à `done` mètres du départ.
+    pub fn along(&self, done: f32) -> f32 {
+        if self.closed { (self.start + done).rem_euclid(self.length) } else { self.start + done }
     }
 
     /// Place la voiture ailleurs sur le tracé sans compter de franchissement.
@@ -105,18 +125,18 @@ impl Race {
                 self.phase = Phase::Running;
                 self.time = 0.0;
                 self.done = after;
-                self.splits = [None; 3];
+                self.splits.fill(None);
                 self.last_split = None;
             }
             Phase::Running if after >= self.length => {
-                self.record_split(2);
+                self.record_split(self.splits.len() - 1);
                 self.last = Some(self.time);
                 self.best = Some(self.best.map_or(self.time, |b| b.min(self.time)));
                 self.laps += 1;
                 if self.closed {
                     self.done = after - self.length;
                     self.time = 0.0;
-                    self.splits = [None; 3];
+                    self.splits.fill(None);
                 } else {
                     self.done = self.length;
                     self.phase = Phase::Finished;
@@ -124,8 +144,8 @@ impl Race {
             }
             Phase::Running => {
                 self.done = after;
-                for k in 0..2 {
-                    let mark = self.length * (k + 1) as f32 / 3.0;
+                for k in 0..self.splits.len() - 1 {
+                    let mark = self.length * (k + 1) as f32 / self.splits.len() as f32;
                     if after >= mark && self.splits[k].is_none() {
                         self.record_split(k);
                     }
@@ -142,6 +162,17 @@ impl Race {
         self.best_splits[k] = Some(self.best_splits[k].map_or(now, |b| b.min(now)));
         self.last_split = Some((k, now, delta));
     }
+}
+
+/// Un intermédiaire par kilomètre environ, de trois à cinq.
+fn sectors(length: f32) -> usize {
+    ((length / 1_000.0).round() as usize).clamp(3, 5)
+}
+
+/// `mm:ss.cc`, à largeur constante.
+pub fn format_clock(seconds: f32) -> String {
+    let cents = (seconds.max(0.0) * 100.0).round() as u64;
+    format!("{:02}:{:02}.{:02}", cents / 6000, cents / 100 % 60, cents % 100)
 }
 
 /// `m:ss.cc`

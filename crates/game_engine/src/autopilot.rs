@@ -36,6 +36,13 @@ impl Autopilot {
         Self { speeds, stuck: 0.0, backing: 0.0 }
     }
 
+    /// Vitesse visée à cette abscisse (m/s).
+    pub fn target(&self, line: &Centerline, distance: f32) -> f32 {
+        let i = (distance.max(0.0) / line.step) as usize;
+        let n = self.speeds.len();
+        self.speeds[if line.closed { i % n } else { i.min(n - 1) }]
+    }
+
     pub fn drive(&mut self, car: &Vehicle, line: &Centerline, dt: f32) -> Controls {
         let Some(near) = line.nearest(car.pos.x, car.pos.z, 400.0) else {
             return Controls { handbrake: true, ..Default::default() };
