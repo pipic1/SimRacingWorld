@@ -5,7 +5,9 @@ use bevy::camera::primitives::Aabb;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{
+    Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+};
 use world_gen::textures::PbrTextures;
 use world_gen::{AerialTerrain, Backdrop, Instance, MeshData};
 
@@ -72,6 +74,30 @@ pub fn textures(source: PbrTextures, cutout: bool, normal: bool, anisotropy: u16
             image([size; 2], mips, TextureFormat::Rgba8Unorm, anisotropy)
         }),
     }
+}
+
+/// Tableau de textures carrées, chaque couche avec ses mipmaps.
+pub fn layers(
+    sources: impl Iterator<Item = (u32, Vec<u8>)>,
+    color: bool,
+    anisotropy: u16,
+) -> Image {
+    let (kind, format) = if color {
+        (Mip::Color, TextureFormat::Rgba8UnormSrgb)
+    } else {
+        (Mip::Linear, TextureFormat::Rgba8Unorm)
+    };
+    let (mut side, mut count, mut data) = (1, 0, Vec::new());
+    for (size, base) in sources {
+        side = size;
+        count += 1;
+        data.extend(mip_chain(base, [size; 2], kind));
+    }
+    let mut out = image([side; 2], data, format, anisotropy);
+    out.texture_descriptor.size.depth_or_array_layers = count;
+    out.texture_view_descriptor =
+        Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
+    out
 }
 
 /// Image de l'orthophoto aérienne drappée sur le terrain (sans répétition).

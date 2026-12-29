@@ -8,6 +8,7 @@ mod car;
 mod collision;
 mod dust;
 mod ghost;
+mod ground;
 mod hud;
 mod input;
 mod loading;
@@ -88,6 +89,7 @@ pub fn run(options: Options) -> AppExit {
     .insert_resource(GlobalAmbientLight::NONE)
     .add_plugins((
         loading::LoadingPlugin { project: options.project, watch: options.watch },
+        ground::GroundPlugin,
         scene::ScenePlugin,
         stage::StagePlugin { autopilot: options.autopilot },
         camera::CameraPlugin { kind: options.camera },

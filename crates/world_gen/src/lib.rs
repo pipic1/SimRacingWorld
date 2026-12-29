@@ -68,11 +68,14 @@ pub struct Options {
     pub backdrop_texture: [u32; 2],
     /// Taille maximale (grand côté, en pixels) de l'orthophoto aérienne décodée.
     pub aerial_max_size: u32,
+    /// Sol naturel en [`GroundPatch`] pour un rendu qui sait mélanger les textures, au
+    /// lieu de maillages découpés par matériau (formats d'échange).
+    pub blended_ground: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { backdrop_texture: [4096, 1024], aerial_max_size: 2048 }
+        Self { backdrop_texture: [4096, 1024], aerial_max_size: 2048, blended_ground: false }
     }
 }
 
@@ -94,13 +97,23 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     let aerial_bounds = decoded_aerial.as_ref().map(|a| (a.min, a.size));
     let mut bank = MeshBank::default();
     let mut aerial_bank = MeshBank::default();
-    terrain::mesh(&relief, cover, &leaves, aerial_bounds, &mut bank, &mut aerial_bank);
+    let mut ground_patches = if options.blended_ground {
+        terrain::patches(&relief, cover, &leaves)
+    } else {
+        terrain::mesh(&relief, cover, &leaves, aerial_bounds, &mut bank, &mut aerial_bank);
+        Vec::new()
+    };
     let overview = terrain::overview(&leaves);
 
     let mut triangles = Vec::new();
     let tint = terrain::Tint::everywhere(&relief, cover);
-    let paving =
-        road::Paving { relief: &relief, shoulder: biome.shoulder, tint: &|p| tint.grass(p) };
+    let verges = road::Verges::default();
+    let paving = road::Paving {
+        verges: options.blended_ground.then_some(&verges),
+        relief: &relief,
+        shoulder: biome.shoulder,
+        tint: &|p| tint.grass(p),
+    };
     paving.main(&mut bank, &mut triangles);
     for (k, road) in relief.roads.iter().enumerate() {
         // Hauteurs légèrement différentes : pas de scintillement aux carrefours.
@@ -111,6 +124,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     paving.railways(&map.railways, &mut bank);
     paving.crossings(&map.crossings, &mut bank);
     water::build(&relief, &mut bank);
+    ground_patches.extend(road::finish(verges));
     let ground_index = GroundIndex::new(leaves, triangles);
 
     let mut colliders = Vec::new();
@@ -144,7 +158,9 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
 
     let aerial_terrain = decoded_aerial.and_then(|d| {
         let meshes = aerial_bank.into_meshes();
-        (!meshes.is_empty()).then_some(AerialTerrain {
+        (options.blended_ground || !meshes.is_empty()).then_some(AerialTerrain {
+            min: d.min,
+            size: d.size,
             meshes,
             texture_size: d.texture_size,
             albedo: d.albedo,
@@ -164,6 +180,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         ground_index: ground_index.clone(),
         backdrop: backdrop::build(&relief, options.backdrop_texture),
         aerial: aerial_terrain,
+        ground_patches,
     };
     world.markers = world.place_markers();
 

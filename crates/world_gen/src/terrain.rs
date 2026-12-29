@@ -9,7 +9,7 @@ use crate::landscape::{Climate, GRASS, GRAVEL, ROCK, SNOW};
 use crate::noise::fbm;
 use crate::path::Path;
 use crate::relief::{Buffers, Relief};
-use crate::{CHUNK_SIZE, MaterialId, PhysicsClass};
+use crate::{CHUNK_SIZE, GroundPatch, MaterialId, PhysicsClass};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use track_core::{SurfaceType, TrackProject};
@@ -360,6 +360,45 @@ pub fn mesh(
         bank.absorb(p);
         aerial_bank.absorb(ap);
     }
+}
+
+/// Sol naturel d'un seul tenant par case, sans découpe entre sols.
+pub fn patches(relief: &Relief, cover: &LandCover, leaves: &[Leaf]) -> Vec<GroundPatch> {
+    let mut by_chunk: BTreeMap<(i32, i32), Vec<&Leaf>> = BTreeMap::new();
+    for l in leaves {
+        by_chunk.entry(chunk_of(l.min[0], l.min[1])).or_default().push(l);
+    }
+    by_chunk
+        .into_par_iter()
+        .map(|((cx, cz), leaves)| {
+            let min = [cx as f32 * CHUNK_SIZE, cz as f32 * CHUNK_SIZE];
+            let tint = Tint::new(relief, cover, min);
+            let low = leaves.iter().flat_map(|l| &l.verts).map(|v| v.h).fold(f32::MAX, f32::min);
+            let origin = [min[0] + 0.5 * CHUNK_SIZE, low.floor(), min[1] + 0.5 * CHUNK_SIZE];
+            let mut out = GroundPatch { origin, ..Default::default() };
+            for leaf in leaves {
+                let base = out.positions.len() as u32;
+                for (k, v) in leaf.verts.iter().enumerate() {
+                    let p = leaf.pos(k);
+                    let [_, _, rock, _, grass] = tint.land(p, v, leaf.cell);
+                    out.positions.push(std::array::from_fn(|a| p[a] - origin[a]));
+                    out.normals.push(v.n);
+                    out.tints.push([grass[0], grass[1], grass[2], rock[1]]);
+                    let [field, others @ ..] = v.land;
+                    let [snow, rock, scree] = others.map(|w| (0.5 + w).clamp(0.0, 1.0));
+                    // Lisière des cultures nette à un ou deux mètres près.
+                    out.weights.push([(0.5 + 0.25 * field).clamp(0.0, 1.0), snow, rock, scree]);
+                }
+                for j in 0..leaf.n {
+                    for i in 0..leaf.n {
+                        let tris = leaf.triangles(i, j);
+                        out.indices.extend(tris.as_flattened().iter().map(|k| base + *k as u32));
+                    }
+                }
+            }
+            out
+        })
+        .collect()
 }
 
 fn mesh_leaf(

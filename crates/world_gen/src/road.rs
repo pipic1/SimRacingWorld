@@ -5,7 +5,9 @@ use crate::ground::GroundTriangle;
 use crate::noise::{fbm, hash2};
 use crate::path::{Node, Path};
 use crate::relief::{Buffers, Relief};
-use crate::{MaterialId, PhysicsClass};
+use crate::{CHUNK_SIZE, GroundPatch, MaterialId, PhysicsClass};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use track_core::{ShoulderKind, SurfaceType};
 
 /// Débord et chute de la jupe qui plonge sous le terrain.
@@ -131,7 +133,28 @@ fn grid(path: &Path, cols: &[Column]) -> Vec<Vec<V3>> {
     rows
 }
 
+/// Sol meuble des routes, par case : chaussées non revêtues et accotements, fondus au
+/// pixel dans la prairie.
+pub type Verges = RefCell<BTreeMap<(i32, i32), GroundPatch>>;
+
+/// Décalage de l'écart latéral dans [`GroundPatch::weights`] : toujours négatif, il
+/// distingue le bord de route du terrain.
+const ACROSS: f32 = -40.0;
+
+/// Position dans le profil : écart latéral, demi-largeur, revêtement, accotement gravillonné.
+fn profile(l: f32, half: f32, surface: SurfaceType, gravel: f32) -> [f32; 4] {
+    let kind = match surface {
+        SurfaceType::Asphalt => 0.0,
+        SurfaceType::Gravel => 1.0,
+        SurfaceType::Dirt => 2.0,
+        SurfaceType::Grass => 3.0,
+    };
+    [ACROSS + l, half, kind, gravel]
+}
+
 pub struct Paving<'a> {
+    /// Destination des sols meubles si le rendu sait les mélanger.
+    pub verges: Option<&'a Verges>,
     pub relief: &'a Relief<'a>,
     pub shoulder: ShoulderKind,
     pub tint: &'a dyn Fn(V2) -> V3,
@@ -196,11 +219,51 @@ impl Paving<'_> {
                     vertex(b, rows[j][c + 1], c + 1, a.dist + step),
                     vertex(b, rows[j][c], c, a.dist + step),
                 ];
+                if let Some(verges) = self.verges
+                    && !(paved && a.surface == SurfaceType::Asphalt)
+                {
+                    let gravel = if self.shoulder == ShoulderKind::Gravel {
+                        path.section.extra()
+                    } else {
+                        0.0
+                    };
+                    let around = [(a, c), (a, c + 1), (b, c + 1), (b, c)].map(|(node, k)| {
+                        let l = cols[k].half * node.half + cols[k].offset;
+                        profile(l, node.half, a.surface, gravel)
+                    });
+                    self.soften(verges, ground, surface, &quad, &around);
+                    continue;
+                }
                 let family = if paved { "road" } else { "shoulder" };
                 emit(bank, ground, family, material, surface, &quad);
             }
         }
         self.caps(path, &cols, &rows, bank, ground);
+    }
+
+    fn soften(
+        &self,
+        verges: &Verges,
+        ground: &mut Vec<GroundTriangle>,
+        surface: SurfaceType,
+        quad: &[Vertex; 4],
+        around: &[[f32; 4]; 4],
+    ) {
+        let mid = [(quad[0].p[0] + quad[2].p[0]) * 0.5, (quad[0].p[2] + quad[2].p[2]) * 0.5];
+        let mut verges = verges.borrow_mut();
+        let patch = verges.entry(chunk_of(mid[0], mid[1])).or_default();
+        let base = patch.positions.len() as u32;
+        for (v, w) in quad.iter().zip(around) {
+            let [r, g, b] = (self.tint)([v.p[0], v.p[2]]);
+            patch.positions.push(v.p);
+            patch.normals.push(v.n);
+            patch.tints.push([r, g, b, 1.0]);
+            patch.weights.push(*w);
+        }
+        for (t, v) in upward(quad) {
+            patch.indices.extend(t.map(|k| base + k as u32));
+            ground.push(GroundTriangle { p: v.map(|v| v.p), n: v.map(|v| v.n), surface });
+        }
     }
 
     /// Jupe fermant les extrémités d'un ruban ouvert.
@@ -287,6 +350,17 @@ impl Paving<'_> {
                     vertex(b, rows[j][c + 1], c + 1),
                     vertex(b, rows[j][c], c),
                 ];
+                if let Some(verges) = self.verges
+                    && a.surface != SurfaceType::Asphalt
+                {
+                    let around = [(a, c), (a, c + 1), (b, c + 1), (b, c)].map(|(node, k)| {
+                        let l = cols[k].half * node.half + cols[k].offset;
+                        // Le ruban est étroit : la chaussée visible s'arrête avant son bord.
+                        profile(l, node.half - 0.2, a.surface, 0.0)
+                    });
+                    self.soften(verges, ground, a.surface, &quad, &around);
+                    continue;
+                }
                 emit(bank, ground, "side", material, a.surface, &quad);
             }
         }
@@ -495,6 +569,13 @@ fn pavement_tint(across: f32, p: V3, seed: u64) -> V3 {
     [k, k, k]
 }
 
+fn upward(q: &[Vertex; 4]) -> impl Iterator<Item = ([usize; 3], [Vertex; 3])> {
+    [[0, 1, 2], [0, 2, 3]]
+        .into_iter()
+        .map(|t| (t, t.map(|k| q[k])))
+        .filter(|(_, v)| cross(sub(v[1].p, v[0].p), sub(v[2].p, v[0].p))[1] > 1e-3)
+}
+
 /// Deux triangles orientés vers le haut ; les triangles dégénérés sont écartés.
 fn emit(
     bank: &mut MeshBank,
@@ -505,11 +586,7 @@ fn emit(
     q: &[Vertex; 4],
 ) {
     let mid = [(q[0].p[0] + q[2].p[0]) * 0.5, (q[0].p[2] + q[2].p[2]) * 0.5];
-    let tris: Vec<[Vertex; 3]> = [[0, 1, 2], [0, 2, 3]]
-        .into_iter()
-        .map(|t| t.map(|k| q[k]))
-        .filter(|v| cross(sub(v[1].p, v[0].p), sub(v[2].p, v[0].p))[1] > 1e-3)
-        .collect();
+    let tris: Vec<[Vertex; 3]> = upward(q).map(|(_, v)| v).collect();
     let mesh = bank.mesh(family, material, PhysicsClass::Ground(surface), chunk_of(mid[0], mid[1]));
     if tris.len() == 2 {
         mesh.push_fan(q);
@@ -521,4 +598,16 @@ fn emit(
         n: v.map(|v| v.n),
         surface,
     }));
+}
+
+/// Cases achevées, en coordonnées locales.
+pub fn finish(verges: Verges) -> impl Iterator<Item = GroundPatch> {
+    verges.into_inner().into_iter().map(|((cx, cz), mut patch)| {
+        let low = patch.positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min).floor();
+        patch.origin = [(cx as f32 + 0.5) * CHUNK_SIZE, low, (cz as f32 + 0.5) * CHUNK_SIZE];
+        for p in &mut patch.positions {
+            *p = sub(*p, patch.origin);
+        }
+        patch
+    })
 }
