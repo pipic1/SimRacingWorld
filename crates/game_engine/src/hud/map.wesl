@@ -65,13 +65,13 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let major = abs(fract(h / 5.0 - 0.5) - 0.5) * 5.0 * step / slope;
     // Là où les courbes se touchent, elles s'effacent au lieu de faire un aplat.
     let open = smoothstep(2.5, 7.0, step / slope / ui);
-    c = over(c, vec3(0.42, 0.46, 0.52), (0.95 * ui - line + 0.5) * 0.38 * open);
-    c = over(c, vec3(0.50, 0.54, 0.60), (1.35 * ui - major + 0.5) * 0.45);
+    c = over(c, vec3(0.42, 0.46, 0.52), (0.95 * ui - line + 0.5) * 0.26 * open);
+    c = over(c, vec3(0.50, 0.54, 0.60), (1.35 * ui - major + 0.5) * 0.34);
 
     let road = v.g / mpp;
     let half = max(0.5 * m.scale.w / mpp, 2.3 * ui);
     c = over(c, vec3(0.012, 0.016, 0.024), half + 1.4 * ui - road + 0.5);
-    c = over(c, vec3(0.55, 0.57, 0.60), half - road + 0.5);
+    c = over(c, vec3(0.74, 0.77, 0.82), half - road + 0.5);
 
     let edge = in.size * 0.5 - 11.0 * ui;
     if m.points.x >= 0.0 {

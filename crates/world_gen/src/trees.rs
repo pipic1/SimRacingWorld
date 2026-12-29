@@ -534,7 +534,7 @@ fn spire(s: &Spire, seed: u64, detail: usize) -> Parts {
             add(from, add(scale(d, reach * pitch.cos() * u), [0.0, reach * fall, 0.0]))
         };
         let light = |u: f32| {
-            lerp(0.34, 1.04, smoothstep(0.0, 0.95, u))
+            lerp(0.42, 1.04, smoothstep(0.0, 0.95, u))
                 * lerp(0.74, 1.06, t)
                 * lerp(0.9, 1.1, draw[5])
         };
@@ -975,7 +975,7 @@ fn draw(parts: &Parts, view: usize, n: usize, skins: &[(MaterialId, PbrTextures)
         let Some((_, skin)) = skins.iter().find(|s| s.0 == *material) else { continue };
         let side = skin.size as usize;
         let cut = material.is_foliage();
-        for t in mesh.indices.chunks_exact(3) {
+        for t in mesh.indices.as_chunks::<3>().0 {
             let t: [usize; 3] = std::array::from_fn(|k| t[k] as usize);
             let q = t.map(|k| project(mesh.positions[k]));
             let area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1])

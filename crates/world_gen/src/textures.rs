@@ -349,26 +349,45 @@ fn field(size: u32, seed: u64) -> Canvas {
     canvas
 }
 
+/// Paroi fracturée : blocs, facettes et éclats emboîtés, strates et coulures.
 fn rock(size: u32, seed: u64) -> Canvas {
-    Canvas::fill(size, |u, v| {
-        let (du, dv) = (cloud(seed ^ 1, u, v, 6, 4), cloud(seed ^ 2, u, v, 6, 4));
-        let block = worley(seed ^ 3, u + 0.05 * du, v + 0.05 * dv, 6, 8, 1.0);
-        let facet = worley(seed ^ 4, u + 0.02 * dv, v + 0.02 * du, 17, 21, 1.0);
-        let ridge = 1.0 - cloud(seed ^ 5, u, v, 10, 5).abs() * 2.0;
-        let grain = cloud(seed ^ 6, u, v, 90, 3);
-        let crack = 0.6 * smoothstep(0.07, 0.0, block.edge());
-        let gray = 0.33 + 0.06 * (block.random(1) - 0.5) + 0.09 * (facet.random(1) - 0.5);
-        let mut c = shade([gray, gray * 0.97, gray * 0.935], 0.92 + 0.12 * ridge + 0.13 * grain);
-        // Lichens clairs et mousse dans les creux.
-        let lichen = smoothstep(0.3, 0.42, cloud(seed ^ 7, u, v, 14, 4));
-        c = blend(c, [0.52, 0.51, 0.45], 0.5 * lichen);
-        let moss = smoothstep(0.15, 0.45, cloud(seed ^ 8, u, v, 7, 4));
-        c = blend(c, [0.25, 0.265, 0.145], 0.55 * moss);
-        c = shade(c, 1.0 - 0.55 * crack);
-        let h = 0.05 * block.random(2) + 0.018 * facet.random(3) + 0.02 * ridge + 0.004 * grain
-            - 0.07 * crack;
-        Texel::new(c, h, 0.92)
-    })
+    let mut canvas = Canvas::fill(size, |u, v| {
+        let (du, dv) = (cloud(seed ^ 1, u, v, 5, 5), cloud(seed ^ 2, u, v, 5, 5));
+        let block = worley(seed ^ 3, u + 0.06 * du, v + 0.06 * dv, 4, 6, 1.0);
+        let facet = worley(seed ^ 4, u + 0.03 * dv, v + 0.03 * du, 11, 15, 1.0);
+        let chip = worley(seed ^ 9, u + 0.012 * du, v + 0.012 * dv, 31, 40, 1.0);
+        let ridge = 1.0 - cloud(seed ^ 5, u, v, 8, 6).abs() * 2.0;
+        let grain = cloud(seed ^ 6, u, v, 80, 3);
+        // Chaque facette penche à sa manière : l'ombrage la détache des voisines.
+        let lean = (facet.random(4) - 0.5) * (u * 11.0).fract()
+            + (facet.random(5) - 0.5) * (v * 15.0).fract();
+        let crack = 0.9 * smoothstep(0.055, 0.0, block.edge());
+        let seam = 0.55 * smoothstep(0.05, 0.0, facet.edge());
+        let layer = ((v + 0.05 * du) * 9.0 * TAU).sin();
+        let h = 0.09 * block.random(2)
+            + 0.035 * facet.random(3)
+            + 0.02 * lean
+            + 0.009 * chip.random(3)
+            + 0.03 * ridge
+            + 0.006 * layer
+            + 0.004 * grain
+            - 0.08 * crack
+            - 0.025 * seam;
+        // Faces hautes lavées et claires, creux sombres.
+        let up = ((h - 0.02) / 0.13).clamp(0.0, 1.0);
+        let tone = 0.62 + 0.5 * up + 0.12 * grain + 0.1 * (chip.random(1) - 0.5) + 0.05 * layer;
+        let mut c = shade([0.36, 0.345, 0.325], tone);
+        let rust = smoothstep(0.05, 0.5, cloud(seed ^ 10, u, v, 5, 5));
+        c = blend(c, shade([0.4, 0.325, 0.245], tone), 0.55 * rust);
+        let lichen = smoothstep(0.28, 0.4, cloud(seed ^ 7, u, v, 16, 5));
+        c = blend(c, shade([0.5, 0.49, 0.42], tone), 0.45 * lichen);
+        let moss = smoothstep(0.2, 0.5, cloud(seed ^ 8, u, v, 7, 5)) * (1.0 - 0.6 * up);
+        c = blend(c, [0.235, 0.245, 0.13], 0.5 * moss);
+        c = shade(c, 1.0 - 0.62 * crack - 0.4 * seam);
+        Texel::new(c, h, 0.9)
+    });
+    canvas.level(crate::landscape::ROCK);
+    canvas
 }
 
 /// Neige de printemps tassée : ondulations molles, grain fin.

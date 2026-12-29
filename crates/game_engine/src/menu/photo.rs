@@ -52,9 +52,11 @@ pub(super) fn spawn(commands: &mut Commands, kit: &Kit) {
             GlobalZIndex(12),
             Node {
                 position_type: PositionType::Absolute,
+                top: px(0.0),
                 bottom: px(18.0),
                 width: percent(100.0),
                 flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::End,
                 align_items: AlignItems::Center,
                 row_gap: px(8.0),
                 ..default()

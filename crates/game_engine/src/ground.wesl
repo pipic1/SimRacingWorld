@@ -105,12 +105,12 @@ fn varied(id: i32, tile: f32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, spot: 
         return tap(id, p * k, dx * k, dy * k, false);
     }
     let near = tap(id, p * k, dx * k, dy * k, true);
-    let r = mat2x2<f32>(0.754, 0.657, -0.657, 0.754) * (k * 0.31);
+    let r = mat2x2<f32>(0.754, 0.657, -0.657, 0.754) * (k * 0.43);
     var wide = tap(id, r * p + 0.37, r * dx, r * dy, true);
     // Retour de la normale dans le repère non tourné ; relief plus doux, car étiré.
     let t = wide.tilt.xy * vec2(1.0, -1.0);
     wide.tilt = vec3(vec2(0.754 * t.x + 0.657 * t.y, 0.657 * t.x - 0.754 * t.y), 0.0) * 0.8;
-    return blend(near, wide, mix(0.12 + 0.5 * smoothstep(-0.35, 0.35, spot.swap), 0.85, spot.far));
+    return blend(near, wide, mix(0.1 + 0.55 * smoothstep(-0.35, 0.35, spot.swap), 0.6, spot.far));
 }
 
 // Vue de dessus ; l'axe vertical de la texture suit le sud.
@@ -217,9 +217,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let softness = mix(0.13, 0.3, spot.far);
 
     var ground = flat_layer(GRASS, 3.0, spot);
-    // Prairie : plaques plus sèches, plus rases ou plus grasses.
+    // Prairie : plaques plus sèches, plus rases ou plus grasses, en gardant une herbe verte.
     let patchy = 0.5 * broad + 0.3 * medium + 0.35 * wide;
-    ground.color *= in.color.rgb * mix(vec3(0.82, 0.9, 0.8), vec3(1.2, 1.09, 1.12), 0.5 + 0.5 * patchy);
+    ground.color *= in.color.rgb * mix(vec3(0.76, 0.98, 0.66), vec3(1.10, 1.18, 0.80), 0.5 + 0.5 * patchy);
+    let grey = luminance(ground.color);
+    let straw = smoothstep(0.30, 0.88, 0.8 * broad + 0.5 * medium + 0.4 * wide);
+    ground.color = mix(ground.color, vec3(1.16, 1.12, 0.48) * grey, 0.16 * straw);
     if scree > 0.02 {
         var layer = cliff_layer(SCREE, 3.0, spot, normal);
         layer.color *= 0.55 * stone * (1.0 + 0.16 * patchy);
@@ -262,7 +265,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // Le grain procédural module la photo, trop grossière de près. Sous l'herbe de la
         // photo, celui de l'herbe ; ailleurs, celui des cailloux.
         let light = luminance(seen);
-        let green = smoothstep(0.0, 0.12, (seen.g - max(seen.r * 0.93, seen.b)) / max(light, 0.01));
+        let green = smoothstep(0.0, 0.12, (seen.g - max(seen.r * 0.85, seen.b * 0.95)) / max(light, 0.01));
         var grain = flat_layer(SCREE, 3.0, spot);
         let grass = flat_layer(GRASS, 3.0, spot);
         let coarse = 1.0 - smoothstep(0.35, 0.65, green + 0.25 * ragged);

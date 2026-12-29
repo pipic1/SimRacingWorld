@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn tyres_warm_with_slip_and_cool_to_air() {
         let mut c = Condition::default();
-        for _ in 0..60_000 {
+        for _ in 0..80_000 {
             c.tyre(0, 2_000.0, 3_000.0 * 25.0, 25.0, 0.01);
             c.tyre(1, 0.0, 0.0, 25.0, 0.01);
         }

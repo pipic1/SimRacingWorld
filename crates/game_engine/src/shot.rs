@@ -41,6 +41,7 @@ impl Plugin for ShotPlugin {
 }
 
 /// Simule d'un trait : sur un rendu logiciel, chaque image coûte plusieurs secondes.
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     shot: Res<Shot>,
     mut done: Local<bool>,

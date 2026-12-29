@@ -394,7 +394,7 @@ fn shrub(art: &mut Art, rng: &mut Rng) {
         if i % 6 == 0 {
             art.stroke(&wood(p, a, 0.0, 0.07, 0.006));
         }
-        let c = blend([0.165, 0.225, 0.095], [0.3, 0.365, 0.15], rng.unit().powf(1.6));
+        let c = blend([0.165, 0.215, 0.11], [0.29, 0.34, 0.17], rng.unit().powf(1.6));
         let k = lerp(0.42, 1.12, layer) * rng.range(0.86, 1.14);
         let angle = a + rng.range(-1.2, 1.2);
         art.leaf(p, angle, rng.range(0.05, 0.085), Shape::Oval, tone(c, k));
@@ -626,24 +626,24 @@ pub fn leaves(size: u32, seed: u64) -> PbrTextures {
                 gap: 0.036,
                 leaf: 0.076,
                 shape: Shape::Oval,
-                dark: [0.19, 0.265, 0.1],
-                light: [0.33, 0.405, 0.16],
+                dark: [0.195, 0.25, 0.125],
+                light: [0.315, 0.375, 0.19],
             },
             LOBED => Spray {
                 laterals: 15,
                 gap: 0.055,
                 leaf: 0.115,
                 shape: Shape::Oak,
-                dark: [0.185, 0.25, 0.1],
-                light: [0.315, 0.375, 0.155],
+                dark: [0.19, 0.24, 0.12],
+                light: [0.305, 0.355, 0.18],
             },
             BIRCH => Spray {
                 laterals: 15,
                 gap: 0.036,
                 leaf: 0.056,
                 shape: Shape::Birch,
-                dark: [0.235, 0.3, 0.115],
-                light: [0.385, 0.435, 0.18],
+                dark: [0.235, 0.285, 0.14],
+                light: [0.37, 0.405, 0.205],
             },
             _ => return shrub(art, rng),
         };

@@ -83,7 +83,7 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
         }
     }
     let ground_lux = sky_lux + m.sun_lux * m.sun.y;
-    m.ground = Vec3::new(0.10, 0.11, 0.085) * ground_lux / PI;
+    m.ground = Vec3::new(0.18, 0.20, 0.17) * ground_lux / PI;
     m.fog = mean(
         &m,
         &mut (0..32).map(|i| {
@@ -105,9 +105,9 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
     // Sol et façades reçoivent en moyenne d'autant moins de soleil direct qu'il est bas.
     let reference = luma(sky_lux) + (0.22 + 0.5 * m.sun.y) * luma(m.sun_lux);
     let bias = match biome.sun {
-        SunPreset::GoldenHour => -0.15,
-        SunPreset::Overcast => -0.25,
-        SunPreset::Morning | SunPreset::Noon => 0.0,
+        SunPreset::GoldenHour => -0.4,
+        SunPreset::Overcast => -0.3,
+        SunPreset::Morning | SunPreset::Noon => -0.35,
     };
     let ev100 = (reference / (1.2 * PI)).log2() - 0.6 - bias;
     let exposure = (-ev100).exp2() / 1.2;
@@ -177,7 +177,7 @@ impl Air {
             cloud_cover: match biome.sun {
                 SunPreset::Morning => 0.42,
                 SunPreset::Noon => 0.38,
-                SunPreset::GoldenHour => 0.50,
+                SunPreset::GoldenHour => 0.42,
                 SunPreset::Overcast => 1.0,
             },
             cloud_light: Vec3::ZERO,
@@ -265,9 +265,11 @@ impl Air {
         let distance = to.length().max(1.0);
         let dir = to / distance;
         let rise = (to.y.abs() / FOG_LAYER).max(1e-3);
-        let fog_path = distance * (1.0 - (-rise).exp()) / rise;
+        let altitude_thin =
+            if self.fog_density < 0.002 { (-eye.y.max(0.0) / 1_200.0).exp() } else { 1.0 };
+        let fog_path = distance * (1.0 - (-rise).exp()) / rise * altitude_thin;
         let clear_of_fog = (-self.fog_density * fog_path).exp();
-        let height = 800.0 + 0.5 * to.y.max(0.0);
+        let height = eye.y.max(800.0) + 0.5 * to.y.max(0.0);
         let air = RAYLEIGH * (-height / 8_000.0).exp()
             + Vec3::splat(self.mie * 0.35 * (-height / 1_200.0).exp());
         let through = (-air * distance).exp();

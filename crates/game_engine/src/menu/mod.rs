@@ -636,10 +636,10 @@ fn header(
         });
     let running = race.phase != Phase::Ready;
     let split = race.splits.iter().position(|s| s.is_none()).map_or(race.splits.len(), |k| k + 1);
-    parent.spawn(Node { margin: UiRect::bottom(px(9.0)), ..row(4.0) }).with_children(|r| {
+    parent.spawn(Node { margin: UiRect::bottom(px(9.0)), ..row(3.0) }).with_children(|r| {
         let mut pair = |name: &str, value: String| {
-            r.spawn(kit.text(name, 12.0, FAINT));
-            r.spawn(kit.text(value, 12.0, INK));
+            r.spawn(kit.text(name, 11.2, FAINT));
+            r.spawn(kit.text(value, 11.2, INK));
         };
         pair("PROGRESSION :", format!("{:.0}%", race.progress() * 100.0));
         pair("•  TEMPS :", format_clock(race.time));
@@ -647,7 +647,7 @@ fn header(
         if running {
             let gap = race.time - stage.standings.leader(race.done());
             let tone = if gap <= 0.0 { GREEN } else { RED };
-            r.spawn(kit.text(format!("({gap:+.2}s / P1)"), 12.0, tone));
+            r.spawn(kit.text(format!("({gap:+.2}s / P1)"), 11.2, tone));
         }
     });
     parent.spawn(rule());

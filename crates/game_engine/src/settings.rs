@@ -193,7 +193,7 @@ impl Default for Settings {
             effects: 1.0,
             quality: if cfg!(target_os = "android") { Quality::Low } else { Quality::High },
             hud: HudLevel::Full,
-            line: true,
+            line: false,
             sensitivity: 1.0,
             deadzone: 0.08,
             keys: Act::ALL.map(|a| a.defaults().0),

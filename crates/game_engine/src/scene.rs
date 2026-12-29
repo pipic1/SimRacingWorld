@@ -241,8 +241,8 @@ fn receive(
             let count = model.lods.len();
             let mut parts = Vec::new();
             for (k, lod) in model.lods.into_iter().enumerate() {
-                // Fondu croisé sur 12 % ; le dernier niveau est relayé par la fusion.
-                let fade = |d: f32| if d > 0.0 { d * 0.94..d * 1.06 } else { 0.0..0.0 };
+                // Fondu croisé sur 8 % ; le dernier niveau est relayé par la fusion.
+                let fade = |d: f32| if d > 0.0 { d * 0.96..d * 1.04 } else { 0.0..0.0 };
                 let end = if k + 1 == count { 1e6..1e6 } else { fade(lod.end) };
                 let range =
                     VisibilityRange { start_margin: fade(lod.start), end_margin: end, ..default() };
@@ -304,7 +304,7 @@ fn dress_camera(commands: &mut Commands, camera: Entity, sky: Sky, images: &mut 
             diffuse_map: images.add(sky.diffuse),
             specular_map: images.add(sky.specular),
             // Supérieur à 1 : tient lieu des rebonds entre surfaces, absents du rendu.
-            intensity: 1.6,
+            intensity: 2.25,
             ..default()
         },
         Exposure { ev100: sky.ev100 },

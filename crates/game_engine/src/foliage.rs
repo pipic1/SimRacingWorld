@@ -68,9 +68,9 @@ pub fn skin(
     m.reflectance = 0.2;
     if !low {
         // Lumière qui traverse les feuilles à contre-jour.
-        m.diffuse_transmission = if id == MaterialId::TreeFar { 0.2 } else { 0.3 };
+        m.diffuse_transmission = if id == MaterialId::TreeFar { 0.12 } else { 0.18 };
     }
-    let k = if id == MaterialId::TreeFar { 1.15 } else { 1.3 };
+    let k = if id == MaterialId::TreeFar { 1.12 } else { 1.22 };
     m.base_color = Color::linear_rgb(k, k, k);
     if low || id == MaterialId::TreeFar {
         Skin::Plain(standard.add(m))

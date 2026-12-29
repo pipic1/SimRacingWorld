@@ -89,10 +89,10 @@ fn albedo(pixels: &mut [u8], width: usize, radius: usize) {
         // Le voile de l'air bleuit les gris.
         let veil = (c[2] - c[0].max(c[1])).max(0.0);
         c[2] -= 0.7 * veil;
-        // Saturation bornée, clartés comprimées vers le plafond.
+        // Le voile affadit aussi les teintes : saturation rehaussée, puis bornée ; clartés comprimées vers le plafond.
         let now = light(c).max(1e-5);
         let chroma = c.iter().map(|v| (v / now - 1.0).abs()).fold(0.0, f32::max);
-        let keep = if chroma > 0.75 { 0.75 / chroma } else { 1.0 };
+        let keep = (0.75 / chroma.max(1e-3)).min(1.5);
         let knee = 0.18;
         let target =
             if l > knee { knee + (CEILING - knee) * (1.0 - (-(l - knee) / 0.3).exp()) } else { l };

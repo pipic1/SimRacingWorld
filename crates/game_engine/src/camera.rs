@@ -172,8 +172,8 @@ fn spawn(mut commands: Commands, quality: Res<Quality>) {
         Projection::Perspective(PerspectiveProjection { near: 0.08, far: 150_000.0, ..default() }),
         // AgX seul rend les teintes ternes : un peu de contraste et de saturation.
         ColorGrading::with_identical_sections(
-            ColorGradingGlobal { post_saturation: 1.15, ..default() },
-            ColorGradingSection { contrast: 1.06, ..default() },
+            ColorGradingGlobal { post_saturation: 1.08, ..default() },
+            ColorGradingSection { contrast: 1.08, ..default() },
         ),
         Msaa::Off,
     ));

@@ -144,7 +144,7 @@ impl Climate {
         let alpine = 0.3 * smoothstep(1400.0, 2300.0, h);
         let dry = (self.dryness + alpine + 0.35 * broad + 0.1 * fine).clamp(0.0, 1.0);
         let light = 0.95 + 0.12 * fine + 0.12 * broad;
-        [lerp(0.84, 1.9, dry), lerp(1.0, 1.28, dry), lerp(0.9, 1.15, dry)].map(|v| v * light)
+        [lerp(0.76, 1.40, dry), lerp(1.06, 1.24, dry), lerp(0.66, 0.82, dry)].map(|v| v * light)
     }
 
     pub fn tones(&self, p: V2, h: f32, grain: f32) -> Tones {

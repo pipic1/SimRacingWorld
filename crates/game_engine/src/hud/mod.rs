@@ -109,6 +109,10 @@ struct ThenArrow;
 #[derive(Component)]
 struct CreditLine;
 
+/// Conteneur plein écran des panneaux de l'affichage tête haute.
+#[derive(Component)]
+struct HudRoot;
+
 #[derive(Component)]
 struct NoticeBox;
 
@@ -168,386 +172,410 @@ fn spawn(mut commands: Commands, kit: Res<Kit>, mut glyphs: ResMut<Assets<Glyph>
     let mut icon = |shape: Shape, color: Color| MaterialNode(glyphs.add(Glyph::new(shape, color)));
     let hidden = Visibility::Hidden;
 
-    // Chrono, en haut à gauche.
-    let node = Node {
-        top: px(SAFE),
-        left: px(SAFE),
-        width: px(262.0),
-        flex_direction: FlexDirection::Column,
-        padding: UiRect::axes(px(13.0), px(8.0)),
-        row_gap: px(6.0),
-        ..absolute()
-    };
-    commands.spawn((Part::Timing, hidden, panel(node))).with_children(|p| {
-        p.spawn(Node { overflow: Overflow::clip(), ..default() })
-            .with_child((Slot::Stage, kit.text("", 12.5, INK)));
-        p.spawn(rule());
-        p.spawn(row(6.0)).with_children(|r| {
-            r.spawn((Slot::Split, kit.bold("", 21.0, INK)));
-            r.spawn((Slot::SplitCount, kit.text("", 21.0, FAINT)));
-        });
-        p.spawn(rule());
-        p.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
-            c.spawn(kit.text("TEMPS ACTUEL", 11.0, DIM));
-            c.spawn(Node {
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Baseline,
-                ..default()
-            })
-            .with_children(|r| {
-                r.spawn((Slot::Clock, kit.bold("", 26.0, INK)));
-                r.spawn((Slot::Delta, kit.text("", 24.0, RED)));
+    let hud_root = commands
+        .spawn((HudRoot, Node { width: percent(100.0), height: percent(100.0), ..absolute() }))
+        .id();
+    let mut commands = commands.entity(hud_root);
+    commands.with_children(|commands| {
+        // Chrono, en haut à gauche.
+        let node = Node {
+            top: px(SAFE),
+            left: px(SAFE),
+            width: px(272.0),
+            height: px(162.0),
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::SpaceBetween,
+            padding: UiRect::axes(px(13.0), px(9.0)),
+            ..absolute()
+        };
+        commands.spawn((Part::Timing, hidden, panel(node))).with_children(|p| {
+            p.spawn(Node { overflow: Overflow::clip(), ..default() })
+                .with_child((Slot::Stage, kit.text("", 12.5, INK)));
+            p.spawn(rule());
+            p.spawn(row(6.0)).with_children(|r| {
+                r.spawn((Slot::Split, kit.bold("", 21.0, INK)));
+                r.spawn((Slot::SplitCount, kit.text("", 21.0, FAINT)));
+            });
+            p.spawn(rule());
+            p.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(
+                |c| {
+                    c.spawn(kit.text("TEMPS ACTUEL", 11.0, DIM));
+                    c.spawn(Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Baseline,
+                        ..default()
+                    })
+                    .with_children(|r| {
+                        r.spawn((Slot::Clock, kit.bold("", 26.0, INK)));
+                        r.spawn((Slot::Delta, kit.bold("", 22.5, RED)));
+                    });
+                },
+            );
+            p.spawn(rule());
+            p.spawn(row(5.0)).with_children(|r| {
+                r.spawn((Slot::Position, kit.bold("", 16.0, INK)));
+                r.spawn((Slot::PositionCount, kit.text("", 16.0, DIM)));
             });
         });
-        p.spawn(rule());
-        p.spawn(row(5.0)).with_children(|r| {
-            r.spawn((Slot::Position, kit.bold("", 16.0, INK)));
-            r.spawn((Slot::PositionCount, kit.text("", 16.0, DIM)));
-        });
-    });
 
-    // Progression, en haut au centre.
-    let strip = Node {
-        top: px(SAFE),
-        width: percent(100.0),
-        justify_content: JustifyContent::Center,
-        ..absolute()
-    };
-    commands.spawn((Part::Progress, hidden, strip)).with_children(|p| {
-        let node = Node { width: px(552.0), height: px(38.0), ..default() };
-        p.spawn(panel(node)).with_child((
-            Track,
-            Node { left: px(15.0), right: px(15.0), top: px(0.0), height: px(36.0), ..absolute() },
-        ));
-    });
-
-    // Notes de copilote.
-    let strip = Node {
-        top: px(100.0),
-        width: percent(100.0),
-        justify_content: JustifyContent::Center,
-        ..absolute()
-    };
-    commands.spawn((Part::Notes, hidden, strip)).with_children(|p| {
-        p.spawn(Node { align_items: AlignItems::Center, height: px(84.0), ..default() })
-            .with_children(|r| {
-                // Bandeau derrière les cartes.
-                r.spawn(panel(Node {
-                    left: px(0.0),
-                    right: px(-12.0),
-                    top: px(18.0),
-                    height: px(48.0),
+        // Progression, en haut au centre.
+        let strip = Node {
+            top: px(SAFE),
+            width: percent(100.0),
+            justify_content: JustifyContent::Center,
+            ..absolute()
+        };
+        commands.spawn((Part::Progress, hidden, strip)).with_children(|p| {
+            let node = Node { width: px(552.0), height: px(38.0), ..default() };
+            p.spawn(panel(node)).with_child((
+                Track,
+                Node {
+                    left: px(15.0),
+                    right: px(15.0),
+                    top: px(0.0),
+                    height: px(36.0),
                     ..absolute()
-                }));
-                r.spawn(Node {
-                    width: px(118.0),
-                    justify_content: JustifyContent::Center,
+                },
+            ));
+        });
+
+        // Notes de copilote.
+        let strip = Node {
+            top: px(100.0),
+            width: percent(100.0),
+            justify_content: JustifyContent::Center,
+            ..absolute()
+        };
+        commands.spawn((Part::Notes, hidden, strip)).with_children(|p| {
+            p.spawn(Node { align_items: AlignItems::Center, height: px(84.0), ..default() })
+                .with_children(|r| {
+                    // Bandeau derrière les cartes.
+                    r.spawn(panel(Node {
+                        left: px(0.0),
+                        right: px(-12.0),
+                        top: px(18.0),
+                        height: px(48.0),
+                        ..absolute()
+                    }));
+                    r.spawn(Node {
+                        width: px(118.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        column_gap: px(3.0),
+                        ..default()
+                    })
+                    .with_children(|d| {
+                        d.spawn(kit.text("[", 27.0, FAINT));
+                        d.spawn((Slot::Distance, kit.bold("", 27.0, INK)));
+                        d.spawn(kit.text("]", 27.0, FAINT));
+                    });
+                    for k in 0..2 {
+                        if k == 1 {
+                            r.spawn((
+                                ThenArrow,
+                                Node { margin: px(8.5).horizontal(), ..size(17.0, 14.0) },
+                                icon(Shape::Arrow, DIM),
+                            ));
+                        }
+                        let (side, glow) = if k == 0 { (81.0, 0.55) } else { (74.0, 0.20) };
+                        r.spawn((
+                            Card(k),
+                            BackgroundColor(Color::srgba(0.055, 0.070, 0.098, 0.94)),
+                            BorderColor::all(ORANGE),
+                            BoxShadow::new(
+                                ORANGE.with_alpha(glow),
+                                px(0.0),
+                                px(0.0),
+                                px(0.0),
+                                px(9.0),
+                            ),
+                            Node {
+                                border: px(2.0).all(),
+                                border_radius: BorderRadius::all(px(7.0)),
+                                flex_direction: FlexDirection::Column,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                row_gap: px(1.0),
+                                min_width: px(side),
+                                padding: px(6.0).horizontal(),
+                                height: px(side),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|c| {
+                            let art = side * 0.55;
+                            c.spawn((Dial::Note(k), size(art, art), icon(Shape::None, ORANGE)));
+                            c.spawn((Slot::NoteLabel(k), kit.bold("", 12.5, ORANGE)));
+                        });
+                    }
+                });
+            // Précisions sous les cartes, sans les déformer.
+            p.spawn(Node {
+                top: px(85.0),
+                width: percent(100.0),
+                justify_content: JustifyContent::Center,
+                column_gap: px(18.0),
+                ..absolute()
+            })
+            .with_children(|r| {
+                r.spawn((Slot::NoteDetail(0), kit.bold("", 12.0, INK)));
+                r.spawn((Slot::NoteDetail(1), kit.text("", 12.0, DIM)));
+            });
+        });
+
+        // Revêtement, températures et carte, en haut à droite.
+        let node = Node {
+            top: px(SAFE),
+            right: px(SAFE),
+            width: px(202.0),
+            height: px(237.0),
+            flex_direction: FlexDirection::Column,
+            overflow: Overflow::clip(),
+            ..absolute()
+        };
+        commands.spawn((Part::Map, hidden, panel(node))).with_children(|p| {
+            p.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(px(9.0), px(6.0)),
+                row_gap: px(5.0),
+                ..default()
+            })
+            .with_children(|h| {
+                h.spawn(Node { justify_content: JustifyContent::End, ..default() })
+                    .with_child((Slot::Surface, kit.bold("", 12.5, INK)));
+                h.spawn(rule());
+                h.spawn(Node {
+                    justify_content: JustifyContent::SpaceBetween,
                     align_items: AlignItems::Center,
-                    column_gap: px(3.0),
                     ..default()
                 })
-                .with_children(|d| {
-                    d.spawn(kit.text("[", 27.0, FAINT));
-                    d.spawn((Slot::Distance, kit.bold("", 27.0, INK)));
-                    d.spawn(kit.text("]", 27.0, FAINT));
+                .with_children(|r| {
+                    r.spawn(row(3.0)).with_children(|c| {
+                        c.spawn((size(12.0, 14.0), icon(Shape::Thermometer, DIM)));
+                        c.spawn((Slot::Air, kit.text("", 10.5, INK)));
+                    });
+                    r.spawn(row(4.0)).with_children(|c| {
+                        c.spawn((size(12.0, 12.0), icon(Shape::Tyre, DIM)));
+                        c.spawn((Slot::Grip, kit.text("", 10.5, INK)));
+                    });
                 });
-                for k in 0..2 {
-                    if k == 1 {
-                        r.spawn((
-                            ThenArrow,
-                            Node { margin: px(8.5).horizontal(), ..size(17.0, 14.0) },
-                            icon(Shape::Arrow, DIM),
-                        ));
-                    }
-                    let (side, glow) = if k == 0 { (81.0, 0.55) } else { (74.0, 0.20) };
-                    r.spawn((
-                        Card(k),
-                        BackgroundColor(Color::srgba(0.055, 0.070, 0.098, 0.94)),
-                        BorderColor::all(ORANGE),
-                        BoxShadow::new(ORANGE.with_alpha(glow), px(0.0), px(0.0), px(0.0), px(9.0)),
-                        Node {
-                            border: px(2.0).all(),
-                            border_radius: BorderRadius::all(px(7.0)),
-                            flex_direction: FlexDirection::Column,
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::Center,
-                            row_gap: px(1.0),
-                            min_width: px(side),
-                            padding: px(6.0).horizontal(),
-                            height: px(side),
-                            ..default()
-                        },
-                    ))
+            });
+            minimap::spawn(p);
+        });
+
+        // État de la voiture, en bas à gauche.
+        let node = Node {
+            bottom: px(SAFE),
+            left: px(SAFE),
+            width: px(404.0),
+            height: px(116.0),
+            align_items: AlignItems::Center,
+            column_gap: px(12.0),
+            padding: px(12.0).horizontal(),
+            ..absolute()
+        };
+        commands.spawn((Part::Vitals, hidden, panel(node))).with_children(|p| {
+            p.spawn(row(3.0)).with_children(|r| {
+                let temps = |r: &mut ChildSpawnerCommands, side: usize| {
+                    r.spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: if side == 0 { AlignItems::End } else { AlignItems::Start },
+                        ..size(36.0, 71.0)
+                    })
                     .with_children(|c| {
-                        let art = side * 0.55;
-                        c.spawn((Dial::Note(k), size(art, art), icon(Shape::None, ORANGE)));
-                        c.spawn((Slot::NoteLabel(k), kit.bold("", 12.5, ORANGE)));
+                        c.spawn((Slot::TyreTemp(side), kit.text("", 11.5, INK)));
+                        c.spawn((Slot::TyreTemp(side + 2), kit.text("", 11.5, INK)));
+                    });
+                };
+                temps(r, 0);
+                r.spawn((Dial::Plan, size(52.0, 98.0), icon(Shape::Plan, INK)));
+                temps(r, 1);
+            });
+            p.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(5.0),
+                width: px(100.0),
+                ..default()
+            })
+            .with_children(|c| {
+                for (label, dial) in [
+                    ("SUSPENSION", Dial::Suspension),
+                    ("TURBO", Dial::Turbo),
+                    ("HYBRIDE", Dial::Hybrid),
+                    ("FREINS", Dial::Brakes),
+                ] {
+                    c.spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(2.0),
+                        ..default()
+                    })
+                    .with_children(|b| {
+                        b.spawn(kit.text(label, 10.0, INK));
+                        b.spawn((dial, size(100.0, 8.0), icon(Shape::Bar, INK)));
                     });
                 }
             });
-        // Précisions sous les cartes, sans les déformer.
-        p.spawn(Node {
-            top: px(85.0),
-            width: percent(100.0),
-            justify_content: JustifyContent::Center,
-            column_gap: px(18.0),
-            ..absolute()
-        })
-        .with_children(|r| {
-            r.spawn((Slot::NoteDetail(0), kit.bold("", 12.0, INK)));
-            r.spawn((Slot::NoteDetail(1), kit.text("", 12.0, DIM)));
-        });
-    });
-
-    // Revêtement, températures et carte, en haut à droite.
-    let node = Node {
-        top: px(SAFE),
-        right: px(SAFE),
-        width: px(202.0),
-        height: px(237.0),
-        flex_direction: FlexDirection::Column,
-        overflow: Overflow::clip(),
-        ..absolute()
-    };
-    commands.spawn((Part::Map, hidden, panel(node))).with_children(|p| {
-        p.spawn(Node {
-            flex_direction: FlexDirection::Column,
-            padding: UiRect::axes(px(9.0), px(6.0)),
-            row_gap: px(5.0),
-            ..default()
-        })
-        .with_children(|h| {
-            h.spawn(Node { justify_content: JustifyContent::End, ..default() })
-                .with_child((Slot::Surface, kit.bold("", 12.5, INK)));
-            h.spawn(rule());
-            h.spawn(Node {
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
-                ..default()
-            })
-            .with_children(|r| {
-                r.spawn(row(3.0)).with_children(|c| {
-                    c.spawn((size(12.0, 14.0), icon(Shape::Thermometer, DIM)));
-                    c.spawn((Slot::Air, kit.text("", 10.5, INK)));
-                });
-                r.spawn(row(4.0)).with_children(|c| {
-                    c.spawn((size(12.0, 12.0), icon(Shape::Tyre, DIM)));
-                    c.spawn((Slot::Grip, kit.text("", 10.5, INK)));
-                });
-            });
-        });
-        minimap::spawn(p);
-    });
-
-    // État de la voiture, en bas à gauche.
-    let node = Node {
-        bottom: px(SAFE),
-        left: px(SAFE),
-        height: px(116.0),
-        align_items: AlignItems::Center,
-        column_gap: px(12.0),
-        padding: px(12.0).horizontal(),
-        ..absolute()
-    };
-    commands.spawn((Part::Vitals, hidden, panel(node))).with_children(|p| {
-        p.spawn(row(3.0)).with_children(|r| {
-            let temps = |r: &mut ChildSpawnerCommands, side: usize| {
-                r.spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: if side == 0 { AlignItems::End } else { AlignItems::Start },
-                    ..size(36.0, 71.0)
-                })
-                .with_children(|c| {
-                    c.spawn((Slot::TyreTemp(side), kit.text("", 11.5, INK)));
-                    c.spawn((Slot::TyreTemp(side + 2), kit.text("", 11.5, INK)));
-                });
-            };
-            temps(r, 0);
-            r.spawn((Dial::Plan, size(52.0, 98.0), icon(Shape::Plan, INK)));
-            temps(r, 1);
-        });
-        p.spawn(Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: px(5.0),
-            width: px(100.0),
-            ..default()
-        })
-        .with_children(|c| {
-            for (label, dial) in [
-                ("SUSPENSION", Dial::Suspension),
-                ("TURBO", Dial::Turbo),
-                ("HYBRIDE", Dial::Hybrid),
-                ("FREINS", Dial::Brakes),
-            ] {
-                c.spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(2.0),
-                    ..default()
-                })
-                .with_children(|b| {
-                    b.spawn(kit.text(label, 10.0, INK));
-                    b.spawn((dial, size(100.0, 8.0), icon(Shape::Bar, INK)));
-                });
-            }
-        });
-        p.spawn(Node { column_gap: px(9.0), ..default() }).with_children(|r| {
-            let columns = [Dial::Throttle, Dial::Brake, Dial::Handbrake, Dial::Steering];
-            for dial in columns {
-                let shape = if dial == Dial::Steering { Shape::Steering } else { Shape::Column };
-                r.spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: px(5.0),
-                    width: px(if dial == Dial::Steering { 18.0 } else { 26.0 }),
-                    ..default()
-                })
-                .with_children(|c| {
-                    let w = if dial == Dial::Steering { 18.0 } else { 16.0 };
-                    c.spawn((dial, size(w, 81.0), icon(shape, INK)));
-                    c.spawn(Node {
-                        height: px(13.0),
+            p.spawn(Node { column_gap: px(9.0), ..default() }).with_children(|r| {
+                let columns = [Dial::Throttle, Dial::Brake, Dial::Handbrake, Dial::Steering];
+                for dial in columns {
+                    let shape =
+                        if dial == Dial::Steering { Shape::Steering } else { Shape::Column };
+                    r.spawn(Node {
+                        flex_direction: FlexDirection::Column,
                         align_items: AlignItems::Center,
+                        row_gap: px(5.0),
+                        width: px(if dial == Dial::Steering { 18.0 } else { 26.0 }),
                         ..default()
                     })
-                    .with_children(|l| match dial {
-                        Dial::Throttle => {
-                            l.spawn((Slot::Throttle, kit.text("", 10.0, INK)));
-                        }
-                        Dial::Brake => {
-                            l.spawn((Slot::Brake, kit.text("", 10.0, INK)));
-                        }
-                        Dial::Handbrake => {
-                            l.spawn((size(14.0, 14.0), icon(Shape::Handbrake, BLUE)));
-                        }
-                        _ => {
-                            l.spawn((size(13.0, 13.0), icon(Shape::Wheel, DIM)));
-                        }
-                    });
-                });
-            }
-        });
-    });
-
-    // Compte-tours et énergies, en bas à droite.
-    let node = Node { bottom: px(SAFE - 10.0), right: px(SAFE), ..absolute() };
-    commands.spawn((Part::Cluster, hidden, UiTransform::IDENTITY, Node { ..node })).with_children(
-        |root| {
-            root.spawn(Node { width: px(314.0), height: px(186.0), ..default() }).with_children(
-                |p| {
-                    let energy = Node {
-                        left: px(0.0),
-                        top: px(92.0),
-                        width: px(150.0),
-                        height: px(78.0),
-                        flex_direction: FlexDirection::Column,
-                        padding: UiRect::new(px(8.0), px(40.0), px(6.0), px(6.0)),
-                        justify_content: JustifyContent::SpaceBetween,
-                        ..absolute()
-                    };
-                    p.spawn(panel(energy)).with_children(|c| {
-                        c.spawn(Node { column_gap: px(4.0), ..default() }).with_children(|r| {
-                            r.spawn(kit.text("BOOST", 11.0, INK));
-                            r.spawn((Slot::Boost, kit.bold("", 11.0, GREEN)));
-                        });
-                        c.spawn(rule());
-                        c.spawn(row(5.0)).with_children(|r| {
-                            r.spawn((size(14.0, 13.0), icon(Shape::Battery, DIM)));
-                            r.spawn((Dial::Battery, size(76.0, 13.0), icon(Shape::Cells, INK)));
-                        });
-                        c.spawn(rule());
-                        c.spawn(row(5.0)).with_children(|r| {
-                            r.spawn((size(14.0, 14.0), icon(Shape::Pump, DIM)));
-                            r.spawn((Dial::Fuel, size(47.0, 13.0), icon(Shape::Tank, INK)));
-                            r.spawn((Slot::Fuel, kit.text("", 10.0, INK)));
+                    .with_children(|c| {
+                        let w = if dial == Dial::Steering { 18.0 } else { 16.0 };
+                        c.spawn((dial, size(w, 81.0), icon(shape, INK)));
+                        c.spawn(Node {
+                            height: px(13.0),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
+                        .with_children(|l| match dial {
+                            Dial::Throttle => {
+                                l.spawn((Slot::Throttle, kit.text("", 10.0, INK)));
+                            }
+                            Dial::Brake => {
+                                l.spawn((Slot::Brake, kit.text("", 10.0, INK)));
+                            }
+                            Dial::Handbrake => {
+                                l.spawn((size(14.0, 14.0), icon(Shape::Handbrake, BLUE)));
+                            }
+                            _ => {
+                                l.spawn((size(13.0, 13.0), icon(Shape::Wheel, DIM)));
+                            }
                         });
                     });
-                    let hub = Vec2::new(194.0, 93.0);
-                    let dial = Node {
-                        left: px(hub.x - 120.0),
-                        top: px(hub.y - 120.0),
-                        ..size(240.0, 240.0)
-                    };
-                    p.spawn((
-                        Dial::Tachometer,
-                        Node { position_type: PositionType::Absolute, ..dial },
-                        icon(Shape::Tachometer, INK),
-                    ));
-                    let polar = |deg: f32, r: f32| {
-                        let a = deg.to_radians();
-                        hub + Vec2::new(a.sin(), -a.cos()) * r
-                    };
-                    for k in 0..=8 {
-                        let color = if k as f32 * 1_000.0 >= RED_LINE { REDS } else { INK };
-                        let at = polar(-137.5 + 27.5 * k as f32, 61.0);
-                        kit.centered(p, at, kit.bold(k.to_string(), 13.5, color));
-                    }
-                    let gear = hub + Vec2::new(0.0, -7.0);
-                    kit.centered(p, gear, (Slot::Gear, kit.bold("", 58.0, INK)));
-                    p.spawn((
-                        BackgroundColor(RULE),
-                        Node {
-                            left: px(hub.x - 31.0),
-                            top: px(hub.y + 25.0),
-                            width: px(62.0),
-                            height: px(1.0),
-                            ..absolute()
-                        },
-                    ));
-                    let speed = hub + Vec2::new(0.0, 45.0);
-                    kit.centered(p, speed, (Slot::Speed, kit.bold("", 32.0, INK)));
-                    kit.centered(p, hub + Vec2::new(0.0, 68.0), kit.text("KM/H", 11.5, DIM));
-                    let side = hub + Vec2::new(56.0, 12.0);
-                    kit.centered(p, side, kit.text("TR/MIN", 7.5, DIM));
-                    let rpm = hub + Vec2::new(54.0, 24.0);
-                    kit.centered(p, rpm, (Slot::Rpm, kit.bold("", 11.0, INK)));
-                    kit.centered(p, polar(50.0, 114.0), kit.bold("H", 10.0, DIM));
-                    kit.centered(p, polar(130.0, 114.0), kit.bold("E", 10.0, DIM));
-                },
-            );
-        },
-    );
-
-    // Mentions en pied d'image.
-    let node = Node {
-        bottom: px(6.0),
-        left: px(SAFE),
-        right: px(SAFE),
-        justify_content: JustifyContent::SpaceBetween,
-        ..absolute()
-    };
-    commands.spawn((Part::Footer, hidden, node)).with_children(|p| {
-        p.spawn((Slot::Credits, CreditLine, kit.text("", 10.0, DIM)));
-        p.spawn((Slot::Fps, kit.text("", 10.0, DIM)));
-    });
-
-    commands
-        .spawn((
-            NoticeBox,
-            GlobalZIndex(20),
-            Node {
-                top: percent(42.0),
-                width: percent(100.0),
-                justify_content: JustifyContent::Center,
-                ..absolute()
-            },
-        ))
-        .with_children(|p| {
-            p.spawn(panel(Node {
-                padding: UiRect::axes(px(22.0), px(12.0)),
-                max_width: percent(80.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: px(7.0),
-                ..default()
-            }))
-            .with_children(|b| {
-                b.spawn((NoticeText::Title, kit.text("", 22.0, INK)))
-                    .insert(TextLayout::justify(Justify::Center));
-                b.spawn((NoticeText::Details, kit.text("", 11.5, DIM)))
-                    .insert(TextLayout::justify(Justify::Center));
+                }
             });
         });
+
+        // Compte-tours et énergies, en bas à droite.
+        let node = Node { bottom: px(SAFE - 10.0), right: px(SAFE), ..absolute() };
+        commands
+            .spawn((Part::Cluster, hidden, UiTransform::IDENTITY, Node { ..node }))
+            .with_children(|root| {
+                root.spawn(Node { width: px(314.0), height: px(186.0), ..default() })
+                    .with_children(|p| {
+                        let energy = Node {
+                            left: px(-16.0),
+                            top: px(92.0),
+                            width: px(166.0),
+                            height: px(78.0),
+                            flex_direction: FlexDirection::Column,
+                            padding: UiRect::new(px(10.0), px(48.0), px(6.0), px(6.0)),
+                            justify_content: JustifyContent::SpaceBetween,
+                            ..absolute()
+                        };
+                        p.spawn(panel(energy)).with_children(|c| {
+                            c.spawn(Node { column_gap: px(4.0), ..default() }).with_children(|r| {
+                                r.spawn(kit.text("BOOST :", 11.0, INK));
+                                r.spawn((Slot::Boost, kit.bold("", 11.0, GREEN)));
+                            });
+                            c.spawn(rule());
+                            c.spawn(row(5.0)).with_children(|r| {
+                                r.spawn((size(14.0, 13.0), icon(Shape::Battery, DIM)));
+                                r.spawn((Dial::Battery, size(76.0, 13.0), icon(Shape::Cells, INK)));
+                            });
+                            c.spawn(rule());
+                            c.spawn(row(5.0)).with_children(|r| {
+                                r.spawn((size(14.0, 14.0), icon(Shape::Pump, DIM)));
+                                r.spawn((Dial::Fuel, size(47.0, 13.0), icon(Shape::Tank, INK)));
+                                r.spawn((Slot::Fuel, kit.text("", 10.0, INK)));
+                            });
+                        });
+                        let hub = Vec2::new(194.0, 93.0);
+                        let dial = Node {
+                            left: px(hub.x - 120.0),
+                            top: px(hub.y - 120.0),
+                            ..size(240.0, 240.0)
+                        };
+                        p.spawn((
+                            Dial::Tachometer,
+                            Node { position_type: PositionType::Absolute, ..dial },
+                            icon(Shape::Tachometer, INK),
+                        ));
+                        let polar = |deg: f32, r: f32| {
+                            let a = deg.to_radians();
+                            hub + Vec2::new(a.sin(), -a.cos()) * r
+                        };
+                        for k in 0..=8 {
+                            let color = if k as f32 * 1_000.0 >= RED_LINE { REDS } else { INK };
+                            let at = polar(-137.5 + 27.5 * k as f32, 61.0);
+                            kit.centered(p, at, kit.bold(k.to_string(), 13.5, color));
+                        }
+                        let gear = hub + Vec2::new(0.0, -7.0);
+                        kit.centered(p, gear, (Slot::Gear, kit.bold("", 58.0, INK)));
+                        p.spawn((
+                            BackgroundColor(RULE),
+                            Node {
+                                left: px(hub.x - 31.0),
+                                top: px(hub.y + 25.0),
+                                width: px(62.0),
+                                height: px(1.0),
+                                ..absolute()
+                            },
+                        ));
+                        let speed = hub + Vec2::new(0.0, 45.0);
+                        kit.centered(p, speed, (Slot::Speed, kit.bold("", 32.0, INK)));
+                        kit.centered(p, hub + Vec2::new(0.0, 68.0), kit.text("KM/H", 11.5, DIM));
+                        let side = hub + Vec2::new(56.0, 12.0);
+                        kit.centered(p, side, kit.text("TR/MIN", 7.5, DIM));
+                        let rpm = hub + Vec2::new(54.0, 24.0);
+                        kit.centered(p, rpm, (Slot::Rpm, kit.bold("", 11.0, INK)));
+                        kit.centered(p, polar(50.0, 114.0), kit.bold("H", 10.0, DIM));
+                        kit.centered(p, polar(130.0, 114.0), kit.bold("E", 10.0, DIM));
+                    });
+            });
+
+        // Mentions en pied d'image.
+        let node = Node {
+            bottom: px(7.0),
+            left: px(SAFE),
+            right: px(SAFE),
+            height: px(16.0),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            ..absolute()
+        };
+        commands.spawn((Part::Footer, hidden, node)).with_children(|p| {
+            p.spawn((Slot::Credits, CreditLine, kit.text("", 10.0, DIM)));
+            p.spawn((Slot::Fps, kit.text("", 10.0, DIM)));
+        });
+
+        commands
+            .spawn((
+                NoticeBox,
+                GlobalZIndex(20),
+                Node {
+                    top: percent(42.0),
+                    width: percent(100.0),
+                    justify_content: JustifyContent::Center,
+                    ..absolute()
+                },
+            ))
+            .with_children(|p| {
+                p.spawn(panel(Node {
+                    padding: UiRect::axes(px(22.0), px(12.0)),
+                    max_width: percent(80.0),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: px(7.0),
+                    ..default()
+                }))
+                .with_children(|b| {
+                    b.spawn((NoticeText::Title, kit.text("", 22.0, INK)))
+                        .insert(TextLayout::justify(Justify::Center));
+                    b.spawn((NoticeText::Details, kit.text("", 11.5, DIM)))
+                        .insert(TextLayout::justify(Justify::Center));
+                });
+            });
+    });
 }
 
 /// Début de la zone rouge, juste sous le rupteur.
@@ -555,6 +583,7 @@ const RED_LINE: f32 = MAX_RPM - 200.0;
 const REDS: Color = Color::srgb(0.93, 0.22, 0.20);
 
 /// Visibilité et place des panneaux selon le réglage, la pause et les commandes tactiles.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn arrange(
     stage: Option<Res<Stage>>,
     settings: Res<Settings>,
@@ -740,19 +769,29 @@ fn severity(grade: Grade) -> Color {
 fn notes(
     stage: Option<Res<Stage>>,
     mut cards: Query<
-        (&Card, &mut Visibility, &mut BorderColor, &mut BoxShadow),
+        (&Card, &mut Visibility, &mut Node, &mut BorderColor, &mut BoxShadow),
         Without<ThenArrow>,
     >,
-    mut arrow: Single<&mut Visibility, (With<ThenArrow>, Without<Card>)>,
+    mut arrow: Single<(&mut Visibility, &mut Node), (With<ThenArrow>, Without<Card>)>,
 ) {
     let Some(stage) = stage else { return };
     let call = callout(&stage);
-    for (card, mut visible, mut border, mut glow) in &mut cards {
+    for (card, mut visible, mut node, mut border, mut glow) in &mut cards {
         let note = note(&call, card.0);
-        let show = if note.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+        let (show, display) = if note.is_some() {
+            (Visibility::Inherited, Display::Flex)
+        } else {
+            (Visibility::Hidden, Display::None)
+        };
         visible.set_if_neq(show);
+        if node.display != display {
+            node.display = display;
+        }
         if card.0 == 1 {
-            arrow.set_if_neq(show);
+            arrow.0.set_if_neq(show);
+            if arrow.1.display != display {
+                arrow.1.display = display;
+            }
         }
         let Some(note) = note else { continue };
         let color = severity(note.grade);
@@ -788,7 +827,14 @@ fn refresh(
 
     for (slot, mut text, mut color) in &mut texts {
         let value = match *slot {
-            Slot::Stage => stage.name.to_uppercase(),
+            Slot::Stage => {
+                let short = stage.region.split(',').next().unwrap_or("").trim();
+                if short.is_empty() {
+                    stage.name.to_uppercase()
+                } else {
+                    format!("{}  |  {}", stage.name.to_uppercase(), short.to_uppercase())
+                }
+            }
             Slot::Split => format!("SPLIT {sector}"),
             Slot::SplitCount => format!("/ {n}"),
             Slot::Clock => format_clock(race.time),
