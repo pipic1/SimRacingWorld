@@ -1,7 +1,12 @@
 //! Exports d'un monde généré vers glTF 2.0 et Assetto Corsa.
 
 pub mod assetto;
+mod common;
+mod fbx;
 pub mod gltf;
+mod overview;
+#[cfg(test)]
+mod test_world;
 
 use std::path::PathBuf;
 
