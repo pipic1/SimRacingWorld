@@ -7,11 +7,39 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lib]
+# cdylib : bibliothèque chargée par la NativeActivity Android.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "editor_app"
+path = "src/main.rs"
+# Évite la collision de noms de documentation entre lib et bin.
+doc = false
+
 [dependencies]
 track_core.workspace = true
 geo_osm.workspace = true
 world_gen.workspace = true
 exporters.workspace = true
-eframe.workspace = true
 log.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+egui-phosphor = { version = "0.15", default-features = false, features = ["regular"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = [
+  "default_fonts", "wgpu", "x11", "wayland", "clipboard", "links",
+] }
 env_logger.workspace = true
+# Portail XDG en Rust pur : aucune dépendance à GTK.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = [
+  "default_fonts", "wgpu", "android-native-activity", "links",
+] }
+jni = "0.22"
+winit = { version = "0.30", default-features = false }
