@@ -125,6 +125,8 @@ fn scatter(
         .collect();
     let fields = nearby(&cover.fields, min, 4.0);
     let meadows = nearby(&cover.meadows, min, 4.0);
+    let residential = nearby(&cover.residential, min, 2.0);
+    let parkings = nearby(&cover.parkings, min, 3.0);
     let climate = Climate::new(project);
     let mut out = Vec::new();
     let mut rng =
@@ -155,8 +157,13 @@ fn scatter(
                 if quiet { sparse * 0.3 } else { core.max(sparse) }
             }
         };
-        let undergrowth =
-            0.22 * biome.undergrowth_density * if chance > 0.2 { 1.0 } else { 0.12 } * scrub;
+        let in_residential = residential.iter().any(|m| m.near(p, 0.0) && m.sdf(p) < 0.0);
+        let chance = if in_residential && forest.is_none() { chance * 0.08 } else { chance };
+        let undergrowth = 0.22
+            * biome.undergrowth_density
+            * if chance > 0.2 { 1.0 } else { 0.12 }
+            * scrub
+            * if in_residential { 0.12 } else { 1.0 };
         let draw = r.unit();
         if draw > chance + undergrowth {
             continue;
@@ -168,6 +175,7 @@ fn scatter(
         }
         let margin = if bush { 0.9 } else { 2.0 };
         if fields.iter().any(|f| f.near(p, 2.0) && f.sdf(p) < 1.0)
+            || parkings.iter().any(|f| f.near(p, 2.0) && f.sdf(p) < 1.5)
             || (d < 70.0 && site.main_outside(p) < margin)
             || (d < 90.0 && site.barrier(p) < 0.4)
             || site.road_outside(p) < 0.6 * margin
@@ -228,7 +236,7 @@ fn scatter(
 }
 
 /// Bas-côtés : touffes d'herbe, rochers, balises de virage et jalons à neige.
-pub fn verges(site: &Site) -> Vec<Placement> {
+pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
     let relief = site.relief;
     let (path, project) = (&relief.main, relief.project);
     let biome = &project.biome;
@@ -262,7 +270,11 @@ pub fn verges(site: &Site) -> Vec<Placement> {
                         return None;
                     }
                     let ground = site.ground.hit(p[0], p[1])?;
-                    if model.starts_with("grass") && ground.surface != SurfaceType::Grass {
+                    if model.starts_with("grass")
+                        && (ground.surface != SurfaceType::Grass
+                            || cover.parkings.iter().any(|r| r.near(p, 1.0) && r.sdf(p) < 0.5)
+                            || cover.residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0))
+                    {
                         return None;
                     }
                     let y = ground.height;

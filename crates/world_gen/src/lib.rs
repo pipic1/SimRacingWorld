@@ -8,6 +8,7 @@
 //! [`MaterialId::tile_size`] mètres. Sur la chaussée, `u` est l'écart à l'axe et `v`
 //! l'abscisse ; au sol, `u` et `v` suivent `x` et `z`.
 
+mod aerial;
 mod backdrop;
 mod barriers;
 mod buildings;
@@ -65,11 +66,13 @@ pub fn generate(project: &TrackProject) -> Result<World, GenError> {
 pub struct Options {
     /// Largeur et hauteur de la texture des montagnes ; 2048 × 512 suffit sur mobile.
     pub backdrop_texture: [u32; 2],
+    /// Taille maximale (grand côté, en pixels) de l'orthophoto aérienne décodée.
+    pub aerial_max_size: u32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { backdrop_texture: [4096, 1024] }
+        Self { backdrop_texture: [4096, 1024], aerial_max_size: 2048 }
     }
 }
 
@@ -86,8 +89,12 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     let cover = &map.cover;
 
     let leaves = terrain::build(&relief, cover);
+    let decoded_aerial =
+        project.imagery.as_ref().and_then(|img| aerial::decode(img, options.aerial_max_size));
+    let aerial_bounds = decoded_aerial.as_ref().map(|a| (a.min, a.size));
     let mut bank = MeshBank::default();
-    terrain::mesh(&relief, cover, &leaves, &mut bank);
+    let mut aerial_bank = MeshBank::default();
+    terrain::mesh(&relief, cover, &leaves, aerial_bounds, &mut bank, &mut aerial_bank);
     let overview = terrain::overview(&leaves);
 
     let mut triangles = Vec::new();
@@ -100,14 +107,18 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         let lift = road::LIFT + 0.012 * (k % 4) as f32;
         paving.side(road, lift, &mut bank, &mut triangles);
     }
+    paving.parkings(&map.cover.parkings, &mut bank, &mut triangles);
+    paving.railways(&map.railways, &mut bank);
+    paving.crossings(&map.crossings, &mut bank);
     water::build(&relief, &mut bank);
     let ground_index = GroundIndex::new(leaves, triangles);
 
     let mut colliders = Vec::new();
-    let houses: Vec<_> =
-        map.buildings.into_iter().filter(|b| buildings::usable(&relief, b)).collect();
-    buildings::build(&houses, &ground_index, project.seed, &mut bank, &mut colliders);
-    let mut site = Site::new(&relief, &ground_index, houses.iter().map(|b| &b.ring).collect());
+    let usable_buildings: Vec<_> =
+        map.buildings.iter().filter(|b| buildings::usable(&relief, b)).collect();
+    let owned_rings: Vec<_> = usable_buildings.iter().map(|b| &b.ring).collect();
+    buildings::build(&usable_buildings, &ground_index, project.seed, &mut bank, &mut colliders);
+    let mut site = Site::new(&relief, &ground_index, owned_rings);
     // Passage libre des arches : chaussée et accotements. Rien ne pousse sur les pieds.
     let span = |s: &TrackSample| s.width + 2.0 * section.extra() + 1.0;
     for d in [start_distance(&line), finish_distance(&line)] {
@@ -126,8 +137,19 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         plants: &mut items,
     };
     barriers.mapped(&map.hedges, &map.walls);
-    barriers.roadside(&relief);
+    barriers.mapped_fences(&map.fences);
+    barriers.roadside(&relief, cover);
+    items.extend(roadside::mapped_furniture(&mut site, &map));
     items.extend(roadside::furniture(&mut site, start_distance(&line), finish_distance(&line)));
+
+    let aerial_terrain = decoded_aerial.and_then(|d| {
+        let meshes = aerial_bank.into_meshes();
+        (!meshes.is_empty()).then_some(AerialTerrain {
+            meshes,
+            texture_size: d.texture_size,
+            albedo: d.albedo,
+        })
+    });
 
     let mut world = World {
         markers: Markers::EMPTY,
@@ -141,12 +163,13 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         shoulder_surface: road::shoulder_surface(biome.shoulder),
         ground_index: ground_index.clone(),
         backdrop: backdrop::build(&relief, options.backdrop_texture),
+        aerial: aerial_terrain,
     };
     world.markers = world.place_markers();
 
     let trees = flora::trees(&site, &map.cover, &map.leaves, &map.trees);
     items.extend(trees);
-    items.extend(flora::verges(&site));
+    items.extend(flora::verges(&site, &map.cover));
     items.extend(flora::props(project, &world));
     let span = span(&world.line.sample_at(world.start_distance()));
     let models = models::library(span);

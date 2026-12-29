@@ -370,7 +370,13 @@ fn hostile_features_are_ignored() {
     let bad = LatLon::new(f64::NAN, 3.0);
     let o = p.origin;
     for kind in [
-        FeatureKind::Building { height: f32::NAN, roof: RoofKind::Hipped },
+        FeatureKind::Building {
+            height: f32::NAN,
+            roof: RoofKind::Hipped,
+            kind: track_core::BuildingKind::default(),
+            wall_color: None,
+            roof_color: None,
+        },
         FeatureKind::Road { width: -3.0, surface: SurfaceType::Asphalt },
         FeatureKind::Water,
         FeatureKind::Stream { width: f32::INFINITY },
@@ -413,4 +419,67 @@ fn streams_and_cliffs_build_bridges_and_retaining_walls() {
             assert!(gap > 0.05, "{} à {gap} m", m.name);
         }
     }
+}
+
+#[test]
+fn aerial_imagery_and_urban_features_are_generated() {
+    let mut p = at("village_ortho", &[[-120.0, 0.0], [0.0, 0.0], [120.0, 0.0]], false);
+    let proj = p.projection();
+    let img = image::RgbImage::from_pixel(64, 64, image::Rgb([110, 140, 95]));
+    let mut jpeg = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+    p.imagery = Some(track_core::AerialImagery {
+        min: [-180.0, -180.0],
+        size: [360.0, 360.0],
+        dimensions: [64, 64],
+        jpeg,
+    });
+    let ll = |pts: &[[f32; 2]]| pts.iter().map(|q| proj.to_latlon(*q)).collect::<Vec<_>>();
+    p.features.push(MapFeature {
+        osm_id: 1,
+        kind: FeatureKind::Parking,
+        geometry: ll(&[[20.0, 12.0], [45.0, 12.0], [45.0, 28.0], [20.0, 28.0]]),
+    });
+    p.features.push(MapFeature {
+        osm_id: 2,
+        kind: FeatureKind::Railway,
+        geometry: ll(&[[-80.0, -35.0], [80.0, -35.0]]),
+    });
+    p.features.push(MapFeature {
+        osm_id: 3,
+        kind: FeatureKind::Crossing,
+        geometry: ll(&[[0.0, 0.0]]),
+    });
+    p.features.push(MapFeature {
+        osm_id: 4,
+        kind: FeatureKind::Fence { height: 1.4 },
+        geometry: ll(&[[-40.0, 12.0], [-10.0, 12.0]]),
+    });
+    p.features.push(MapFeature {
+        osm_id: 5,
+        kind: FeatureKind::StreetLamp,
+        geometry: ll(&[[10.0, 6.0]]),
+    });
+    p.features.push(MapFeature {
+        osm_id: 6,
+        kind: FeatureKind::Building {
+            height: 8.0,
+            roof: RoofKind::Flat,
+            kind: track_core::BuildingKind::Commercial,
+            wall_color: Some([220, 210, 195]),
+            roof_color: Some([90, 95, 102]),
+        },
+        geometry: ll(&[[-50.0, -25.0], [-30.0, -25.0], [-30.0, -10.0], [-50.0, -10.0]]),
+    });
+
+    let w = generate(&p).unwrap();
+    let aerial = w.aerial.as_ref().expect("terrain orthophoto généré");
+    assert_eq!(aerial.texture_size, [64, 64]);
+    assert!(!aerial.meshes.is_empty());
+    assert!(w.meshes.iter().any(|m| m.name.starts_with("parking")));
+    assert!(w.meshes.iter().any(|m| m.name.starts_with("railway")));
+    assert!(w.meshes.iter().any(|m| m.name.starts_with("crossing")));
+    assert!(w.meshes.iter().any(|m| m.name.starts_with("fence")));
+    let lamp_idx = w.archetypes.iter().position(|a| a.name == "street_lamp").unwrap();
+    assert!(w.batches.iter().any(|b| b.archetype == lamp_idx && !b.instances.is_empty()));
 }

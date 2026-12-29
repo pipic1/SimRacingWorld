@@ -246,6 +246,17 @@ pub struct World {
     pub ground_index: GroundIndex,
     /// Montagnes à l'horizon, si le projet contient un panorama.
     pub backdrop: Option<Backdrop>,
+    /// Sol texturé par orthophoto aérienne réelle, si le projet en contient.
+    pub aerial: Option<AerialTerrain>,
+}
+
+/// Portion du terrain couverte par une photographie aérienne géoréférencée.
+#[derive(Debug, Clone)]
+pub struct AerialTerrain {
+    pub meshes: Vec<WorldMesh>,
+    pub texture_size: [u32; 2],
+    /// RGBA8 sRGB prêt pour le GPU.
+    pub albedo: Vec<u8>,
 }
 
 /// Paysage lointain : peu de triangles, aspect porté par une texture unique.

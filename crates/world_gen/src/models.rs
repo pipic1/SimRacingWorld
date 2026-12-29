@@ -662,6 +662,64 @@ pub fn library(span: f32) -> Vec<Model> {
         Some((0.35, 1.05)),
         0.35,
     ));
+    out.push(model("street_lamp", vec![(320.0, street_lamp())], Some((0.12, 6.2)), 0.05));
+    out.push(model("traffic_signal", vec![(220.0, traffic_signal())], Some((0.1, 3.2)), 0.1));
+    out.push(model("stop_sign", vec![(200.0, stop_sign())], Some((0.06, 2.2)), 0.8));
+    out.push(model("bus_stop", vec![(300.0, bus_stop())], Some((1.1, 2.5)), 0.15));
+    out.push(model("utility_pole", vec![(400.0, utility_pole())], Some((0.14, 8.0)), 0.05));
     out.push(model("start_arch", vec![(700.0, start_arch(span))], None, 0.0));
     out
+}
+
+fn street_lamp() -> Parts {
+    let mut metal = MeshData::default();
+    let mut light = MeshData::default();
+    metal.push_cone([0.0, -0.3, 0.0], [0.0, 6.0, 0.0], 0.11, 0.065, 8, [0.42, 0.45, 0.48]);
+    metal.push_box([-0.04, 5.88, -0.05], [0.04, 6.02, 1.35], 1.0, [0.42, 0.45, 0.48]);
+    light.push_box([-0.14, 5.78, 1.05], [0.14, 5.9, 1.55], 1.0, [1.0, 0.96, 0.86]);
+    vec![(MaterialId::Metal, metal), (MaterialId::WhitePaint, light)]
+}
+
+fn traffic_signal() -> Parts {
+    let mut metal = MeshData::default();
+    let mut red = MeshData::default();
+    let mut white = MeshData::default();
+    metal.push_cone([0.0, -0.25, 0.0], [0.0, 3.1, 0.0], 0.065, 0.055, 8, [0.35, 0.37, 0.4]);
+    metal.push_box([-0.16, 2.45, -0.14], [0.16, 3.25, 0.12], 1.0, [0.22, 0.23, 0.25]);
+    red.push_box([-0.09, 2.95, 0.11], [0.09, 3.15, 0.15], 1.0, [0.95, 0.12, 0.08]);
+    white.push_box([-0.09, 2.71, 0.11], [0.09, 2.9, 0.15], 1.0, [0.95, 0.65, 0.1]);
+    vec![(MaterialId::Metal, metal), (MaterialId::RedPaint, red), (MaterialId::WhitePaint, white)]
+}
+
+fn stop_sign() -> Parts {
+    let mut metal = MeshData::default();
+    let mut red = MeshData::default();
+    let mut white = MeshData::default();
+    metal.push_cone([0.0, -0.25, 0.0], [0.0, 2.05, 0.0], 0.035, 0.035, 8, [0.65, 0.67, 0.7]);
+    red.push_box([-0.36, 1.9, 0.02], [0.36, 2.62, 0.06], 1.0, [0.85, 0.12, 0.1]);
+    white.push_box([-0.39, 1.87, 0.0], [0.39, 2.65, 0.03], 1.0, [0.96, 0.96, 0.94]);
+    vec![(MaterialId::Metal, metal), (MaterialId::RedPaint, red), (MaterialId::WhitePaint, white)]
+}
+
+fn bus_stop() -> Parts {
+    let mut metal = MeshData::default();
+    let mut glass = MeshData::default();
+    let dark = [0.28, 0.31, 0.35];
+    for x in [-1.45, 1.45] {
+        for z in [-0.65, 0.65] {
+            metal.push_box([x - 0.05, -0.2, z - 0.05], [x + 0.05, 2.35, z + 0.05], 1.0, dark);
+        }
+    }
+    metal.push_box([-1.65, 2.32, -0.85], [1.65, 2.45, 0.95], 1.0, dark);
+    metal.push_box([-1.15, 0.45, -0.5], [1.15, 0.52, -0.15], 1.0, [0.58, 0.42, 0.28]);
+    glass.push_box([-1.4, 0.25, -0.66], [1.4, 2.25, -0.62], 1.0, [0.7, 0.8, 0.86]);
+    vec![(MaterialId::Metal, metal), (MaterialId::Water, glass)]
+}
+
+fn utility_pole() -> Parts {
+    let mut bark = MeshData::default();
+    let mut metal = MeshData::default();
+    bark.push_cone([0.0, -0.4, 0.0], [0.0, 8.2, 0.0], 0.14, 0.09, 8, [0.58, 0.50, 0.40]);
+    metal.push_box([-0.9, 7.6, -0.06], [0.9, 7.72, 0.06], 1.0, [0.48, 0.5, 0.52]);
+    vec![(MaterialId::Bark, bark), (MaterialId::Metal, metal)]
 }

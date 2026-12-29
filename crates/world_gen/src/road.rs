@@ -291,6 +291,187 @@ impl Paving<'_> {
             }
         }
     }
+
+    /// Aires de stationnement en enrobé léger, roulables.
+    pub fn parkings(
+        &self,
+        polys: &[crate::geom::Polygon],
+        bank: &mut MeshBank,
+        ground: &mut Vec<GroundTriangle>,
+    ) {
+        let tile = MaterialId::Asphalt.tile_size();
+        for poly in polys {
+            let mut ring = poly.ring.clone();
+            if poly.signed_area() < 0.0 {
+                ring.reverse();
+            }
+            for [i, j, k] in crate::geom::triangulate(&ring) {
+                let ps = [k, j, i].map(|q| ring[q]);
+                let mid = [
+                    (ps[0][0] + ps[1][0] + ps[2][0]) / 3.0,
+                    (ps[0][1] + ps[1][1] + ps[2][1]) / 3.0,
+                ];
+                if self.relief.main.nearest(mid, 12.0).is_some_and(|h| h.outside < 0.2) {
+                    continue;
+                }
+                let mut buf = Buffers::default();
+                let verts = ps.map(|p| {
+                    let s = self.relief.sample(p[0], p[1], &mut buf);
+                    Vertex {
+                        p: [p[0], s.smooth + 0.04, p[1]],
+                        n: [0.0, 1.0, 0.0],
+                        uv: [p[0] / tile, p[1] / tile],
+                        c: [0.84, 0.84, 0.82],
+                    }
+                });
+                let area = cross(sub(verts[1].p, verts[0].p), sub(verts[2].p, verts[0].p))[1];
+                if area <= 1e-3 {
+                    continue;
+                }
+                bank.mesh(
+                    "parking",
+                    MaterialId::Asphalt,
+                    PhysicsClass::Ground(SurfaceType::Asphalt),
+                    chunk_of(mid[0], mid[1]),
+                )
+                .push_fan(&verts);
+                ground.push(GroundTriangle {
+                    p: verts.map(|v| v.p),
+                    n: verts.map(|v| v.n),
+                    surface: SurfaceType::Asphalt,
+                });
+            }
+        }
+    }
+
+    /// Voies ferrées : ballast en gravier et deux rails métalliques (écartement 1,435 m).
+    pub fn railways(&self, lines: &[Vec<V2>], bank: &mut MeshBank) {
+        let mut buf = Buffers::default();
+        let tile = MaterialId::Gravel.tile_size();
+        for line in lines {
+            if line.len() < 2 {
+                continue;
+            }
+            for w in line.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+                if len < 0.2 {
+                    continue;
+                }
+                let r = [-(b[1] - a[1]) / len, (b[0] - a[0]) / len];
+                let ya = self.relief.sample(a[0], a[1], &mut buf).smooth + 0.06;
+                let yb = self.relief.sample(b[0], b[1], &mut buf).smooth + 0.06;
+                let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+                let chunk = chunk_of(mid[0], mid[1]);
+                let ballast = [
+                    Vertex {
+                        p: [a[0] - r[0] * 1.6, ya, a[1] - r[1] * 1.6],
+                        n: [0.0, 1.0, 0.0],
+                        uv: [-1.6 / tile, 0.0],
+                        c: [0.68, 0.66, 0.64],
+                    },
+                    Vertex {
+                        p: [a[0] + r[0] * 1.6, ya, a[1] + r[1] * 1.6],
+                        n: [0.0, 1.0, 0.0],
+                        uv: [1.6 / tile, 0.0],
+                        c: [0.68, 0.66, 0.64],
+                    },
+                    Vertex {
+                        p: [b[0] + r[0] * 1.6, yb, b[1] + r[1] * 1.6],
+                        n: [0.0, 1.0, 0.0],
+                        uv: [1.6 / tile, len / tile],
+                        c: [0.68, 0.66, 0.64],
+                    },
+                    Vertex {
+                        p: [b[0] - r[0] * 1.6, yb, b[1] - r[1] * 1.6],
+                        n: [0.0, 1.0, 0.0],
+                        uv: [-1.6 / tile, len / tile],
+                        c: [0.68, 0.66, 0.64],
+                    },
+                ];
+                bank.mesh("railway", MaterialId::Gravel, PhysicsClass::Visual, chunk)
+                    .push_fan(&ballast);
+                for rail_off in [-0.7175f32, 0.7175] {
+                    let ra = [a[0] + r[0] * rail_off, ya + 0.09, a[1] + r[1] * rail_off];
+                    let rb = [b[0] + r[0] * rail_off, yb + 0.09, b[1] + r[1] * rail_off];
+                    let quad = [
+                        Vertex {
+                            p: [ra[0] - r[0] * 0.05, ra[1], ra[2] - r[1] * 0.05],
+                            n: [0.0, 1.0, 0.0],
+                            uv: [0.0, 0.0],
+                            c: [0.55, 0.56, 0.58],
+                        },
+                        Vertex {
+                            p: [ra[0] + r[0] * 0.05, ra[1], ra[2] + r[1] * 0.05],
+                            n: [0.0, 1.0, 0.0],
+                            uv: [0.1, 0.0],
+                            c: [0.55, 0.56, 0.58],
+                        },
+                        Vertex {
+                            p: [rb[0] + r[0] * 0.05, rb[1], rb[2] + r[1] * 0.05],
+                            n: [0.0, 1.0, 0.0],
+                            uv: [0.1, len],
+                            c: [0.55, 0.56, 0.58],
+                        },
+                        Vertex {
+                            p: [rb[0] - r[0] * 0.05, rb[1], rb[2] - r[1] * 0.05],
+                            n: [0.0, 1.0, 0.0],
+                            uv: [0.0, len],
+                            c: [0.55, 0.56, 0.58],
+                        },
+                    ];
+                    bank.mesh("railway", MaterialId::Metal, PhysicsClass::Visual, chunk)
+                        .push_fan(&quad);
+                }
+            }
+        }
+    }
+
+    /// Passages piétons zébrés sur la spéciale ou les routes secondaires.
+    pub fn crossings(&self, pts: &[V2], bank: &mut MeshBank) {
+        let pick = |p: V2| -> Option<(Node, &Path, f32)> {
+            if let Some(h) = self.relief.main.nearest(p, 10.0)
+                && h.gap <= h.node.half + 1.5
+            {
+                return Some((h.node, &self.relief.main, 0.025));
+            }
+            for road in &self.relief.roads {
+                if road.may_reach(p, 12.0)
+                    && let Some(h) = road.nearest(p, 10.0)
+                    && h.gap <= h.node.half + 1.5
+                {
+                    return Some((h.node, road, LIFT + 0.025));
+                }
+            }
+            None
+        };
+        for &p in pts {
+            let Some((node, path, lift)) = pick(p) else { continue };
+            let fwd = node.forward;
+            let right = [-fwd[1], fwd[0]];
+            let chunk = chunk_of(node.pos[0], node.pos[2]);
+            let mesh = bank.mesh("crossing", MaterialId::WhitePaint, PhysicsClass::Visual, chunk);
+            let span = (node.half - 0.35).max(1.2);
+            let stripes = ((span * 2.0) / 0.95).round().max(3.0) as usize;
+            for k in 0..stripes {
+                let lat = -span + (k as f32 + 0.5) * (span * 2.0 / stripes as f32);
+                let y = node.pos[1] + node.drop(&path.section, lat) + lift;
+                let c = [node.pos[0] + right[0] * lat, node.pos[2] + right[1] * lat];
+                let corner = |s: f32, l: f32| Vertex {
+                    p: [c[0] + fwd[0] * s + right[0] * l, y, c[1] + fwd[1] * s + right[1] * l],
+                    n: [0.0, 1.0, 0.0],
+                    uv: [l, s],
+                    c: [0.85, 0.85, 0.82],
+                };
+                mesh.push_fan(&[
+                    corner(-1.4, -0.22),
+                    corner(-1.4, 0.22),
+                    corner(1.4, 0.22),
+                    corner(1.4, -0.22),
+                ]);
+            }
+        }
+    }
 }
 
 /// Rustines : bitume plus sombre et net sur une portion de la largeur.

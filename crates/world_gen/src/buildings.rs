@@ -5,7 +5,7 @@ use crate::map::Building;
 use crate::noise::Rng;
 use crate::relief::Relief;
 use crate::{Collider, ColliderShape, GroundIndex, MaterialId, MeshData, PhysicsClass};
-use track_core::RoofKind;
+use track_core::{BuildingKind, RoofKind};
 
 const EAVES: f32 = 0.4;
 
@@ -54,6 +54,7 @@ impl Rect {
 }
 
 struct Style {
+    kind: BuildingKind,
     wall: MaterialId,
     wall_tint: V3,
     roof: MaterialId,
@@ -61,18 +62,74 @@ struct Style {
     shutters: V3,
 }
 
+fn srgb_to_linear(rgb: [u8; 3]) -> V3 {
+    rgb.map(|c| {
+        let s = c as f32 / 255.0;
+        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    })
+}
+
 impl Style {
-    fn new(rng: &mut Rng) -> Self {
+    fn for_building(b: &Building, rng: &mut Rng) -> Self {
         let plaster = [[1.0, 0.98, 0.94], [0.92, 0.82, 0.68], [0.86, 0.86, 0.84], [1.0, 0.9, 0.78]];
         let colors = [[0.1, 0.17, 0.2], [0.2, 0.09, 0.05], [0.09, 0.16, 0.09], [0.32, 0.31, 0.28]];
         let pick = |r: f32, n: usize| ((r * n as f32) as usize).min(n - 1);
-        let stone = rng.unit() < 0.4;
-        let light = rng.range(0.85, 1.1);
+        let light = rng.range(0.88, 1.08);
+        let (default_wall, default_wt, default_roof, default_rt) = match b.kind {
+            BuildingKind::Industrial => {
+                (MaterialId::Metal, [0.76, 0.78, 0.80], MaterialId::Metal, [0.42, 0.45, 0.48])
+            }
+            BuildingKind::Commercial => {
+                (MaterialId::Plaster, [0.90, 0.88, 0.84], MaterialId::RoofSlate, [0.65, 0.68, 0.72])
+            }
+            BuildingKind::Church => (
+                MaterialId::DryStone,
+                [0.96, 0.94, 0.88],
+                MaterialId::RoofSlate,
+                [0.55, 0.58, 0.65],
+            ),
+            BuildingKind::Apartments => (
+                MaterialId::Plaster,
+                plaster[pick(rng.unit(), 4)],
+                MaterialId::RoofSlate,
+                [light; 3],
+            ),
+            BuildingKind::Garage => {
+                (MaterialId::Plaster, [0.84, 0.82, 0.78], MaterialId::RoofTile, [light; 3])
+            }
+            BuildingKind::House => {
+                let stone = rng.unit() < 0.28;
+                (
+                    if stone { MaterialId::DryStone } else { MaterialId::Plaster },
+                    if stone { [light; 3] } else { plaster[pick(rng.unit(), 4)] },
+                    if rng.unit() < 0.45 { MaterialId::RoofSlate } else { MaterialId::RoofTile },
+                    [light; 3],
+                )
+            }
+        };
+        let (wall, wall_tint) = match b.wall_color {
+            Some(rgb) => (MaterialId::Plaster, srgb_to_linear(rgb)),
+            None => (default_wall, default_wt),
+        };
+        let (roof, roof_tint) = match b.roof_color {
+            Some(rgb) => {
+                let mat = if b.kind == BuildingKind::Industrial {
+                    MaterialId::Metal
+                } else {
+                    MaterialId::RoofTile
+                };
+                // Compensate albedo brightness of RoofTile/Metal slightly so OSM colors stay accurate.
+                let lin = srgb_to_linear(rgb);
+                (mat, lin.map(|v| (v * 1.45).clamp(0.06, 1.4)))
+            }
+            None => (default_roof, default_rt),
+        };
         Self {
-            wall: if stone { MaterialId::DryStone } else { MaterialId::Plaster },
-            wall_tint: if stone { [light; 3] } else { plaster[pick(rng.unit(), 4)] },
-            roof: if rng.unit() < 0.5 { MaterialId::RoofSlate } else { MaterialId::RoofTile },
-            roof_tint: [rng.range(0.85, 1.1); 3],
+            kind: b.kind,
+            wall,
+            wall_tint,
+            roof,
+            roof_tint,
             shutters: colors[pick(rng.unit(), 4)],
         }
     }
@@ -127,7 +184,7 @@ pub fn usable(relief: &Relief, b: &Building) -> bool {
 }
 
 pub fn build(
-    list: &[Building],
+    list: &[&Building],
     ground: &GroundIndex,
     seed: u64,
     bank: &mut MeshBank,
@@ -135,7 +192,7 @@ pub fn build(
 ) {
     for b in list {
         let mut rng = Rng::new(seed ^ (b.id as u64).wrapping_mul(0x5851));
-        let style = Style::new(&mut rng);
+        let style = Style::for_building(b, &mut rng);
         let rect = Rect::fit(&b.ring);
         // Contour dans le sens horaire vu du dessus : l'extérieur est à gauche.
         let mut ring = match &rect {
@@ -178,7 +235,9 @@ pub fn build(
             (_, RoofKind::Flat) => flat(&mut site, &style, &ring, eaves),
             _ => sloped(&mut site, &style, &ring, eaves),
         }
-        if let (Some(r), true) = (&rect, b.roof != RoofKind::Flat && b.height < 12.0) {
+        if let (Some(r), true) =
+            (&rect, b.roof != RoofKind::Flat && b.kind == BuildingKind::House && b.height < 12.0)
+        {
             let u = r.half[0] * rng.range(-0.55, 0.55);
             let c = r.at(u, r.half[1] * 0.25);
             let top = eaves + rise + 0.55;
@@ -225,14 +284,64 @@ fn wall(site: &mut Site, style: &Style, a: V2, b: V2, y: [f32; 3], rng: &mut Rng
     if len < 3.2 {
         return;
     }
+    if style.kind == BuildingKind::Garage {
+        if len >= 3.4 {
+            let s = len * 0.5;
+            panel(
+                MaterialId::Metal,
+                [s - 1.2, s + 1.2],
+                [y[1], (y[1] + 2.2).min(y[2] - 0.15)],
+                0.03,
+                [0.62, 0.64, 0.66],
+            );
+        }
+        return;
+    }
+    if style.kind == BuildingKind::Industrial {
+        if len >= 8.0 && rng.unit() < 0.65 {
+            let s = len * 0.5;
+            panel(
+                MaterialId::Metal,
+                [s - 2.0, s + 2.0],
+                [y[1], (y[1] + 4.0).min(y[2] - 0.4)],
+                0.04,
+                [0.28, 0.30, 0.33],
+            );
+        }
+        if y[2] - y[1] > 4.2 {
+            let bays = (len / 5.5).floor().max(1.0) as usize;
+            for k in 0..bays {
+                let s = len * (k as f32 + 0.5) / bays as f32;
+                panel(
+                    MaterialId::Water,
+                    [s - 1.4, s + 1.4],
+                    [y[2] - 1.4, y[2] - 0.5],
+                    0.03,
+                    [0.45, 0.49, 0.54],
+                );
+            }
+        }
+        return;
+    }
     let bays = ((len - 0.8) / 3.1).floor().max(1.0) as usize;
     let floors = (((y[2] - y[1]) / 2.7).floor() as usize).clamp(1, 12);
     let door = (rng.unit() * bays as f32) as usize;
     let has_door = rng.unit() < 0.6;
+    let has_shutters = style.kind == BuildingKind::House;
     for f in 0..floors {
         for k in 0..bays {
             let s = len * (k as f32 + 0.5) / bays as f32;
             let base = y[1] + f as f32 * 2.7;
+            if f == 0 && style.kind == BuildingKind::Commercial && base + 2.5 < y[2] {
+                panel(
+                    MaterialId::Water,
+                    [s - 1.15, s + 1.15],
+                    [base + 0.15, base + 2.4],
+                    0.04,
+                    [0.48, 0.54, 0.60],
+                );
+                continue;
+            }
             if f == 0 && has_door && k == door {
                 panel(
                     MaterialId::WhitePaint,
@@ -253,7 +362,11 @@ fn wall(site: &mut Site, style: &Style, a: V2, b: V2, y: [f32; 3], rng: &mut Rng
             if rng.unit() < 0.18 || base + 2.25 > y[2] {
                 continue;
             }
-            let h = [base + 0.95, base + 2.15];
+            let h = if style.kind == BuildingKind::Church {
+                [base + 0.7, (base + 2.6).min(y[2] - 0.25)]
+            } else {
+                [base + 0.95, base + 2.15]
+            };
             panel(
                 MaterialId::WhitePaint,
                 [s - 0.58, s + 0.58],
@@ -263,15 +376,17 @@ fn wall(site: &mut Site, style: &Style, a: V2, b: V2, y: [f32; 3], rng: &mut Rng
             );
             panel(MaterialId::Water, [s - 0.45, s + 0.45], h, 0.04, [0.5, 0.52, 0.55]);
             panel(MaterialId::WhitePaint, [s - 0.03, s + 0.03], h, 0.05, [0.9; 3]);
-            for side in [-1.0, 1.0] {
-                let (p, q) = (s + side * 0.5, s + side * 1.0);
-                panel(
-                    MaterialId::WhitePaint,
-                    [p.min(q), p.max(q)],
-                    [h[0] - 0.03, h[1] + 0.03],
-                    0.06,
-                    style.shutters,
-                );
+            if has_shutters {
+                for side in [-1.0, 1.0] {
+                    let (p, q) = (s + side * 0.5, s + side * 1.0);
+                    panel(
+                        MaterialId::WhitePaint,
+                        [p.min(q), p.max(q)],
+                        [h[0] - 0.03, h[1] + 0.03],
+                        0.06,
+                        style.shutters,
+                    );
+                }
             }
         }
     }

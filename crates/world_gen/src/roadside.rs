@@ -84,6 +84,72 @@ pub fn furniture(site: &mut Site, start: f32, finish: f32) -> Vec<Placement> {
     out
 }
 
+/// Pose le mobilier urbain réellement cartographié dans OSM (lampadaires, feux,
+/// panneaux stop, abribus, poteaux), en décalant hors chaussée les nœuds posés sur l'axe.
+pub fn mapped_furniture(site: &mut Site, map: &crate::map::MapData) -> Vec<Placement> {
+    let mut out = Vec::new();
+    let mut place = |pts: &[[f32; 2]], model: &'static str, push_off: bool| {
+        for &raw in pts {
+            let near_main = site.relief.main.nearest(raw, 28.0);
+            let (mut p, yaw) = if let Some(h) = near_main {
+                let mut q = raw;
+                if push_off && h.gap <= h.node.half + 0.5 {
+                    let sign = if h.lateral >= 0.0 { 1.0 } else { -1.0 };
+                    let lat = sign * (h.node.half + site.relief.main.section.extra() + 0.65);
+                    let pos = h.node.at(&site.relief.main.section, lat);
+                    q = [pos[0], pos[2]];
+                }
+                (q, heading(h.node.forward) + if h.lateral >= 0.0 { PI } else { 0.0 })
+            } else {
+                let side = site
+                    .relief
+                    .roads
+                    .iter()
+                    .filter(|r| r.may_reach(raw, 24.0))
+                    .filter_map(|r| r.nearest(raw, 24.0))
+                    .min_by(|a, b| a.gap.total_cmp(&b.gap));
+                match side {
+                    Some(h) => {
+                        let mut q = raw;
+                        if push_off && h.gap <= h.node.half + 0.5 {
+                            let sign = if h.lateral >= 0.0 { 1.0 } else { -1.0 };
+                            let lat = sign * (h.node.half + 0.65);
+                            let pos = h.node.at(
+                                &crate::path::Section { crown: 0.0, shoulder: 0.0, ditch: false },
+                                lat,
+                            );
+                            q = [pos[0], pos[2]];
+                        }
+                        (q, heading(h.node.forward))
+                    }
+                    None => (raw, 0.0),
+                }
+            };
+            if site.building(p) < 0.35 || site.stream(p) < 0.3 {
+                continue;
+            }
+            // Évite de poser un lampadaire ou abribus en plein milieu de la chaussée principale.
+            if let Some(h) = site.relief.main.nearest(p, 12.0)
+                && h.gap <= h.node.half + 0.25
+            {
+                let sign = if h.lateral >= 0.0 { 1.0 } else { -1.0 };
+                let lat = sign * (h.node.half + site.relief.main.section.extra() + 0.8);
+                let pos = h.node.at(&site.relief.main.section, lat);
+                p = [pos[0], pos[2]];
+            }
+            let Some(g) = site.ground.hit(p[0], p[1]) else { continue };
+            out.push(Placement { model, pos: [p[0], g.height, p[1]], yaw, scale: 1.0 });
+            site.block(p, p, 0.45);
+        }
+    };
+    place(&map.lamps, "street_lamp", true);
+    place(&map.signals, "traffic_signal", true);
+    place(&map.stops, "stop_sign", true);
+    place(&map.bus_stops, "bus_stop", true);
+    place(&map.poles, "utility_pole", false);
+    out
+}
+
 fn put_tent(
     site: &mut Site,
     node: &Node,

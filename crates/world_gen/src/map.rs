@@ -4,7 +4,7 @@ use crate::geom::{Polygon, V2, dist2, lerp, smoothstep};
 use crate::path::{Node, Path, Section};
 use crate::relief::{Lake, Relief};
 use crate::terrain::LandCover;
-use track_core::{FeatureKind, LeafKind, RoofKind, SurfaceType, TrackProject};
+use track_core::{BuildingKind, FeatureKind, LeafKind, RoofKind, SurfaceType, TrackProject};
 
 /// Au-delà de cette distance à la spéciale, routes et ruisseaux sont ignorés.
 const LINEAR_REACH: f32 = 450.0;
@@ -13,6 +13,9 @@ pub struct Building {
     pub ring: Polygon,
     pub height: f32,
     pub roof: RoofKind,
+    pub kind: BuildingKind,
+    pub wall_color: Option<[u8; 3]>,
+    pub roof_color: Option<[u8; 3]>,
     pub id: i64,
 }
 
@@ -24,7 +27,15 @@ pub struct MapData {
     pub buildings: Vec<Building>,
     pub hedges: Vec<Vec<V2>>,
     pub walls: Vec<(Vec<V2>, f32)>,
+    pub fences: Vec<(Vec<V2>, f32)>,
+    pub railways: Vec<Vec<V2>>,
     pub trees: Vec<V2>,
+    pub lamps: Vec<V2>,
+    pub signals: Vec<V2>,
+    pub stops: Vec<V2>,
+    pub bus_stops: Vec<V2>,
+    pub crossings: Vec<V2>,
+    pub poles: Vec<V2>,
     roads: Vec<(Vec<V2>, f32, SurfaceType)>,
     streams: Vec<(Vec<V2>, f32)>,
     waters: Vec<Polygon>,
@@ -46,18 +57,25 @@ impl MapData {
             if f.kind.is_area() {
                 let Some(poly) = Polygon::new(pts) else { continue };
                 match f.kind {
-                    FeatureKind::Building { height, roof } => m.buildings.push(Building {
-                        ring: poly,
-                        height: size_or(height, 6.0, 2.5, 60.0),
-                        roof,
-                        id: f.osm_id,
-                    }),
+                    FeatureKind::Building { height, roof, kind, wall_color, roof_color } => {
+                        m.buildings.push(Building {
+                            ring: poly,
+                            height: size_or(height, 6.0, 2.5, 60.0),
+                            roof,
+                            kind,
+                            wall_color,
+                            roof_color,
+                            id: f.osm_id,
+                        })
+                    }
                     FeatureKind::Forest { leaf } => {
                         m.cover.forests.push(poly);
                         m.leaves.push(leaf);
                     }
                     FeatureKind::Field => m.cover.fields.push(poly),
                     FeatureKind::Meadow => m.cover.meadows.push(poly),
+                    FeatureKind::Parking => m.cover.parkings.push(poly),
+                    FeatureKind::Residential => m.cover.residential.push(poly),
                     _ => m.waters.push(poly),
                 }
                 continue;
@@ -70,9 +88,19 @@ impl MapData {
                 FeatureKind::Wall { height } => {
                     m.walls.push((resample(&pts, 2.0), size_or(height, 1.2, 0.5, 6.0)));
                 }
+                FeatureKind::Fence { height } => {
+                    m.fences.push((resample(&pts, 2.5), size_or(height, 1.3, 0.5, 4.0)));
+                }
+                FeatureKind::Railway => m.railways.push(resample(&pts, 3.0)),
                 FeatureKind::Stream { width } => {
                     m.streams.push((pts, size_or(width, 2.0, 0.6, 12.0)))
                 }
+                FeatureKind::StreetLamp => m.lamps.push(pts[0]),
+                FeatureKind::TrafficSignal => m.signals.push(pts[0]),
+                FeatureKind::StopSign => m.stops.push(pts[0]),
+                FeatureKind::BusStop => m.bus_stops.push(pts[0]),
+                FeatureKind::Crossing => m.crossings.push(pts[0]),
+                FeatureKind::UtilityPole => m.poles.push(pts[0]),
                 _ => m.trees.push(pts[0]),
             }
         }
@@ -124,8 +152,15 @@ impl MapData {
         }
         for (pts, width, surface) in &self.roads {
             let line = resample(&smooth(pts), 1.5);
-            // La spéciale emprunte souvent une route de la carte : ne pas la doubler.
+            let perimeter: f32 = line.windows(2).map(|w| dist2(w[0], w[1])).sum();
+            let is_roundabout =
+                pts.len() >= 6 && dist2(pts[0], pts[pts.len() - 1]) < 8.0 && perimeter < 280.0;
+            // La spéciale emprunte souvent une route de la carte : ne pas la doubler
+            // (sauf l'anneau d'un rond-point, conservé entier).
             let doubled = |i: usize| {
+                if is_roundabout {
+                    return false;
+                }
                 let p = line[i];
                 let (a, b) = (line[i.saturating_sub(1)], line[(i + 1).min(line.len() - 1)]);
                 let l = dist2(a, b).max(1e-3);

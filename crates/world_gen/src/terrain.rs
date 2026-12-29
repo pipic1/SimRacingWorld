@@ -20,6 +20,8 @@ pub struct LandCover {
     pub fields: Vec<Polygon>,
     pub meadows: Vec<Polygon>,
     pub forests: Vec<Polygon>,
+    pub residential: Vec<Polygon>,
+    pub parkings: Vec<Polygon>,
 }
 
 pub fn nearby(polys: &[Polygon], min: V2, margin: f32) -> Vec<&Polygon> {
@@ -329,29 +331,45 @@ fn shaded(c: V3, forest: f32) -> V3 {
     std::array::from_fn(|k| c[k] * lerp(1.0, shade[k], forest))
 }
 
-pub fn mesh(relief: &Relief, cover: &LandCover, leaves: &[Leaf], bank: &mut MeshBank) {
+pub fn mesh(
+    relief: &Relief,
+    cover: &LandCover,
+    leaves: &[Leaf],
+    aerial: Option<([f32; 2], [f32; 2])>,
+    bank: &mut MeshBank,
+    aerial_bank: &mut MeshBank,
+) {
     let mut by_chunk: BTreeMap<(i32, i32), Vec<&Leaf>> = BTreeMap::new();
     for l in leaves {
         by_chunk.entry(chunk_of(l.min[0], l.min[1])).or_default().push(l);
     }
-    let parts: Vec<MeshBank> = by_chunk
+    let parts: Vec<(MeshBank, MeshBank)> = by_chunk
         .into_par_iter()
         .map(|(chunk, leaves)| {
             let mut bank = MeshBank::default();
+            let mut abank = MeshBank::default();
             let min = [chunk.0 as f32 * CHUNK_SIZE, chunk.1 as f32 * CHUNK_SIZE];
             let tint = Tint::new(relief, cover, min);
             for leaf in leaves {
-                mesh_leaf(leaf, chunk, &tint, &mut bank);
+                mesh_leaf(leaf, chunk, &tint, aerial, &mut bank, &mut abank);
             }
-            bank
+            (bank, abank)
         })
         .collect();
-    for p in parts {
+    for (p, ap) in parts {
         bank.absorb(p);
+        aerial_bank.absorb(ap);
     }
 }
 
-fn mesh_leaf(leaf: &Leaf, chunk: (i32, i32), tint: &Tint, bank: &mut MeshBank) {
+fn mesh_leaf(
+    leaf: &Leaf,
+    chunk: (i32, i32),
+    tint: &Tint,
+    aerial: Option<([f32; 2], [f32; 2])>,
+    bank: &mut MeshBank,
+    aerial_bank: &mut MeshBank,
+) {
     let tints: Vec<_> =
         (0..leaf.verts.len()).map(|k| tint.land(leaf.pos(k), &leaf.verts[k], leaf.cell)).collect();
     let vertex = |k: usize, land: usize| {
@@ -372,6 +390,34 @@ fn mesh_leaf(leaf: &Leaf, chunk: (i32, i32), tint: &Tint, bank: &mut MeshBank) {
                         if l + 1 == LAND.len() || field(l).iter().all(|v| *v > 0.0) {
                             break;
                         }
+                    }
+                }
+                if let Some((amin, asize)) = aerial {
+                    let ps = tri.map(|k| leaf.pos(k));
+                    let cx = (ps[0][0] + ps[1][0] + ps[2][0]) / 3.0;
+                    let cz = (ps[0][2] + ps[1][2] + ps[2][2]) / 3.0;
+                    let inside = cx >= amin[0]
+                        && cz >= amin[1]
+                        && cx <= amin[0] + asize[0]
+                        && cz <= amin[1] + asize[1];
+                    if inside {
+                        let surface = LAND[pieces[0]].1;
+                        let verts = tri.map(|k| {
+                            let p = leaf.pos(k);
+                            Vertex {
+                                p,
+                                n: leaf.verts[k].n,
+                                uv: [
+                                    ((p[0] - amin[0]) / asize[0]).clamp(0.001, 0.999),
+                                    ((p[2] - amin[1]) / asize[1]).clamp(0.001, 0.999),
+                                ],
+                                c: [1.0, 1.0, 1.0],
+                            }
+                        });
+                        aerial_bank
+                            .mesh("aerial", MaterialId::Grass, PhysicsClass::Ground(surface), chunk)
+                            .push_fan(&verts);
+                        continue;
                     }
                 }
                 if let [land] = pieces[..] {

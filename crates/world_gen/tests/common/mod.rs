@@ -42,7 +42,13 @@ pub fn village() -> TrackProject {
             .map(|(u, v)| [x + (u * c - v * s) * 0.5, z + (u * s + v * c) * 0.5])
             .to_vec()
     };
-    let house = |height, roof| FeatureKind::Building { height, roof };
+    let house = |height, roof| FeatureKind::Building {
+        height,
+        roof,
+        kind: track_core::BuildingKind::default(),
+        wall_color: None,
+        roof_color: None,
+    };
     add(house(6.0, RoofKind::Gabled), &rect(-100.0, 10.0, 14.0, 9.0, -0.3));
     add(house(5.5, RoofKind::Hipped), &rect(-72.0, 38.0, 12.0, 10.0, -0.2));
     add(house(7.0, RoofKind::Gabled), &rect(-45.0, 4.0, 9.0, 13.0, 0.0));

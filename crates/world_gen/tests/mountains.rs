@@ -29,7 +29,7 @@ fn alps() -> TrackProject {
 }
 
 fn world(p: &TrackProject) -> World {
-    let small = Options { backdrop_texture: [1024, 256] };
+    let small = Options { backdrop_texture: [1024, 256], ..Options::default() };
     generate_with(p, &small).expect("projet valide")
 }
 

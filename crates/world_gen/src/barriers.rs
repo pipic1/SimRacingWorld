@@ -47,6 +47,15 @@ impl Barriers<'_, '_> {
         }
     }
 
+    /// Clôtures légères cartographiées (poteaux métalliques + deux lisses fines).
+    pub fn mapped_fences(&mut self, fences: &[(Vec<V2>, f32)]) {
+        for (line, height) in fences {
+            for run in self.clear_runs(line) {
+                self.fence(&run, *height);
+            }
+        }
+    }
+
     fn clear_runs(&self, line: &[V2]) -> Vec<Vec<Post>> {
         let mut out = vec![Vec::new()];
         for p in line {
@@ -63,8 +72,8 @@ impl Barriers<'_, '_> {
     }
 
     /// Bords de la spéciale : glissières dans les virages exposés, puis tronçons de
-    /// murets et de haies tirés au sort.
-    pub fn roadside(&mut self, relief: &Relief) {
+    /// murets et de haies tirés au sort (coupés en zone résidentielle / parking).
+    pub fn roadside(&mut self, relief: &Relief, cover: &crate::terrain::LandCover) {
         let biome = relief.project.biome;
         let path = &relief.main;
         let sec = path.section;
@@ -126,7 +135,11 @@ impl Barriers<'_, '_> {
                     let l = side * (node.half + sec.extra() + gap);
                     let q = node.at(&sec, l);
                     let p = [q[0], q[2]];
+                    let urban = kind != Kind::Rail
+                        && (cover.residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0)
+                            || cover.parkings.iter().any(|r| r.near(p, 4.0) && r.sdf(p) < 4.0));
                     let fits = kind != Kind::None
+                        && !urban
                         && self.site.main_outside(p) > gap - 0.2
                         && self.site.road_outside(p) > 2.5
                         && self.site.building(p) > 1.2
@@ -248,6 +261,44 @@ impl Barriers<'_, '_> {
             });
         }
         self.collide(run, 1.5, 0.45, 0.75);
+    }
+
+    /// Clôture métallique légère (poteaux + deux lisses horizontales).
+    fn fence(&mut self, run: &[Post], height: f32) {
+        let h = height.clamp(0.8, 2.5);
+        for w in run.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let mid = [(a.p[0] + b.p[0]) * 0.5, (a.p[1] + b.p[1]) * 0.5];
+            let mesh = self.bank.mesh(
+                "fence",
+                MaterialId::Metal,
+                PhysicsClass::Wall,
+                chunk_of(mid[0], mid[1]),
+            );
+            mesh.push_box(
+                [a.p[0] - 0.035, a.y - 0.2, a.p[1] - 0.035],
+                [a.p[0] + 0.035, a.y + h, a.p[1] + 0.035],
+                1.0,
+                [0.45, 0.48, 0.46],
+            );
+            let len = dist2(a.p, b.p).max(1e-3);
+            let r = [-(b.p[1] - a.p[1]) / len * 0.025, (b.p[0] - a.p[0]) / len * 0.025];
+            for frac in [0.48, 0.92] {
+                let ya = a.y + h * frac;
+                let yb = b.y + h * frac;
+                let ps = [
+                    [a.p[0] - r[0], ya - 0.03, a.p[1] - r[1]],
+                    [b.p[0] - r[0], yb - 0.03, b.p[1] - r[1]],
+                    [b.p[0] - r[0], yb + 0.03, b.p[1] - r[1]],
+                    [a.p[0] - r[0], ya + 0.03, a.p[1] - r[1]],
+                ];
+                let uvs = [[0.0, 0.0], [len, 0.0], [len, 0.06], [0.0, 0.06]];
+                mesh.push_facet(&ps, &uvs, [0.55, 0.58, 0.56]);
+                let back = [ps[1], ps[0], ps[3], ps[2]];
+                mesh.push_facet(&back, &uvs, [0.55, 0.58, 0.56]);
+            }
+        }
+        self.collide(run, h, 0.08, 0.25);
     }
 
     /// Glissière métallique à profil ondulé, visible des deux côtés.
