@@ -1,9 +1,10 @@
 use crate::{Config, GeoError, OSM_ATTRIBUTION, Rect, elevation, overpass};
-use track_core::{MapFeature, TerrainGrid, TrackProject};
+use track_core::{MapFeature, Panorama, TerrainGrid, TrackProject};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Elevation,
+    Panorama,
     Osm,
 }
 
@@ -18,6 +19,7 @@ impl Progress {
     pub fn label(&self) -> &'static str {
         match self.stage {
             Stage::Elevation => "Téléchargement du relief",
+            Stage::Panorama => "Téléchargement des sommets à l'horizon",
             Stage::Osm => "Téléchargement des données OpenStreetMap",
         }
     }
@@ -28,6 +30,7 @@ impl Progress {
 pub struct AreaData {
     pub terrain: Option<TerrainGrid>,
     pub terrain_attribution: Option<String>,
+    pub panorama: Option<Panorama>,
     pub features: Option<Vec<MapFeature>>,
     pub warnings: Vec<String>,
 }
@@ -38,6 +41,8 @@ impl AreaData {
         let mut attributions = Vec::new();
         if let Some(terrain) = self.terrain {
             project.terrain = Some(terrain);
+            // Centré sur le relief : l'ancien ne correspond plus au nouveau.
+            project.panorama = self.panorama;
             project.attributions.retain(|a| !a.starts_with("Relief"));
             attributions.extend(self.terrain_attribution);
         }
@@ -67,12 +72,25 @@ pub fn download_area(
     step(Stage::Elevation, 0.0);
     let cell = elevation::cell_for(&area);
     let terrain = elevation::fetch_terrain(cfg, project.origin, &area, cell, &|f| {
-        step(Stage::Elevation, 0.5 * f)
+        step(Stage::Elevation, 0.2 * f)
     });
     let failure = match terrain {
         Ok(t) => {
             data.terrain = Some(t.grid);
             data.terrain_attribution = Some(t.attribution.to_owned());
+            // Source principale en panne : inutile de lui demander cent tuiles de plus.
+            if t.warning.is_none() {
+                step(Stage::Panorama, 0.2);
+                let far = elevation::fetch_panorama(cfg, project.origin, &area, &|f| {
+                    step(Stage::Panorama, 0.2 + 0.5 * f)
+                });
+                match far {
+                    Ok(p) => data.panorama = Some(p),
+                    Err(e) => {
+                        data.warnings.push(format!("Sommets à l'horizon indisponibles : {e}"))
+                    }
+                }
+            }
             data.warnings.extend(t.warning);
             None
         }
@@ -82,7 +100,7 @@ pub fn download_area(
         }
     };
 
-    step(Stage::Osm, 0.5);
+    step(Stage::Osm, 0.7);
     match overpass::fetch_features(cfg, project) {
         Ok(features) => data.features = Some(features),
         Err(e) if failure.is_some() => return Err(e),

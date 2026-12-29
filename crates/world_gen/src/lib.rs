@@ -8,11 +8,13 @@
 //! [`MaterialId::tile_size`] mètres. Sur la chaussée, `u` est l'écart à l'axe et `v`
 //! l'abscisse ; au sol, `u` et `v` suivent `x` et `z`.
 
+mod backdrop;
 mod barriers;
 mod buildings;
 mod flora;
 mod geom;
 mod ground;
+mod landscape;
 mod map;
 mod models;
 mod noise;
@@ -52,6 +54,23 @@ impl std::error::Error for GenError {}
 
 /// Génère le monde complet (coûteux : à appeler hors du thread d'interface).
 pub fn generate(project: &TrackProject) -> Result<World, GenError> {
+    generate_with(project, &Options::default())
+}
+
+/// Compromis entre finesse et mémoire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// Largeur et hauteur de la texture des montagnes ; 2048 × 512 suffit sur mobile.
+    pub backdrop_texture: [u32; 2],
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { backdrop_texture: [4096, 1024] }
+    }
+}
+
+pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World, GenError> {
     let line = Centerline::build(project).ok_or(GenError::InvalidTrack)?;
     if line.samples.iter().any(|s| s.pos.iter().any(|v| !v.is_finite())) {
         return Err(GenError::InvalidTrack);
@@ -116,7 +135,7 @@ pub fn generate(project: &TrackProject) -> Result<World, GenError> {
         shoulder_width: section.shoulder,
         shoulder_surface: road::shoulder_surface(biome.shoulder),
         ground_index: ground_index.clone(),
-        backdrop: None,
+        backdrop: backdrop::build(&relief, options.backdrop_texture),
     };
     world.markers = world.place_markers();
 

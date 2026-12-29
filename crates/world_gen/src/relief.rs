@@ -1,10 +1,12 @@
 //! Fonction de relief final : relief naturel, puis cours d'eau, routes secondaires
 //! et enfin plate-forme de la spéciale (prioritaire).
 
-use crate::geom::{Polygon, V2, lerp, smoothstep};
+use crate::CHUNK_SIZE;
+use crate::geom::{Polygon, V2, chunk_of, lerp, smoothstep};
 use crate::noise::fbm;
 use crate::path::{Hit, Path};
-use track_core::TrackProject;
+use std::collections::BTreeMap;
+use track_core::{Panorama, TrackProject};
 
 /// Portée du terrassement de la spéciale autour de l'axe.
 const REACH: f32 = 60.0;
@@ -22,6 +24,8 @@ pub struct Relief<'a> {
     /// Axes des ruisseaux ; l'altitude est celle de l'eau.
     pub streams: Vec<Path>,
     pub lakes: Vec<Lake>,
+    /// Cases du terrain détaillé et distance de chacune à la spéciale.
+    pub chunks: BTreeMap<(i32, i32), f32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -44,25 +48,83 @@ pub struct Buffers {
 
 impl<'a> Relief<'a> {
     pub fn new(project: &'a TrackProject, main: Path) -> Self {
-        Self { project, main, roads: Vec::new(), streams: Vec::new(), lakes: Vec::new() }
+        let chunks = crate::terrain::chunks(project, &main);
+        Self { project, main, roads: Vec::new(), streams: Vec::new(), lakes: Vec::new(), chunks }
     }
 
-    /// Relief naturel lissé (bicubique) : pas de facettes visibles entre mesures.
+    /// Relief naturel. Près du bord des mesures et au-delà, passe progressivement au
+    /// panorama lointain s'il existe.
     pub fn natural(&self, x: f32, z: f32) -> f32 {
+        let pano = self.project.panorama.as_ref().filter(|p| p.is_consistent());
+        let (t, pano) = match (&self.project.terrain, pano) {
+            (Some(t), Some(p)) => (t, p),
+            (Some(_), None) => return self.measured(x, z),
+            (None, Some(p)) => return panorama_height(p, x, z),
+            (None, None) => return 0.0,
+        };
+        let max = t.max();
+        let inside = (x - t.min[0]).min(z - t.min[1]).min(max[0] - x).min(max[1] - z);
+        let half = (max[0] - t.min[0]).min(max[1] - t.min[1]) * 0.5;
+        let band = (0.1 * half).min(150.0);
+        if inside >= band {
+            return self.measured(x, z);
+        }
+        let (dx, dz) = (x - pano.center[0], z - pano.center[1]);
+        if inside > 0.0 && dx.hypot(dz) < pano.radii[0] {
+            return self.measured(x, z);
+        }
+        let far = panorama_height(pano, x, z);
+        lerp(far, self.measured(x, z), smoothstep(0.0, band, inside))
+    }
+
+    /// Distance d'un point à la première case non couverte par le terrain détaillé.
+    pub fn uncovered_distance(&self, p: V2) -> f32 {
+        let (cx, cz) = chunk_of(p[0], p[1]);
+        for ring in 0..200i32 {
+            let hole = (-ring..=ring).any(|i| {
+                [(i, -ring), (i, ring), (-ring, i), (ring, i)]
+                    .iter()
+                    .any(|(x, z)| !self.chunks.contains_key(&(cx + x, cz + z)))
+            });
+            if hole {
+                return (ring - 1).max(0) as f32 * CHUNK_SIZE;
+            }
+        }
+        200.0 * CHUNK_SIZE
+    }
+
+    /// 0 hors du terrain détaillé, jusqu'à 1 à une case du bord.
+    pub fn covered(&self, p: V2) -> f32 {
+        let (cx, cz) = chunk_of(p[0], p[1]);
+        if !self.chunks.contains_key(&(cx, cz)) {
+            return 0.0;
+        }
+        let mut gap = CHUNK_SIZE;
+        for z in cz - 1..=cz + 1 {
+            for x in cx - 1..=cx + 1 {
+                if !self.chunks.contains_key(&(x, z)) {
+                    let min = [x as f32 * CHUNK_SIZE, z as f32 * CHUNK_SIZE];
+                    gap = gap.min(crate::terrain::rect_dist(min, CHUNK_SIZE, p));
+                }
+            }
+        }
+        // Jamais nul à l'intérieur, même contre le bord.
+        (gap / CHUNK_SIZE).max(1e-3)
+    }
+
+    /// Distance approchée d'un point au terrain détaillé, plafonnée à 4 km.
+    pub fn covered_gap(&self, p: V2) -> f32 {
+        let gap = self.main.nearest_node(p) - 1200.0;
+        gap.clamp(0.0, 4000.0)
+    }
+
+    /// Relief mesuré, lissé (bicubique) : pas de facettes visibles entre mesures.
+    fn measured(&self, x: f32, z: f32) -> f32 {
         let Some(t) = &self.project.terrain else { return 0.0 };
         let fx = ((x - t.min[0]) / t.cell).clamp(0.0, (t.nx - 1) as f32);
         let fz = ((z - t.min[1]) / t.cell).clamp(0.0, (t.nz - 1) as f32);
         let (ix, iz) = (fx.floor(), fz.floor());
-        let weights = |t: f32| {
-            let (t2, t3) = (t * t, t * t * t);
-            [
-                0.5 * (-t3 + 2.0 * t2 - t),
-                0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
-                0.5 * (-3.0 * t3 + 4.0 * t2 + t),
-                0.5 * (t3 - t2),
-            ]
-        };
-        let (wx, wz) = (weights(fx - ix), weights(fz - iz));
+        let (wx, wz) = (cubic(fx - ix), cubic(fz - iz));
         let mut h = 0.0;
         for (j, wz) in wz.iter().enumerate() {
             let jz = (iz as i64 + j as i64 - 1).clamp(0, t.nz as i64 - 1) as usize;
@@ -142,6 +204,37 @@ impl<'a> Relief<'a> {
     pub fn main_shape(&self, p: V2, natural: f32, buf: &mut Buffers) -> Sample {
         shape(&self.main, REACH, 1.3, p, natural, buf)
     }
+}
+
+/// Altitude du panorama, cubique le long des rayons et des azimuts.
+pub fn panorama_height(p: &Panorama, x: f32, z: f32) -> f32 {
+    let (dx, dz) = (x - p.center[0], z - p.center[1]);
+    let r = dx.hypot(dz).clamp(p.radii[0], p.radii[p.radii.len() - 1]);
+    let i = p.radii.partition_point(|q| *q <= r).clamp(1, p.radii.len() - 1) - 1;
+    let tr = ((r / p.radii[i]).ln() / (p.radii[i + 1] / p.radii[i]).ln()).clamp(0.0, 1.0);
+    let a = dx.atan2(-dz) / std::f32::consts::TAU * p.azimuths as f32;
+    let a = a.rem_euclid(p.azimuths as f32);
+    let (ia, ta) = (a.floor(), a - a.floor());
+    let (wr, wa) = (cubic(tr), cubic(ta));
+    let mut h = 0.0;
+    for (j, wr) in wr.iter().enumerate() {
+        let ring = (i + j).saturating_sub(1).min(p.radii.len() - 1);
+        for (k, wa) in wa.iter().enumerate() {
+            h += wr * wa * p.height(ring, ia as u32 + p.azimuths + k as u32 - 1);
+        }
+    }
+    h
+}
+
+/// Poids de Catmull-Rom.
+fn cubic(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        0.5 * (-t3 + 2.0 * t2 - t),
+        0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
+        0.5 * (-3.0 * t3 + 4.0 * t2 + t),
+        0.5 * (t3 - t2),
+    ]
 }
 
 fn hit_reach(stream: &Path) -> f32 {

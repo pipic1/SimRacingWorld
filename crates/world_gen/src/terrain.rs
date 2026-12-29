@@ -6,11 +6,12 @@ use crate::geom::{
 };
 use crate::ground::{GridVertex, Leaf, TILE, edge_vertex, leaf_at, leaf_table};
 use crate::noise::fbm;
+use crate::path::Path;
 use crate::relief::{Buffers, Relief};
 use crate::{CHUNK_SIZE, MaterialId, PhysicsClass};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
-use track_core::SurfaceType;
+use track_core::{SurfaceType, TrackProject};
 
 /// Occupation du sol issue de la carte.
 #[derive(Default)]
@@ -31,16 +32,16 @@ fn depth(polys: &[&Polygon], p: V2) -> f32 {
     polys.iter().filter(|q| q.near(p, 24.0)).map(|q| -q.sdf(p)).fold(-24.0, f32::max)
 }
 
-fn rect_dist(min: V2, size: f32, p: V2) -> f32 {
+pub fn rect_dist(min: V2, size: f32, p: V2) -> f32 {
     let d = |k: usize| (min[k] - p[k]).max(p[k] - min[k] - size).max(0.0);
     d(0).hypot(d(1))
 }
 
 /// Cases à générer et distance de chacune à la spéciale.
-fn chunks(relief: &Relief) -> BTreeMap<(i32, i32), f32> {
-    let line = relief.main.outline(48.0);
+pub fn chunks(project: &TrackProject, main: &Path) -> BTreeMap<(i32, i32), f32> {
+    let line = main.outline(48.0);
     let long = line.len() > 250;
-    let bounds = relief.project.terrain.as_ref().map(|t| (t.min, t.max()));
+    let bounds = project.terrain.as_ref().map(|t| (t.min, t.max()));
     let far: f32 = if bounds.is_none() {
         600.0
     } else if long {
@@ -111,7 +112,7 @@ pub fn build(relief: &Relief, cover: &LandCover) -> Vec<Leaf> {
     side.extend(relief.streams.iter().flat_map(|s| s.outline(5.0)));
     let edge =
         relief.main.nodes.iter().map(|n| n.half).fold(0.0, f32::max) + relief.main.section.extra();
-    let chunks: Vec<_> = chunks(relief).into_iter().collect();
+    let chunks: Vec<_> = relief.chunks.iter().map(|(k, d)| (*k, *d)).collect();
     let mut leaves: Vec<Leaf> = chunks
         .par_iter()
         .flat_map_iter(|&((cx, cz), dist)| {
