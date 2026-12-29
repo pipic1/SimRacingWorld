@@ -650,12 +650,12 @@ fn paint(size: u32, seed: u64, c: V3) -> Canvas {
 }
 
 fn straw(size: u32, seed: u64) -> Canvas {
-    let mut canvas = Canvas::fill(size, |_, _| Texel::new([0.33, 0.26, 0.13], 0.0, 0.92));
+    let mut canvas = Canvas::fill(size, |_, _| Texel::new([0.32, 0.26, 0.15], 0.0, 0.92));
     let mut rng = Rng::new(seed);
     for i in 0..5200 {
         let layer = i as f32 / 5200.0;
         let k = lerp(0.6, 1.08, layer) * rng.range(0.82, 1.15);
-        let c = shade([0.71, 0.59, 0.35], k);
+        let c = shade([0.68, 0.585, 0.385], k);
         canvas.blade(
             &Blade {
                 at: [rng.unit(), rng.unit()],
