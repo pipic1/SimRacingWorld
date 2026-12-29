@@ -1,0 +1,25 @@
+# Fourgon d'assistance generique (5.2 x 1.95 x 2.45 m), avant vers +Y, sans marque.
+_side = extrude2d(fillet2d([
+  (-2.55, 0.34, 0.05), (2.45, 0.32, 0.08), (2.60, 0.55, 0.08), (2.50, 0.95, 0.12), (1.95, 1.22, 0.10),
+  (1.18, 2.22, 0.25), (0.6, 2.42, 0.2), (-2.50, 2.42, 0.10), (-2.60, 1.2, 0.3),
+], segs=2), -1.1, 1.1, plane="yz")
+_front = extrude2d([
+  (-0.90, 0.3), (0.90, 0.3), (0.98, 0.7), (0.98, 1.2), (0.86, 2.30), (0.74, 2.44), (-0.74, 2.44), (-0.86, 2.30), (-0.98, 1.2), (-0.98, 0.7),
+], -3, 3, plane="xz")
+_plan = extrude2d(fillet2d([(-0.98, -2.6, 0.06), (0.98, -2.6, 0.06), (0.98, 2.0, 0.5), (0.82, 2.6, 0.2), (-0.82, 2.6, 0.2), (-0.98, 2.0, 0.5)], segs=2), 0, 3, plane="xy")
+_arch = cyl(0.40, 0.5, segs=14, axis="x")
+body = _side | intersect(_front) | intersect(_plan)
+  | cut(_arch, at=[(s*0.95, y, 0.35) for s in [-1, 1] for y in [-1.55, 1.62]])
+  | mat("white_paint+body", color=(0.93, 0.94, 0.95))
+band = union([box(0.02, 3.6, 0.22, at=(s*0.985, -0.6, 0.98)) for s in [-1, 1]]) | mat("white_paint+band", color=(0.95, 0.45, 0.08))
+band_low = union([box(0.02, 3.6, 0.08, at=(s*0.985, -0.6, 0.80)) for s in [-1, 1]]) | mat("white_paint+band2", color=(0.05, 0.28, 0.36))
+# Vitres : pare-brise incline et portes avant
+_ws = box(1.46, 0.03, 1.02) | rot(37.5, 0, 0) | move(0, 1.60, 1.72)
+_dw = [extrude2d([(1.72, 1.30), (0.55, 1.30), (0.55, 2.02), (1.18, 2.02)], -0.012, 0.012, plane="yz") | rot(0, -s*6.2, 0) | move(s*0.945, 0, 0) for s in [-1, 1]]
+_rw = [box(0.62, 0.03, 0.55, at=(s*0.42, -2.585, 1.80)) for s in [-1, 1]]
+glass = union([_ws] + _dw + _rw) | mat("water+glass", color=(0.16, 0.19, 0.22), roughness=0.1)
+tyres = union([cyl(0.35, 0.22, segs=14, axis="x") | move(s*0.84, y, 0.35) for s in [-1, 1] for y in [-1.55, 1.62]]) | mat("rubber+tyre", color=(0.30, 0.30, 0.31))
+rims = union([cyl(0.21, 0.03, segs=10, axis="x") | move(s*0.95, y, 0.35) for s in [-1, 1] for y in [-1.55, 1.62]]) | mat("metal+rim", color=(0.7, 0.71, 0.73), metallic=0.6)
+trim = union([box(1.56, 0.10, 0.20, at=(0, 2.56, 0.48)), box(1.0, 0.06, 0.16, at=(0, 2.52, 0.86)), box(1.80, 0.12, 0.18, at=(0, -2.60, 0.44)), box(1.5, 4.6, 0.14, at=(0, 0, 0.32)), box(0.18, 0.10, 0.28, at=(1.03, 1.50, 1.42)), box(0.18, 0.10, 0.28, at=(-1.03, 1.50, 1.42)), box(0.02, 0.02, 1.8, at=(0, -2.605, 1.35))]) | mat("rubber+trim", color=(0.36, 0.36, 0.38))
+lamps = union([box(0.26, 0.14, 0.22, at=(s*0.64, 2.44, 0.90)) for s in [-1, 1]]) | mat("white_paint+lamp", color=(0.95, 0.95, 0.92))
+rear = union([box(0.12, 0.06, 0.42, at=(s*0.86, -2.58, 1.02)) for s in [-1, 1]]) | mat("red_paint+rear", color=(0.80, 0.55, 0.55))

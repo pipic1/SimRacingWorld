@@ -1,0 +1,841 @@
+//! Mise en scène : public et logistique de la spéciale, puis vie de la vallée
+//! (ligne électrique, prés clôturés et troupeaux, petit patrimoine, fleurs).
+
+use crate::flora::Placement;
+use crate::geom::{MeshBank, V2, V3, add, chunk_of, dist2, lerp, sub};
+use crate::landscape::Climate;
+use crate::map::MapData;
+use crate::noise::{Rng, mix};
+use crate::path::Node;
+use crate::props::{CARS, FANS, FLOWERS, WIRE_HOOKS};
+use crate::roadside::{bends, heading};
+use crate::site::Site;
+use crate::terrain::LandCover;
+use crate::{Collider, ColliderShape, MaterialId, PhysicsClass};
+use std::f32::consts::{PI, TAU};
+use track_core::{BuildingKind, SurfaceType};
+
+/// Zones de public au plus, et distance minimale entre deux zones (m).
+const MAX_ZONES: usize = 14;
+const ZONE_GAP: f32 = 140.0;
+/// Pas des poteaux électriques et longueur totale au plus.
+const POLE_STEP: f32 = 46.0;
+const MAX_POLES: usize = 90;
+const MAX_FLOWERS: usize = 3000;
+
+fn plus(p: V2, d: V2, l: f32) -> V2 {
+    [p[0] + d[0] * l, p[1] + d[1] * l]
+}
+
+/// Direction unitaire vers la chaussée depuis le côté `side`.
+fn inward(node: &Node, side: f32) -> V2 {
+    [-side * node.right[0], -side * node.right[1]]
+}
+
+pub struct Scenery<'a, 'b> {
+    pub site: &'a mut Site<'b>,
+    pub bank: &'a mut MeshBank,
+    pub colliders: &'a mut Vec<Collider>,
+    pub items: Vec<Placement>,
+}
+
+impl Scenery<'_, '_> {
+    fn edge(&self, node: &Node) -> f32 {
+        node.half + self.site.relief.main.section.extra()
+    }
+
+    fn beside(&self, node: &Node, lateral: f32) -> V2 {
+        let q = node.at(&self.site.relief.main.section, lateral);
+        [q[0], q[2]]
+    }
+
+    /// Terrain libre à plus de `clear` m de toute chaussée : hauteur et pente.
+    fn free(&self, p: V2, clear: f32, margin: f32) -> Option<(f32, f32)> {
+        let site = &self.site;
+        let gap = site.relief.main.nearest(p, 40.0).map_or(40.0, |h| h.gap - h.node.half);
+        if gap < clear
+            || site.barrier(p) < margin
+            || site.road_outside(p) < 1.0
+            || site.building(p) < 0.9
+            || site.stream(p) < 0.8
+        {
+            return None;
+        }
+        let g = site.ground.terrain(p[0], p[1])?;
+        Some((g.height, (1.0 / g.normal[1].max(0.05).powi(2) - 1.0).sqrt()))
+    }
+
+    /// Emprise orientée assez plane pour un objet rigide : altitude de pose.
+    fn flat(&self, p: V2, yaw: f32, half: V2, clear: f32, tolerance: f32) -> Option<f32> {
+        let (s, c) = yaw.sin_cos();
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for (u, v) in [(0.0, 0.0), (-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let (x, z) = (u * half[0], v * half[1]);
+            let (y, _) = self.free([p[0] + x * c + z * s, p[1] + z * c - x * s], clear, 0.2)?;
+            (lo, hi) = (lo.min(y), hi.max(y));
+        }
+        (hi - lo < tolerance).then_some((lo + hi) * 0.5 - 0.02)
+    }
+
+    fn push(&mut self, model: &'static str, p: V2, y: f32, yaw: f32, scale: f32) {
+        self.items.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
+    }
+
+    /// Pose un objet rigide et réserve son emprise.
+    fn set(&mut self, model: &'static str, p: V2, yaw: f32, half: V2, tolerance: f32) -> bool {
+        let Some(y) = self.flat(p, yaw, half, 1.2, tolerance) else { return false };
+        self.push(model, p, y, yaw, 1.0);
+        let (s, c) = yaw.sin_cos();
+        // Réservation selon le grand axe.
+        let (axis, long, wide) = if half[0] > half[1] {
+            ([c, -s], half[0], half[1])
+        } else {
+            ([s, c], half[1], half[0])
+        };
+        let reach = (long - wide).max(0.0);
+        self.site.block(plus(p, axis, -reach), plus(p, axis, reach), wide * 1.1);
+        true
+    }
+
+    /// Personne debout : tolère la pente, pas le chevauchement.
+    fn stand(&mut self, model: &'static str, p: V2, look: V2, scale: f32, clear: f32) -> bool {
+        let Some((y, slope)) = self.free(p, clear, 0.12) else { return false };
+        if slope > 0.75 {
+            return false;
+        }
+        self.push(model, p, y - 0.02, heading(look), scale);
+        self.site.block(p, p, 0.24);
+        true
+    }
+
+    fn ribbon(&mut self, a: V3, b: V3, height: f32, steps: usize) {
+        let mesh = self.bank.mesh(
+            "tape",
+            MaterialId::WhitePaint,
+            PhysicsClass::Visual,
+            chunk_of(a[0], a[2]),
+        );
+        let at = |t: f32| -> V3 {
+            let sag = 0.10 * 4.0 * t * (1.0 - t);
+            std::array::from_fn(|k| lerp(a[k], b[k], t) - if k == 1 { sag } else { 0.0 })
+        };
+        for k in 0..steps {
+            let (p, q) = (at(k as f32 / steps as f32), at((k + 1) as f32 / steps as f32));
+            let up = [0.0, height, 0.0];
+            let c = if k % 2 == 0 { [0.85, 0.03, 0.03] } else { [1.0; 3] };
+            let ps = [p, q, add(q, up), add(p, up)];
+            mesh.push_facet(&ps, &[[0.0; 2]; 4], c);
+            mesh.push_facet(&[ps[3], ps[2], ps[1], ps[0]], &[[0.0; 2]; 4], c);
+        }
+    }
+
+    /// Rubalise sur piquets ; rend les points tendus.
+    fn tape(&mut self, nodes: &[Node], lateral: impl Fn(&Node) -> f32) -> Vec<V2> {
+        let mut out: Vec<V2> = Vec::new();
+        let mut last: Option<(V2, f32)> = None;
+        for node in nodes {
+            let p = self.beside(node, lateral(node));
+            if last.is_some_and(|(q, _)| dist2(p, q) < 2.4) {
+                continue;
+            }
+            let Some((y, slope)) = self.free(p, 1.5, 0.1).filter(|g| g.1 < 0.9) else {
+                last = None;
+                continue;
+            };
+            let _ = slope;
+            self.push("tape_post", p, y, 0.0, 1.0);
+            if let Some((q, z)) = last.filter(|(q, _)| dist2(p, *q) < 5.0) {
+                self.ribbon([q[0], z + 0.98, q[1]], [p[0], y + 0.98, p[1]], 0.07, 6);
+            }
+            out.push(p);
+            last = Some((p, y));
+        }
+        out
+    }
+
+    /// Public par petits groupes derrière une ligne ; `depth` = profondeur de la foule.
+    fn crowd(
+        &mut self,
+        nodes: &[Node],
+        side: f32,
+        offset: f32,
+        count: usize,
+        rng: &mut Rng,
+    ) -> usize {
+        let mut placed = 0;
+        let mut k = 0;
+        while placed < count && k < count {
+            k += 1;
+            let node = &nodes[((rng.unit() * nodes.len() as f32) as usize).min(nodes.len() - 1)];
+            let group = 1 + (rng.unit() * 3.6) as usize;
+            let back = offset + 2.6 * rng.unit().powf(1.6);
+            for g in 0..group {
+                let l = side * (self.edge(node) + back + rng.range(0.0, 0.5));
+                let along = (g as f32 - group as f32 * 0.5) * 0.62 + rng.range(-0.1, 0.1);
+                let p = plus(self.beside(node, l), node.forward, along);
+                let turn = rng.range(-0.45, 0.45);
+                let d = inward(node, side);
+                let look = [d[0] + node.forward[0] * turn, d[1] + node.forward[1] * turn];
+                let model = FANS[(rng.unit() * FANS.len() as f32) as usize % FANS.len()];
+                let child = rng.unit() < 0.12 && model != "fan_h";
+                let scale = if child { rng.range(0.62, 0.78) } else { rng.range(0.94, 1.06) };
+                // Les chaises pliantes restent au premier rang, sur du plat.
+                if model == "fan_h" && self.flat(p, 0.0, [0.3, 0.3], 1.8, 0.12).is_none() {
+                    continue;
+                }
+                placed += self.stand(model, p, look, scale, 1.8) as usize;
+            }
+        }
+        placed
+    }
+
+    /// Rangée d'objets face à la route, du nœud `from` vers l'avant ; rend le nombre posé.
+    /// `dry` : simple essai.
+    fn row(
+        &mut self,
+        from: usize,
+        side: f32,
+        offset: f32,
+        what: &[(&'static str, V2)],
+        dry: bool,
+    ) -> usize {
+        let nodes = &self.site.relief.main.nodes;
+        let (mut i, mut done) = (from, 0);
+        for (model, half) in what {
+            // Un auvent vaut plusieurs voitures dans le choix de l'emplacement.
+            let worth = if *model == "service_awning" { 3 } else { 1 };
+            let Some(node) = nodes.get(i) else { break };
+            let p = self.beside(node, side * (self.edge(node) + offset + half[1]));
+            let yaw = heading(inward(node, side));
+            done += if dry {
+                self.flat(p, yaw, *half, 1.2, 0.8).is_some() as usize * worth
+            } else {
+                self.set(model, p, yaw, *half, 0.8) as usize
+            };
+            let end = node.dist + 2.0 * half[0] + 0.9;
+            while nodes.get(i).is_some_and(|n| n.dist < end) {
+                i += 1;
+            }
+        }
+        done
+    }
+
+    /// Meilleure rangée parmi plusieurs positions ; rien si moins de `least` objets tiennent.
+    fn best_row(
+        &mut self,
+        dist: [f32; 2],
+        what: &[(&'static str, V2)],
+        least: usize,
+    ) -> Option<(usize, f32, f32)> {
+        let nodes = &self.site.relief.main.nodes;
+        let (mut best, mut next) = ((least.max(1) - 1, None), dist[0]);
+        for (i, n) in nodes.iter().enumerate() {
+            if n.dist < next || n.dist > dist[1] {
+                continue;
+            }
+            next = n.dist + 7.0;
+            for side in [-1.0f32, 1.0] {
+                for offset in [4.5, 9.0, 15.0, 22.0] {
+                    let count = self.row(i, side, offset, what, true);
+                    if count > best.0 {
+                        best = (count, Some((i, side, offset)));
+                    }
+                }
+            }
+        }
+        let (i, side, offset) = best.1?;
+        self.row(i, side, offset, what, false);
+        Some((i, side, offset))
+    }
+
+    /// Public, commissaires, fanions, assistance et voitures garées.
+    pub fn rally_life(&mut self, start: f32, finish: f32) {
+        let relief = self.site.relief;
+        let nodes = &relief.main.nodes;
+        let mut rng = Rng::new(mix(relief.project.seed ^ 0x5CE7));
+        let index = |d: f32| nodes.partition_point(|n| n.dist < d).min(nodes.len() - 1);
+
+        let mut lines = vec![start];
+        if !relief.main.closed {
+            lines.push(finish);
+        }
+        for (k, d) in lines.iter().enumerate() {
+            let node = &nodes[index(d + 1.6)];
+            let edge = self.edge(node);
+            for side in [-1.0f32, 1.0] {
+                // Plume tournée le long de la route.
+                let yaw = heading(node.forward) + if side > 0.0 { 0.0 } else { PI };
+                let p = self.beside(node, side * (edge + 2.6));
+                if let Some((y, _)) = self.free(p, 1.0, 0.1) {
+                    self.push(if side > 0.0 { "flag_a" } else { "flag_b" }, p, y, yaw, 1.0);
+                    self.site.block(p, p, 0.35);
+                }
+                let marshal = if side > 0.0 { "marshal" } else { "marshal_idle" };
+                let near = &nodes[index(d + if k == 0 { -1.8 } else { 5.0 })];
+                let p = self.beside(near, side * (edge + 1.5));
+                self.stand(marshal, p, inward(near, side), 1.0, 1.0);
+            }
+            // Bâches le long de la zone, public derrière.
+            let zone = [d + if k == 0 { 9.0 } else { -26.0 }, d + if k == 0 { 34.0 } else { -4.0 }];
+            for side in [-1.0f32, 1.0] {
+                for b in 0..4 {
+                    let node = &nodes[index(zone[0] + 8.0 + 3.6 * b as f32)];
+                    let p = self.beside(node, side * (self.edge(node) + 1.7));
+                    let model = ["banner_a", "banner_b", "banner_c", "banner_a"][(b + k) % 4];
+                    let yaw = heading(inward(node, side));
+                    if let Some(y) = self.flat(p, yaw, [1.5, 0.1], 1.0, 0.6) {
+                        self.push(model, p, y, yaw, 1.0);
+                        self.site.block(
+                            plus(p, node.forward, -1.2),
+                            plus(p, node.forward, 1.2),
+                            0.3,
+                        );
+                    }
+                }
+                let span = &nodes[index(zone[0])..=index(zone[1])];
+                self.crowd(span, side, 2.6, 13, &mut rng);
+            }
+            let node = &nodes[index(d + if k == 0 { 6.0 } else { 9.0 })];
+            for side in [-1.0f32, 1.0] {
+                let p = self.beside(node, side * (self.edge(node) + 2.4));
+                let back = inward(node, -side);
+                if self.stand(
+                    "camera_tripod",
+                    p,
+                    [-node.forward[0] - 0.5 * back[0], -node.forward[1] - 0.5 * back[1]],
+                    1.0,
+                    1.2,
+                ) {
+                    self.stand(
+                        "photographer",
+                        plus(p, node.forward, 0.9),
+                        [-node.forward[0], -node.forward[1]],
+                        1.0,
+                        1.2,
+                    );
+                    break;
+                }
+            }
+        }
+
+        // Parc d'assistance au voisinage du départ.
+        let (van, tent, car) = ([1.15, 2.7], [2.8, 2.2], [0.98, 2.1]);
+        let park = [
+            ("service_awning", tent),
+            ("service_van", van),
+            ("service_awning", tent),
+            ("service_van", van),
+            (CARS[3], car),
+            (CARS[1], car),
+        ];
+        if let Some((i, side, offset)) = self.best_row([start - 40.0, start + 420.0], &park, 3) {
+            let zone = &nodes[i..(i + 14).min(nodes.len())];
+            self.crowd(zone, side, (offset - 3.0).max(2.4), 5, &mut rng);
+        }
+        self.best_row(
+            [start + 20.0, start + 420.0],
+            &[(CARS[0], car), (CARS[2], car), (CARS[1], car), (CARS[3], car)],
+            2,
+        );
+
+        // Virages serrés : le public se place là où le terrain le permet.
+        let mut last = f32::MIN;
+        let mut zones = 0;
+        let list: Vec<_> = bends(nodes).into_iter().filter(|(_, t)| t.abs() > 1.0 / 30.0).collect();
+        for (range, turn) in list {
+            let mid = nodes[(range.start + range.end) / 2].dist;
+            if mid - last < ZONE_GAP
+                || mid < start + 60.0
+                || mid > finish - 50.0
+                || zones >= MAX_ZONES
+            {
+                continue;
+            }
+            let half =
+                (nodes[range.end - 1].dist - nodes[range.start].dist).clamp(16.0, 34.0) * 0.5;
+            let span = &nodes[index(mid - half)..=index(mid + half)];
+            let outer = -turn.signum();
+            let score = |s: &Self, side: f32| {
+                let open = span.iter().filter(|n| {
+                    let p = s.beside(n, side * (s.edge(n) + 5.2));
+                    s.free(p, 1.8, 0.2).is_some_and(|(y, slope)| {
+                        slope < 0.6 && (-1.8..4.5).contains(&(y - n.pos[1]))
+                    })
+                });
+                open.count() as f32 * if side == outer { 1.3 } else { 1.0 }
+            };
+            let side = if score(self, outer) >= score(self, -outer) { outer } else { -outer };
+            if score(self, side) < 0.3 * span.len() as f32 {
+                continue;
+            }
+            let rail = self.tape(span, |n| side * (n.half + relief.main.section.extra() + 4.0));
+            if rail.len() < 3 {
+                continue;
+            }
+            let count = 7 + (rng.unit() * 9.0) as usize;
+            self.crowd(span, side, 4.7, count, &mut rng);
+            for w in rail.windows(2).filter(|w| dist2(w[0], w[1]) < 5.0) {
+                // Clairière : aucun arbre au milieu du public.
+                let d = inward(
+                    span.iter()
+                        .min_by(|a, b| {
+                            let f = |n: &Node| dist2([n.pos[0], n.pos[2]], w[0]);
+                            f(a).total_cmp(&f(b))
+                        })
+                        .expect("zone non vide"),
+                    side,
+                );
+                self.site.block(plus(w[0], d, -2.0), plus(w[1], d, -2.0), 1.9);
+            }
+            let entry = &span[0];
+            for s in [side, -side] {
+                let p = self.beside(entry, s * (self.edge(entry) + 2.2));
+                let back = inward(entry, s);
+                let look = [back[0] - entry.forward[0], back[1] - entry.forward[1]];
+                if self.stand("marshal", p, look, 1.0, 1.4) {
+                    break;
+                }
+            }
+            if zones % 2 == 0 {
+                let exit = &span[span.len() - 1];
+                let p = self.beside(exit, side * (self.edge(exit) + 2.9));
+                let back = inward(exit, side);
+                self.stand(
+                    "photographer",
+                    p,
+                    [back[0] - exit.forward[0], back[1] - exit.forward[1]],
+                    1.0,
+                    1.4,
+                );
+            }
+            if zones % 3 == 0 {
+                self.best_row(
+                    [mid + half + 15.0, mid + half + 80.0],
+                    &[
+                        (CARS[zones % 4], car),
+                        (CARS[(zones + 1) % 4], car),
+                        (CARS[(zones + 2) % 4], car),
+                    ],
+                    2,
+                );
+            }
+            (last, zones) = (mid, zones + 1);
+        }
+    }
+
+    /// Décor habité de la vallée, le long de la spéciale.
+    pub fn countryside(&mut self, map: &MapData) {
+        self.power_lines(map);
+        self.village(map);
+        self.pastures(&map.cover);
+        self.landmarks(&map.cover);
+        self.wildflowers(&map.cover);
+    }
+
+    /// Part boisée en un point, selon la carte ou le climat.
+    fn wooded(&self, cover: &LandCover, climate: &Climate, p: V2) -> f32 {
+        if cover.forests.iter().any(|f| f.near(p, 0.0) && f.sdf(p) < 0.0) {
+            return 1.0;
+        }
+        self.site.ground.terrain(p[0], p[1]).map_or(1.0, |g| {
+            let k = g.normal[1].max(0.05);
+            climate.forest(p, g.height, [-g.normal[0] / k, -g.normal[2] / k], 5.0)
+        })
+    }
+
+    fn power_lines(&mut self, map: &MapData) {
+        let relief = self.site.relief;
+        // Poteaux de la carte, chaînés de proche en proche.
+        let mut left = map.poles.clone();
+        let mut runs: Vec<Vec<V2>> = Vec::new();
+        while let Some(first) = left.pop() {
+            let mut run = vec![first];
+            while let Some((k, _)) = left
+                .iter()
+                .enumerate()
+                .map(|(k, p)| (k, dist2(*p, run[run.len() - 1])))
+                .filter(|c| c.1 < 95.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                run.push(left.swap_remove(k));
+            }
+            runs.push(run);
+        }
+        if map.poles.is_empty() {
+            // Ligne de vallée : grands alignements qui suivent la route de loin.
+            let nodes = &relief.main.nodes;
+            let limit = Climate::new(relief.project).timber_line() + 60.0;
+            let mut rng = Rng::new(mix(relief.project.seed ^ 0xE1EC));
+            let off = if rng.unit() < 0.5 { -22.0 } else { 22.0 };
+            let (mut i, mut run) = (0, Vec::new());
+            let mut total = 0;
+            while i < nodes.len() && total < MAX_POLES {
+                let from = [nodes[i].pos[0], nodes[i].pos[2]];
+                let far = (i..nodes.len())
+                    .find(|j| dist2([nodes[*j].pos[0], nodes[*j].pos[2]], from) > 380.0);
+                let Some(j) = far else { break };
+                let (a, b) = (self.beside(&nodes[i], off), self.beside(&nodes[j], off));
+                let steps = (dist2(a, b) / POLE_STEP).ceil().max(1.0) as usize;
+                for k in 0..steps {
+                    let t = k as f32 / steps as f32;
+                    let p = [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
+                    let d = [(b[0] - a[0]) / dist2(a, b), (b[1] - a[1]) / dist2(a, b)];
+                    let spot = [0.0, 5.0, -5.0, 10.0, -10.0]
+                        .into_iter()
+                        .map(|o| plus(p, d, o))
+                        .find(|q| self.free(*q, 4.0, 0.4).is_some_and(|(y, _)| y < limit));
+                    match spot {
+                        Some(q) => run.push(q),
+                        None if !run.is_empty() => runs.push(std::mem::take(&mut run)),
+                        None => {}
+                    }
+                    total += 1;
+                }
+                i = j;
+            }
+            runs.push(run);
+        }
+        for run in runs {
+            self.wire_run(&run, map.poles.is_empty());
+        }
+    }
+
+    fn wire_run(&mut self, run: &[V2], generated: bool) {
+        if generated && run.len() < 3 {
+            return;
+        }
+        let mut last: Option<(V2, [V3; 3])> = None;
+        for (k, p) in run.iter().enumerate() {
+            let (a, b) = (run[k.saturating_sub(1)], run[(k + 1).min(run.len() - 1)]);
+            let d = if dist2(a, b) > 0.1 { [b[0] - a[0], b[1] - a[1]] } else { [0.0, -1.0] };
+            let yaw = heading(d);
+            let Some((y, _)) = self.free(*p, 0.5, if generated { 0.2 } else { -9.0 }) else {
+                last = None;
+                continue;
+            };
+            self.push("utility_pole", *p, y, yaw, 1.0);
+            self.site.block(*p, *p, 0.45);
+            let (s, c) = yaw.sin_cos();
+            let hooks = WIRE_HOOKS.map(|h| {
+                let z = if h[0] == 0.0 { h[2] } else { -0.12 };
+                [p[0] + h[0] * c + z * s, y + h[1], p[1] + z * c - h[0] * s]
+            });
+            if let Some((q, from)) = last {
+                for (a, b) in from.into_iter().zip(hooks) {
+                    self.wire(a, b);
+                }
+                // Tranchée entretenue sous les fils.
+                self.site.block(q, *p, 1.6);
+            }
+            last = Some((*p, hooks));
+        }
+    }
+
+    /// Fil à section triangulaire, flèche proportionnelle au carré de la portée.
+    fn wire(&mut self, a: V3, b: V3) {
+        const STEPS: usize = 7;
+        let len = dist2([a[0], a[2]], [b[0], b[2]]);
+        let sag = 0.00055 * len * len;
+        let at = |k: usize| -> V3 {
+            let t = k as f32 / STEPS as f32;
+            let p: V3 = std::array::from_fn(|i| lerp(a[i], b[i], t));
+            [p[0], p[1] - sag * 4.0 * t * (1.0 - t), p[2]]
+        };
+        for k in 0..STEPS {
+            let (p, q) = (at(k), at(k + 1));
+            let chunk = chunk_of((p[0] + q[0]) * 0.5, (p[2] + q[2]) * 0.5);
+            self.bank
+                .mesh("wires", MaterialId::Rubber, PhysicsClass::Visual, chunk)
+                .push_cone(p, q, 0.014, 0.014, 3, [0.7; 3]);
+        }
+    }
+
+    /// Lanternes et boîtes aux lettres aux abords des maisons.
+    fn village(&mut self, map: &MapData) {
+        let relief = self.site.relief;
+        let nodes = &relief.main.nodes;
+        let homes: Vec<V2> = map
+            .buildings
+            .iter()
+            .filter(|b| !matches!(b.kind, BuildingKind::Industrial | BuildingKind::Garage))
+            .map(|b| [(b.ring.min[0] + b.ring.max[0]) * 0.5, (b.ring.min[1] + b.ring.max[1]) * 0.5])
+            .collect();
+        for (k, home) in homes.iter().enumerate() {
+            let Some(hit) = relief.main.nearest(*home, 26.0) else { continue };
+            let side = if hit.lateral >= 0.0 { 1.0 } else { -1.0 };
+            let node = &nodes[relief
+                .main
+                .nodes
+                .partition_point(|n| n.dist < hit.node.dist)
+                .min(nodes.len() - 1)];
+            if k % 2 == 0 {
+                let p = self.beside(node, side * (self.edge(node) + 0.95));
+                if let Some((y, _)) = self.free(p, 0.6, 0.15) {
+                    self.push("letterbox", p, y, heading(inward(node, side)), 1.0);
+                    self.site.block(p, p, 0.3);
+                }
+            }
+        }
+        if !map.lamps.is_empty() {
+            return;
+        }
+        let (mut last, mut side) = (f32::MIN, 1.0);
+        for node in nodes {
+            let here = [node.pos[0], node.pos[2]];
+            if node.dist - last < 27.0
+                || homes.iter().filter(|h| dist2(**h, here) < 34.0).count() < 2
+            {
+                continue;
+            }
+            for s in [side, -side] {
+                let p = self.beside(node, s * (self.edge(node) + 0.75));
+                if let Some((y, _)) = self.free(p, 0.5, 0.2) {
+                    self.push("street_lamp", p, y, heading(inward(node, s)) + PI, 1.0);
+                    self.site.block(p, p, 0.4);
+                    (last, side) = (node.dist, -s);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Prés clôturés en bois avec leur troupeau, à flanc de route.
+    fn pastures(&mut self, cover: &LandCover) {
+        let relief = self.site.relief;
+        let climate = Climate::new(relief.project);
+        let nodes = &relief.main.nodes;
+        let mut rng = Rng::new(mix(relief.project.seed ^ 0xC0E5));
+        let mut next = 90.0 + 80.0 * rng.unit();
+        for node in nodes {
+            if node.dist < next {
+                continue;
+            }
+            next = node.dist + 12.0;
+            let first = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+            for side in [first, -first] {
+                let half = [rng.range(16.0, 24.0), rng.range(9.0, 14.0)];
+                let v = [-inward(node, side)[0], -inward(node, side)[1]];
+                let mid = self.beside(node, side * (self.edge(node) + 4.5 + half[1]));
+                let at =
+                    |a: f32, b: f32| plus(plus(mid, node.forward, a * half[0]), v, b * half[1]);
+                let mut grid =
+                    (0..42).map(|k| at((k % 7) as f32 / 3.0 - 1.0, (k / 7) as f32 / 2.5 - 1.0));
+                let fine = grid.all(|p| {
+                    self.free(p, 3.0, 0.5)
+                        .is_some_and(|(h, s)| s < 0.42 && h < climate.snow_line - 200.0)
+                        && self.wooded(cover, &climate, p) < 0.45
+                        && !cover
+                            .fields
+                            .iter()
+                            .chain(&cover.residential)
+                            .chain(&cover.parkings)
+                            .any(|f| f.near(p, 0.0) && f.sdf(p) < 0.0)
+                });
+                if !fine {
+                    continue;
+                }
+                let corners = [at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)];
+                for k in 0..4 {
+                    self.fence(corners[k], corners[(k + 1) % 4]);
+                }
+                let height = self.site.ground.terrain(mid[0], mid[1]).map_or(0.0, |g| g.height);
+                let flock = rng.unit() < if height > 1500.0 { 0.55 } else { 0.35 };
+                let kinds = if flock { ["sheep_a", "sheep_b"] } else { ["cow_a", "cow_b"] };
+                let trough = at(rng.range(-0.6, 0.6), -0.80);
+                self.set("water_trough", trough, heading(inward(node, side)), [1.4, 0.5], 0.45);
+                let count = if flock { 9 } else { 5 } + (rng.unit() * 4.0) as usize;
+                let drift = rng.range(0.0, TAU);
+                for _ in 0..count {
+                    let p = at(rng.range(-0.88, 0.88), rng.range(-0.85, 0.85));
+                    let Some((y, _)) = self.free(p, 3.0, 0.2) else { continue };
+                    let model = kinds[(rng.unit() < 0.4) as usize];
+                    // Un troupeau broute dans le même sens, à peu près.
+                    self.push(
+                        model,
+                        p,
+                        y - 0.02,
+                        drift + rng.range(-1.1, 1.1),
+                        rng.range(0.9, 1.08),
+                    );
+                    self.site.block(p, p, if flock { 0.5 } else { 1.0 });
+                }
+                let inner = half[1] * 0.85;
+                self.site.block(
+                    plus(mid, node.forward, inner - half[0]),
+                    plus(mid, node.forward, half[0] - inner),
+                    inner,
+                );
+                next = node.dist + rng.range(280.0, 520.0);
+                break;
+            }
+        }
+    }
+
+    /// Clôture de pré : piquets et deux lisses qui suivent le terrain.
+    fn fence(&mut self, a: V2, b: V2) {
+        let n = (dist2(a, b) / 2.6).ceil().max(1.0) as usize;
+        let u = [(b[0] - a[0]) / dist2(a, b), (b[1] - a[1]) / dist2(a, b)];
+        let mut last: Option<V3> = None;
+        for k in 0..=n {
+            let t = k as f32 / n as f32;
+            let p = [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
+            let Some(g) = self.site.ground.terrain(p[0], p[1]) else { continue };
+            let foot = [p[0], g.height, p[1]];
+            let mesh = self.bank.mesh(
+                "paddock",
+                MaterialId::Bark,
+                PhysicsClass::Visual,
+                chunk_of(p[0], p[1]),
+            );
+            let c = [0.74, 0.66, 0.56];
+            mesh.push_cone(
+                add(foot, [0.0, -0.3, 0.0]),
+                add(foot, [0.0, 1.18, 0.0]),
+                0.055,
+                0.050,
+                5,
+                c,
+            );
+            if let Some(from) = last {
+                for h in [0.55, 0.98] {
+                    // Lisses clouées à l'extérieur des piquets, jamais parfaitement droites.
+                    let shift = |p: V3, k: usize| {
+                        let wob = 0.035 * ((k * 7) as f32 + h * 9.0).sin();
+                        [p[0] - u[1] * 0.07, p[1] + h + wob, p[2] + u[0] * 0.07]
+                    };
+                    let (p, q) = (shift(from, k), shift(foot, k + 1));
+                    let over = [(q[0] - p[0]) * 0.05, (q[1] - p[1]) * 0.05, (q[2] - p[2]) * 0.05];
+                    mesh.push_cone(sub(p, over), add(q, over), 0.042, 0.036, 4, [0.86, 0.77, 0.64]);
+                }
+                self.colliders.push(Collider {
+                    shape: ColliderShape::Capsule { a: [from[0], from[2]], b: p, radius: 0.10 },
+                    y: [from[1].min(foot[1]) - 0.3, from[1].max(foot[1]) + 1.1],
+                    softness: 0.7,
+                });
+                self.site.block([from[0], from[2]], p, 0.25);
+            }
+            last = Some(foot);
+        }
+    }
+
+    /// Petit patrimoine : croix, bancs, piles de bois, chalets d'alpage, éboulis.
+    fn landmarks(&mut self, cover: &LandCover) {
+        let relief = self.site.relief;
+        let climate = Climate::new(relief.project);
+        let nodes = &relief.main.nodes;
+        let mut rng = Rng::new(mix(relief.project.seed ^ 0x1A4D));
+        let (mut next, mut hut) = (110.0, 160.0);
+        let mut turn = (rng.unit() * 4.0) as usize;
+        for node in nodes {
+            if node.dist > hut {
+                hut = node.dist + 6.0;
+                let side = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+                let p = self.beside(node, side * (self.edge(node) + rng.range(16.0, 75.0)));
+                let high = node.pos[1] > 850.0;
+                let yaw = heading(inward(node, side)) + rng.range(-0.5, 0.5);
+                if high
+                    && self.wooded(cover, &climate, p) < 0.5
+                    && self.set("alpine_hut", p, yaw, [3.8, 3.0], 1.6)
+                {
+                    let d = inward(node, side);
+                    self.set(
+                        "bench",
+                        plus(plus(p, d, 4.0), node.forward, 2.2),
+                        yaw,
+                        [0.9, 0.35],
+                        0.4,
+                    );
+                    self.set(
+                        "log_pile",
+                        plus(p, node.forward, 6.0),
+                        yaw + PI * 0.5,
+                        [2.0, 1.1],
+                        0.6,
+                    );
+                    hut = node.dist + rng.range(700.0, 1100.0);
+                }
+            }
+            if node.dist < next {
+                continue;
+            }
+            next = node.dist + 9.0;
+            let side = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+            let edge = self.edge(node);
+            let toward = heading(inward(node, side));
+            let near = self.beside(node, side * (edge + 4.0));
+            let dense = self.wooded(cover, &climate, near) > 0.55;
+            let done = if dense {
+                self.set("log_pile", near, toward, [2.0, 1.1], 1.0)
+            } else {
+                let p = self.beside(node, side * (edge + 3.0));
+                match turn % 4 {
+                    0 => self.set("bench", p, toward, [0.9, 0.35], 0.35),
+                    1 => self.set("wayside_cross", p, toward, [0.7, 0.7], 0.4),
+                    2 => self.set("water_trough", p, toward, [1.4, 0.5], 0.4),
+                    _ => self.boulders(node, side, &mut rng),
+                }
+            };
+            if done {
+                turn += 1;
+                next = node.dist + rng.range(130.0, 260.0);
+            }
+        }
+    }
+
+    fn boulders(&mut self, node: &Node, side: f32, rng: &mut Rng) -> bool {
+        let center = self.beside(node, side * (self.edge(node) + rng.range(6.0, 13.0)));
+        let mut any = false;
+        for k in 0..6 {
+            let scale = if k == 0 { rng.range(2.4, 3.6) } else { rng.range(0.7, 1.8) };
+            let (a, r) = (rng.range(0.0, TAU), if k == 0 { 0.0 } else { rng.range(1.8, 4.5) });
+            let p = [center[0] + a.cos() * r, center[1] + a.sin() * r];
+            if let Some((y, _)) = self.free(p, 0.6 * scale + 1.5, 0.3) {
+                let model = if rng.unit() < 0.5 { "rock_a" } else { "rock_b" };
+                self.push(model, p, y - 0.06 * scale, rng.range(0.0, TAU), scale);
+                self.site.block(p, p, 0.5 * scale);
+                any = true;
+            } else if k == 0 {
+                return false;
+            }
+        }
+        any
+    }
+
+    /// Taches de fleurs d'une même espèce sur les talus et dans les prés.
+    fn wildflowers(&mut self, cover: &LandCover) {
+        let relief = self.site.relief;
+        let climate = Climate::new(relief.project);
+        let nodes = &relief.main.nodes;
+        let mut rng = Rng::new(mix(relief.project.seed ^ 0xF10E));
+        let spacing =
+            (relief.main.nodes[nodes.len() - 1].dist / (MAX_FLOWERS as f32 / 14.0)).max(26.0);
+        let (mut next, mut count) = (0.0, 0);
+        for node in nodes {
+            if node.dist < next {
+                continue;
+            }
+            next = node.dist + spacing * rng.range(0.6, 1.4);
+            let side = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+            let center =
+                self.beside(node, side * (self.edge(node) + 0.8 + 9.0 * rng.unit().powi(2)));
+            if self.wooded(cover, &climate, center) > 0.6 {
+                continue;
+            }
+            let model = FLOWERS[(rng.unit() * 3.0) as usize % 3];
+            for _ in 0..8 + (rng.unit() * 10.0) as usize {
+                let (a, r) = (rng.range(0.0, TAU), 3.8 * rng.unit());
+                let p = [center[0] + a.cos() * r * 1.4, center[1] + a.sin() * r];
+                let Some((y, slope)) = self.free(p, 0.9, 0.05) else { continue };
+                let grass = self
+                    .site
+                    .ground
+                    .hit(p[0], p[1])
+                    .is_some_and(|g| g.surface == SurfaceType::Grass);
+                if grass && slope < 1.0 && y < climate.snow_line - 150.0 && count < MAX_FLOWERS {
+                    self.push(model, p, y, rng.range(0.0, TAU), rng.range(0.7, 1.25));
+                    count += 1;
+                }
+            }
+        }
+    }
+}

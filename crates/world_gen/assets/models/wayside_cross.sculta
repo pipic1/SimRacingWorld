@@ -1,0 +1,8 @@
+# Croix de chemin en pierre sur socle a degres (hauteur 2.7 m).
+base = union([box(1.30, 1.30, 0.42, at=(0, 0, 0.02)), box(0.98, 0.98, 0.24, at=(0, 0, 0.33)), box(0.56, 0.56, 0.62, at=(0, 0, 0.74)) | bevel("vertical", 0.04), box(0.66, 0.66, 0.09, at=(0, 0, 1.08))])
+  | mat("dry_stone+base", color=(0.92, 0.91, 0.88))
+_shaft = loft([(1.10, [(-0.13, -0.11), (0.13, -0.11), (0.13, 0.11), (-0.13, 0.11)]), (2.72, [(-0.09, -0.08), (0.09, -0.08), (0.09, 0.08), (-0.09, 0.08)])])
+_arm = box(0.94, 0.16, 0.19, at=(0, 0, 2.24))
+_tips = [box(0.09, 0.19, 0.25, at=(s*0.46, 0, 2.24)) for s in [-1, 1]]
+cross = union([_shaft, _arm, box(0.25, 0.19, 0.09, at=(0, 0, 2.70))] + _tips) | mat("plaster+cross", color=(0.78, 0.76, 0.70))
+ring = torus(0.20, 0.035, segs=14, rings=6) | rot(90, 0, 0) | move(0, 0, 2.24) | mat("plaster+cross", color=(0.72, 0.70, 0.64))

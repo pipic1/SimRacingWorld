@@ -1,0 +1,48 @@
+# Voiture en stationnement, compacte generique (4.05 x 1.72 x 1.46 m), avant vers +Y.
+# Les materiaux "slug+nom" gardent leur couleur ; "white_paint+body" est repeint par le jeu.
+
+# Caisse : intersection des silhouettes de profil, de dessus et de face
+_side = extrude2d(fillet2d([
+  (-1.96, 0.24, 0.05), ( 1.92, 0.22, 0.06), ( 2.02, 0.42, 0.08), ( 1.92, 0.68, 0.14),
+  ( 0.98, 0.90, 0.10), (-1.88, 0.96, 0.10), (-2.02, 0.60, 0.10),
+], segs=2), -0.9, 0.9, plane="yz")
+_plan = extrude2d(fillet2d([
+  (-0.72, -2.02, 0.10), (0.72, -2.02, 0.10), (0.85, -1.2, 0.3), (0.85, 1.3, 0.4),
+  (0.66, 2.02, 0.16), (-0.66, 2.02, 0.16), (-0.85, 1.3, 0.4), (-0.85, -1.2, 0.3),
+], segs=2), 0, 1.2, plane="xy")
+_front = extrude2d([
+  (-0.80, 0.2), (0.80, 0.2), (0.86, 0.5), (0.84, 0.72), (0.76, 0.98), (-0.76, 0.98), (-0.84, 0.72), (-0.86, 0.5),
+], -2.2, 2.2, plane="xz")
+_arch = cyl(0.36, 0.40, segs=14, axis="x")
+body = _side | intersect(_plan) | intersect(_front)
+  | cut(_arch, at=[(-0.80, 1.25, 0.31), (0.80, 1.25, 0.31), (-0.80, -1.25, 0.31), (0.80, -1.25, 0.31)])
+  | mat("white_paint+body", color=(1, 1, 1))
+
+# Habitacle : vitrage sombre, montants et pavillon peints
+glass = loft([
+  (0.90, [(-0.73, -1.86), (0.73, -1.86), (0.73, 0.98), (-0.73, 0.98)]),
+  (1.35, [(-0.58, -1.42), (0.58, -1.42), (0.58, 0.20), (-0.58, 0.20)]),
+]) | mat("water+glass", color=(0.16, 0.19, 0.22), roughness=0.1)
+roof = loft([
+  (1.33, [(-0.605, -1.47), (0.605, -1.47), (0.605, 0.24), (-0.605, 0.24)]),
+  (1.39, [(-0.57, -1.42), (0.57, -1.42), (0.57, 0.17), (-0.57, 0.17)]),
+  (1.43, [(-0.42, -1.25), (0.42, -1.25), (0.42, -0.05), (-0.42, -0.05)]),
+]) | mat("white_paint+body", color=(1, 1, 1))
+def pillar(s, y0, y1, w0, w1) = loft([
+  (0.88, [(s*0.725-0.03, y0-w0), (s*0.725+0.03, y0-w0), (s*0.725+0.03, y0+w0), (s*0.725-0.03, y0+w0)]),
+  (1.35, [(s*0.575-0.03, y1-w1), (s*0.575+0.03, y1-w1), (s*0.575+0.03, y1+w1), (s*0.575-0.03, y1+w1)]),
+])
+pillars = union([pillar(s, p[0], p[1], p[2], p[3]) for s in [-1, 1] for p in [(0.95, 0.18, 0.05, 0.04), (-0.40, -0.42, 0.04, 0.04), (-1.60, -1.32, 0.27, 0.11)]])
+  | mat("white_paint+body", color=(1, 1, 1))
+
+# Roues, boucliers noirs, optiques, plaques, retroviseurs
+tyres = union([cyl(0.31, 0.20, segs=14, axis="x") | move(s*0.735, y, 0.31) for s in [-1, 1] for y in [-1.25, 1.25]])
+  | mat("rubber+tyre", color=(0.30, 0.30, 0.31))
+rims = union([cyl(0.20, 0.03, segs=10, axis="x") | move(s*0.835, y, 0.31) for s in [-1, 1] for y in [-1.25, 1.25]])
+  | mat("metal+rim", color=(0.60, 0.61, 0.63), metallic=0.6)
+_mir = [box(0.13, 0.07, 0.10, at=(s*0.86, 0.68, 0.97)) for s in [-1, 1]]
+dark = union([box(1.24, 0.06, 0.13, at=(0, 1.995, 0.36)), box(0.7, 0.05, 0.05, at=(0, 1.975, 0.60)), box(1.30, 0.06, 0.14, at=(0, -1.99, 0.36)), _mir[0], _mir[1], box(1.40, 3.6, 0.10, at=(0, 0, 0.20))])
+  | mat("rubber+trim", color=(0.36, 0.36, 0.38))
+lights = union([box(0.30, 0.12, 0.10, at=(s*0.50, 1.905, 0.64)) for s in [-1, 1]] + [box(0.46, 0.02, 0.10, at=(0, 2.03, 0.46)), box(0.46, 0.02, 0.10, at=(0, -2.045, 0.62))])
+  | mat("white_paint+lamp", color=(0.95, 0.95, 0.92))
+rear = union([box(0.15, 0.07, 0.24, at=(s*0.66, -1.93, 0.76)) for s in [-1, 1]]) | mat("red_paint+rear", color=(0.80, 0.55, 0.55))

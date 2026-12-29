@@ -3,7 +3,7 @@
 use crate::foliage::{self, SHRUB};
 use crate::geom::{V2, V3, Vertex, add, cross, dot, lerp, normalize, scale, sub};
 use crate::noise::{Rng, fbm};
-use crate::trees::{self, Parts};
+use crate::trees;
 use crate::{Archetype, ArchetypeLod, MaterialId, MeshData};
 use std::f32::consts::TAU;
 
@@ -15,7 +15,14 @@ pub struct Model {
     pub softness: f32,
 }
 
-fn model(name: &str, lods: Vec<(f32, Parts)>, body: Option<(f32, f32)>, softness: f32) -> Model {
+pub use crate::trees::Parts;
+
+pub fn model(
+    name: &str,
+    lods: Vec<(f32, Parts)>,
+    body: Option<(f32, f32)>,
+    softness: f32,
+) -> Model {
     let lods: Vec<ArchetypeLod> = lods
         .into_iter()
         .map(|(max_distance, mut parts)| {
@@ -31,8 +38,8 @@ fn model(name: &str, lods: Vec<(f32, Parts)>, body: Option<(f32, f32)>, softness
     Model { archetype: Archetype { name: name.into(), lods, radius }, body, softness }
 }
 
-/// Carte de feuillage à normales imposées ; `up` va de la base (`v = 1`) à la pointe.
-fn card(mesh: &mut MeshData, base: V3, right: V3, up: V3, n: V3, c: [V3; 2]) {
+/// Carte texturée à normales imposées ; `up` va de la base (`v = 1`) à la pointe.
+pub fn card(mesh: &mut MeshData, base: V3, right: V3, up: V3, n: V3, c: [V3; 2]) {
     let at = |s: f32, t: f32| add(base, add(scale(right, s), scale(up, t)));
     let v = |s: f32, t: f32| Vertex {
         p: at(s, t),
@@ -221,7 +228,7 @@ fn tire_stack(sides: u32) -> Parts {
 }
 
 /// Charge un modèle embarqué (généré par Sculta).
-fn embedded(bytes: &'static [u8]) -> Parts {
+pub fn embedded(bytes: &'static [u8]) -> Parts {
     crate::glb::load(bytes).expect("modèle embarqué invalide")
 }
 
@@ -231,33 +238,6 @@ fn barrier(material: MaterialId) -> Parts {
         .into_iter()
         .map(|(m, mesh)| (if m == MaterialId::RedPaint { material } else { m }, mesh))
         .collect()
-}
-
-/// Arche gonflable enjambant la route selon X ; `span` = passage libre.
-fn start_arch(span: f32) -> Parts {
-    let (mut white, mut red) = (MeshData::default(), MeshData::default());
-    let (x, w, h) = (span * 0.5, 0.75, 4.7);
-    for s in [-1.0f32, 1.0] {
-        let (a, b) = (s * x, s * (x + w));
-        for k in 0..6 {
-            let y = k as f32 / 6.0 * h;
-            let mesh = if k % 2 == 0 { &mut red } else { &mut white };
-            let low = if k == 0 { -0.5 } else { y };
-            mesh.push_box(
-                [a.min(b), low, -w * 0.5],
-                [a.max(b), y + h / 6.0, w * 0.5],
-                1.0,
-                [1.0; 3],
-            );
-        }
-    }
-    let n = 8;
-    for k in 0..n {
-        let at = |k: usize| lerp(-x - w, x + w, k as f32 / n as f32);
-        let mesh = if k % 2 == 0 { &mut red } else { &mut white };
-        mesh.push_box([at(k), h, -w * 0.5], [at(k + 1), h + 1.0, w * 0.5], 1.0, [1.0; 3]);
-    }
-    vec![(MaterialId::RedPaint, red), (MaterialId::WhitePaint, white)]
 }
 
 /// Tous les modèles ; `span` = passage libre de l'arche de départ.
@@ -369,22 +349,29 @@ pub fn library(span: f32) -> Vec<Model> {
         Some((0.35, 1.05)),
         0.35,
     ));
-    out.push(model("street_lamp", vec![(320.0, street_lamp())], Some((0.12, 6.2)), 0.05));
+    out.push(model(
+        "street_lamp",
+        vec![(320.0, crate::props::street_lamp())],
+        Some((0.12, 5.0)),
+        0.05,
+    ));
     out.push(model("traffic_signal", vec![(220.0, traffic_signal())], Some((0.1, 3.2)), 0.1));
     out.push(model("stop_sign", vec![(200.0, stop_sign())], Some((0.06, 2.2)), 0.8));
     out.push(model("bus_stop", vec![(300.0, bus_stop())], Some((1.1, 2.5)), 0.15));
-    out.push(model("utility_pole", vec![(400.0, utility_pole())], Some((0.14, 8.0)), 0.05));
-    out.push(model("start_arch", vec![(700.0, start_arch(span))], None, 0.0));
+    out.push(model(
+        "utility_pole",
+        vec![(400.0, crate::props::utility_pole())],
+        Some((0.14, 8.0)),
+        0.05,
+    ));
+    out.push(model(
+        "start_arch",
+        vec![(700.0, crate::props::plain(crate::props::inflatable_arch(span)))],
+        None,
+        0.0,
+    ));
+    out.extend(crate::props::library());
     out
-}
-
-fn street_lamp() -> Parts {
-    let mut metal = MeshData::default();
-    let mut light = MeshData::default();
-    metal.push_cone([0.0, -0.3, 0.0], [0.0, 6.0, 0.0], 0.11, 0.065, 8, [0.42, 0.45, 0.48]);
-    metal.push_box([-0.04, 5.88, -0.05], [0.04, 6.02, 1.35], 1.0, [0.42, 0.45, 0.48]);
-    light.push_box([-0.14, 5.78, 1.05], [0.14, 5.9, 1.55], 1.0, [1.0, 0.96, 0.86]);
-    vec![(MaterialId::Metal, metal), (MaterialId::WhitePaint, light)]
 }
 
 fn traffic_signal() -> Parts {
@@ -421,12 +408,4 @@ fn bus_stop() -> Parts {
     metal.push_box([-1.15, 0.45, -0.5], [1.15, 0.52, -0.15], 1.0, [0.58, 0.42, 0.28]);
     glass.push_box([-1.4, 0.25, -0.66], [1.4, 2.25, -0.62], 1.0, [0.7, 0.8, 0.86]);
     vec![(MaterialId::Metal, metal), (MaterialId::Water, glass)]
-}
-
-fn utility_pole() -> Parts {
-    let mut bark = MeshData::default();
-    let mut metal = MeshData::default();
-    bark.push_cone([0.0, -0.4, 0.0], [0.0, 8.2, 0.0], 0.14, 0.09, 8, [0.58, 0.50, 0.40]);
-    metal.push_box([-0.9, 7.6, -0.06], [0.9, 7.72, 0.06], 1.0, [0.48, 0.5, 0.52]);
-    vec![(MaterialId::Bark, bark), (MaterialId::Metal, metal)]
 }

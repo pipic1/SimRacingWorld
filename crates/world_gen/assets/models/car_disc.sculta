@@ -1,0 +1,4 @@
+# Disque ventile perce et bol, tourne avec la roue.
+_d = cyl(0.158, 0.010, segs=32, at=(0, 0, 0.016)) | add(cyl(0.158, 0.010, segs=32, at=(0, 0, -0.008))) | add(cyl(0.146, 0.03, segs=24, at=(0, 0, 0.004)))
+disc = _d | cut(cyl(0.080, 0.2, segs=24)) | rot(0, 90, 0) | mat("metal+disc", color=(0.62, 0.61, 0.60))
+bell = cyl(0.082, 0.045, segs=20, at=(0, 0, 0.012)) | rot(0, 90, 0) | mat("metal+bell", color=(0.22, 0.22, 0.24))

@@ -22,9 +22,11 @@ mod map;
 mod models;
 mod noise;
 mod path;
+mod props;
 mod relief;
 mod road;
 mod roadside;
+mod scenery;
 mod site;
 mod structures;
 mod terrain;
@@ -119,7 +121,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     let usable_buildings: Vec<_> =
         map.buildings.iter().filter(|b| buildings::usable(&relief, b)).collect();
     let owned_rings: Vec<_> = usable_buildings.iter().map(|b| &b.ring).collect();
-    buildings::build(&usable_buildings, &ground_index, project.seed, &mut bank, &mut colliders);
+    buildings::build(&usable_buildings, &relief, &ground_index, &mut bank, &mut colliders);
     let mut site = Site::new(&relief, &ground_index, owned_rings);
     // Passage libre des arches : chaussée et accotements. Rien ne pousse sur les pieds.
     let span = |s: &TrackSample| s.width + 2.0 * section.extra() + 1.0;
@@ -143,6 +145,15 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     barriers.roadside(&relief, cover);
     items.extend(roadside::mapped_furniture(&mut site, &map));
     items.extend(roadside::furniture(&mut site, start_distance(&line), finish_distance(&line)));
+    let mut scenery = scenery::Scenery {
+        site: &mut site,
+        bank: &mut bank,
+        colliders: &mut colliders,
+        items: Vec::new(),
+    };
+    scenery.rally_life(start_distance(&line), finish_distance(&line));
+    scenery.countryside(&map);
+    items.append(&mut scenery.items);
 
     let aerial_terrain = decoded_aerial.and_then(|d| {
         let meshes = aerial_bank.into_meshes();
@@ -172,7 +183,18 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     let trees = flora::trees(&site, &map.cover, &map.leaves, &map.trees);
     items.extend(trees);
     items.extend(flora::verges(&site, &map.cover));
-    items.extend(flora::props(project, &world));
+    let mut placed = flora::props(project, &world);
+    // Une arche posée à la main au même endroit que celle du chrono ferait doublon.
+    let auto = if world.line.closed { 1 } else { 2 };
+    let arches: Vec<_> =
+        placed[placed.len().saturating_sub(auto)..].iter().map(|p| p.pos).collect();
+    let mut left = placed.len();
+    placed.retain(|p| {
+        left -= 1;
+        let near = |a: &[f32; 3]| (a[0] - p.pos[0]).hypot(a[2] - p.pos[2]) < 40.0;
+        left < auto || p.model != "start_arch" || !arches.iter().any(near)
+    });
+    items.append(&mut placed);
     let span = span(&world.line.sample_at(world.start_distance()));
     let models = models::library(span);
     flora::colliders(&site, &models, &items, span, &mut world.colliders);

@@ -1,0 +1,20 @@
+# Auvent d'assistance 5.4 x 4.2 m : toile a deux pans, etabli, caisses, servante, pneus, chandelles.
+S = 2.6
+D = 2.0
+poles = union([cyl(0.035, 2.75, segs=6, z0=-0.25) | move(x, y, 0) for x in [-S, 0, S] for y in [-D, D]] + [cyl(0.03, 5.3, segs=6, axis="x") | move(0, y, 2.46) for y in [-D, D]])
+  | mat("metal+pole", color=(0.80, 0.81, 0.83), metallic=0.7)
+canopy = extrude2d([(-2.12, 2.18), (-2.12, 2.52), (0, 3.02), (2.12, 2.52), (2.12, 2.18), (2.09, 2.18), (2.09, 2.49), (0, 2.98), (-2.09, 2.49), (-2.09, 2.18)], -2.75, 2.75, plane="yz")
+  | mat("white_paint+canopy", color=(0.06, 0.30, 0.38))
+stripe = union([box(5.52, 0.02, 0.10, at=(0, s*2.13, 2.27)) for s in [-1, 1]]) | mat("white_paint+stripe", color=(0.95, 0.45, 0.08))
+mat_floor = box(5.0, 3.8, 0.04, at=(0, 0, 0.02)) | mat("white_paint+floor", color=(0.36, 0.37, 0.39))
+bench_top = box(1.8, 0.65, 0.05, at=(-1.5, -1.55, 0.88)) | mat("bark+wood", color=(0.95, 0.85, 0.70))
+bench_leg = union([box(0.05, 0.55, 0.86, at=(x, -1.55, 0.43)) for x in [-2.35, -0.65]] + [box(1.7, 0.5, 0.03, at=(-1.5, -1.55, 0.30))]) | mat("metal+leg", color=(0.6, 0.6, 0.62))
+# Servante d'atelier rouge a tiroirs
+chest = box(0.70, 0.48, 0.86, at=(0.9, -1.55, 0.53)) | mat("red_paint", color=(0.8, 0.1, 0.1))
+drawers = union([box(0.60, 0.02, 0.025, at=(0.9, -1.30, 0.25 + 0.15*i)) for i in range(5)]) | mat("metal+handle", color=(0.85, 0.85, 0.87))
+# Caisses de transport
+crates = union([box(0.80, 0.60, 0.42, at=(2.0, -1.45, 0.25)), box(0.78, 0.58, 0.40, at=(2.02, -1.43, 0.66)), box(0.60, 0.42, 0.34, at=(-1.9, -1.55, 0.48))]) | mat("rubber+case", color=(0.42, 0.44, 0.48))
+lids = union([box(0.82, 0.62, 0.03, at=(2.0, -1.45, 0.445)), box(0.80, 0.60, 0.03, at=(2.02, -1.43, 0.86))]) | mat("metal+lid", color=(0.75, 0.76, 0.78))
+tyres = union([cyl(0.32, 0.22, segs=14, at=(2.1, 1.35, 0.15 + 0.23*i)) for i in range(4)] + [cyl(0.32, 0.22, segs=14, at=(1.40, 1.45, 0.15 + 0.23*i)) for i in range(3)]) | mat("rubber+tyre", color=(0.55, 0.55, 0.55))
+hubs = union([cyl(0.19, 0.03, segs=10, at=(2.1, 1.35, 0.955)), cyl(0.19, 0.03, segs=10, at=(1.40, 1.45, 0.725))]) | mat("white_paint+rim", color=(0.88, 0.88, 0.86))
+fuel = union([box(0.36, 0.20, 0.42, at=(-2.35, 1.4, 0.24)), cyl(0.04, 0.10, segs=8, at=(-2.25, 1.4, 0.48))]) | mat("red_paint", color=(0.8, 0.1, 0.1))
