@@ -438,6 +438,72 @@ fn sheet(set: &[(MaterialId, PbrTextures)]) -> RgbImage {
     img
 }
 
+/// Un exemplaire de chaque végétal aligné sur un sol plat, à trois niveaux de détail.
+fn orchard(dir: &std::path::Path, textures: &HashMap<MaterialId, Texture>) {
+    let mut world = generate(&village()).expect("génération");
+    let ground = MeshData {
+        positions: vec![
+            [-500.0, 0.0, 500.0],
+            [500.0, 0.0, 500.0],
+            [500.0, 0.0, -500.0],
+            [-500.0, 0.0, -500.0],
+        ],
+        normals: vec![[0.0, 1.0, 0.0]; 4],
+        uvs: vec![[0.0, 333.0], [333.0, 333.0], [333.0, 0.0], [0.0, 0.0]],
+        colors: Vec::new(),
+        indices: vec![0, 1, 2, 0, 2, 3],
+    };
+    world.meshes.truncate(1);
+    let sol = &mut world.meshes[0];
+    (sol.mesh, sol.material, sol.origin) = (ground, MaterialId::Grass, [0.0; 3]);
+    world.backdrop = None;
+    let plants: Vec<usize> = (0..world.archetypes.len())
+        .filter(|k| world.archetypes[*k].lods[0].parts.iter().any(|p| p.0.is_foliage()))
+        .collect();
+    let groups: Vec<Vec<usize>> = plants.chunks(3).map(<[usize]>::to_vec).collect();
+    for (g, group) in groups.iter().enumerate() {
+        let small = group.iter().all(|k| world.archetypes[*k].radius < 4.0);
+        let pitch = if small { 2.0 } else { 11.0 };
+        let backup: Vec<_> = group.iter().map(|k| world.archetypes[*k].lods.clone()).collect();
+        for level in 0..3 {
+            world.batches = group
+                .iter()
+                .enumerate()
+                .map(|(i, k)| InstanceBatch {
+                    archetype: *k,
+                    center: [0.0; 3],
+                    instances: vec![Instance {
+                        pos: [(i as f32 - 1.0) * pitch, 0.0, 0.0],
+                        yaw: 0.6 + i as f32,
+                        scale: 1.0,
+                    }],
+                })
+                .collect();
+            for (k, lods) in group.iter().zip(&backup) {
+                let mut lod = lods[level.min(lods.len() - 1)].clone();
+                lod.max_distance = 1e6;
+                world.archetypes[*k].lods = vec![lod];
+            }
+            let back = pitch * 2.2;
+            let cam = Camera::look(
+                [0.0, 1.7, back],
+                [0.0, pitch * if small { 0.3 } else { 0.95 }, 0.0],
+                66.0,
+            );
+            let img = render(&world, textures, cam, FOG);
+            img.save(dir.join(format!("trees_{g}_{level}.png"))).expect("écriture");
+        }
+    }
+    for id in MaterialId::ALL.into_iter().filter(|m| m.is_foliage()) {
+        let t = synthesize(id, 1024, 1);
+        let img = RgbImage::from_fn(1024, 1024, |x, y| {
+            let p = &t.albedo[((y * 1024 + x) * 4) as usize..][..4];
+            if p[3] < 128 { Rgb([190, 200, 215]) } else { Rgb([p[0], p[1], p[2]]) }
+        });
+        img.save(dir.join(format!("trees_{}.png", id.slug()))).expect("écriture");
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = std::path::PathBuf::from(args.next().unwrap_or_else(|| "preview".into()));
@@ -453,6 +519,12 @@ fn main() {
     };
     save(sheet(&set), "textures.png".into());
     let textures: HashMap<_, _> = set.iter().map(|(m, t)| (*m, Texture::new(t))).collect();
+    if "trees".contains(&filter) || filter.starts_with("trees") {
+        orchard(&dir, &textures);
+        if filter.starts_with("trees") {
+            return;
+        }
+    }
     let mut scenes = vec![("demo".to_owned(), demo_project()), ("village".to_owned(), village())];
     for path in args {
         let bytes = std::fs::read(&path).expect("projet illisible");

@@ -13,6 +13,7 @@ mod backdrop;
 mod barriers;
 mod buildings;
 mod flora;
+mod foliage;
 mod geom;
 pub mod glb;
 mod ground;
@@ -28,6 +29,7 @@ mod site;
 mod structures;
 mod terrain;
 pub mod textures;
+mod trees;
 mod types;
 mod water;
 

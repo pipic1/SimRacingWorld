@@ -3,6 +3,7 @@
 use crate::Quality;
 use crate::assets::TextureSet;
 use crate::camera::GameCamera;
+use crate::foliage::{self, FoliageMaterial, Skin};
 use crate::loading::{Built, Cell, Loader, News};
 use crate::sky::{GLOW_EXPONENT, Sky};
 use crate::stage::{Frozen, Stage, Tick};
@@ -34,9 +35,9 @@ struct WorldRoot;
 struct Sun;
 
 #[derive(Resource, Default)]
-struct Materials(HashMap<MaterialId, Handle<StandardMaterial>>);
+struct Materials(HashMap<MaterialId, Skin>);
 
-type Part = (Mesh3d, MeshMaterial3d<StandardMaterial>, Aabb, VisibilityRange);
+type Part = (Skin, (Mesh3d, Aabb, VisibilityRange));
 
 /// Végétation du monde courant.
 #[derive(Resource, Default)]
@@ -48,11 +49,10 @@ struct Flora {
 }
 
 struct LiveCell {
-    model: usize,
     center: Vec3,
     near: f32,
     merged: Entity,
-    instances: Vec<Instance>,
+    instances: Vec<(usize, Instance)>,
     detail: Option<Entity>,
 }
 
@@ -115,6 +115,8 @@ fn receive(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
+    mut windy: ResMut<Assets<FoliageMaterial>>,
+    quality: Res<Quality>,
 ) {
     let mut built = match loader.poll() {
         None => return,
@@ -141,7 +143,10 @@ fn receive(
     if let Some(sets) = built.textures.take() {
         materials.0 = sets
             .into_iter()
-            .map(|(id, set)| (id, standard.add(material(id, set, &mut images))))
+            .map(|(id, set)| {
+                let base = material(id, set, &mut images);
+                (id, foliage::skin(id, base, *quality, &mut standard, &mut windy))
+            })
             .collect();
     }
 
@@ -168,11 +173,11 @@ fn receive(
     for chunk in chunks {
         let mut entity = commands.spawn((
             Mesh3d(meshes.add(chunk.mesh)),
-            MeshMaterial3d(materials.0[&chunk.material].clone()),
             Transform::from_translation(chunk.origin),
             chunk.aabb,
             ChildOf(root),
         ));
+        materials.0[&chunk.material].dress(&mut entity);
         // Le relief est lisse à l'échelle des ombres portées : l'y inscrire doublerait le
         // coût des cascades pour de l'acné sur les pentes rasantes.
         if chunk.ground {
@@ -213,17 +218,15 @@ fn receive(
             let count = model.lods.len();
             let mut parts = Vec::new();
             for (k, lod) in model.lods.into_iter().enumerate() {
-                // Fondu croisé sur 6 % ; le dernier niveau est relayé par la fusion.
-                let fade = |d: f32| if d > 0.0 { d * 0.97..d * 1.03 } else { 0.0..0.0 };
+                // Fondu croisé sur 12 % ; le dernier niveau est relayé par la fusion.
+                let fade = |d: f32| if d > 0.0 { d * 0.94..d * 1.06 } else { 0.0..0.0 };
                 let end = if k + 1 == count { 1e6..1e6 } else { fade(lod.end) };
                 let range =
                     VisibilityRange { start_margin: fade(lod.start), end_margin: end, ..default() };
                 for (id, mesh, aabb) in lod.parts {
                     parts.push((
-                        Mesh3d(meshes.add(mesh)),
-                        MeshMaterial3d(materials.0[&id].clone()),
-                        aabb,
-                        range.clone(),
+                        materials.0[&id].clone(),
+                        (Mesh3d(meshes.add(mesh)), aabb, range.clone()),
                     ));
                 }
             }
@@ -232,13 +235,12 @@ fn receive(
         .collect();
     flora.cells = cells
         .into_iter()
-        .map(|Cell { model, center, near, far, merged, instances }| {
+        .map(|Cell { center, near, far, merged, instances }| {
             let at = Transform::from_translation(center);
             let parent = commands.spawn((at, Visibility::default(), ChildOf(root))).id();
             for (id, mesh, aabb) in merged {
                 let mut entity = commands.spawn((
                     Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(materials.0[&id].clone()),
                     aabb,
                     VisibilityRange {
                         start_margin: 0.0..0.0,
@@ -247,11 +249,12 @@ fn receive(
                     },
                     ChildOf(parent),
                 ));
+                materials.0[&id].dress(&mut entity);
                 if id == MaterialId::GrassBlades {
                     entity.insert(NotShadowCaster);
                 }
             }
-            LiveCell { model, center, near, merged: parent, instances, detail: None }
+            LiveCell { center, near, merged: parent, instances, detail: None }
         })
         .collect();
 
@@ -302,16 +305,6 @@ fn material(id: MaterialId, set: TextureSet, images: &mut Assets<Image>) -> Stan
         metallic: 1.0,
         ..default()
     };
-    if id.is_foliage() {
-        m.alpha_mode = AlphaMode::Mask(0.5);
-        m.double_sided = true;
-        m.cull_mode = None;
-        // Lumière qui traverse les feuilles à contre-jour.
-        m.diffuse_transmission = 0.35;
-        m.reflectance = 0.25;
-        // Compense l'ombre propre d'un feuillage réduit à quelques facettes.
-        m.base_color = Color::linear_rgb(1.35, 1.35, 1.35);
-    }
     if id == MaterialId::Water {
         m.reflectance = 0.6;
     }
@@ -355,14 +348,14 @@ fn refresh_flora(
         *merged = Visibility::Hidden;
         let group =
             commands.spawn((Transform::default(), Visibility::default(), ChildOf(root))).id();
-        for i in &cell.instances {
+        for (model, i) in &cell.instances {
             let at = Transform {
                 translation: i.pos.into(),
                 rotation: Quat::from_rotation_y(i.yaw),
                 scale: Vec3::splat(i.scale),
             };
-            for part in &models[cell.model] {
-                commands.spawn((part.clone(), at, ChildOf(group)));
+            for (skin, part) in &models[*model] {
+                skin.dress(&mut commands.spawn((part.clone(), at, ChildOf(group))));
             }
         }
         cell.detail = Some(group);

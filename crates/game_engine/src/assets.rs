@@ -27,22 +27,18 @@ pub fn mesh(data: &MeshData, tangents: bool) -> (Mesh, Aabb) {
     (mesh, aabb)
 }
 
-/// Fusionne des instances en un seul maillage relatif à `origin`.
-pub fn merge_instances(source: &MeshData, instances: &[Instance], origin: Vec3) -> MeshData {
-    let mut out = MeshData::default();
-    for i in instances {
-        let base = out.positions.len() as u32;
-        let rot = Quat::from_rotation_y(i.yaw);
-        let at = Vec3::from(i.pos) - origin;
-        out.positions.extend(
-            source.positions.iter().map(|p| (at + rot * (Vec3::from(*p) * i.scale)).to_array()),
-        );
-        out.normals.extend(source.normals.iter().map(|n| (rot * Vec3::from(*n)).to_array()));
-        out.uvs.extend_from_slice(&source.uvs);
-        out.colors.extend_from_slice(&source.colors);
-        out.indices.extend(source.indices.iter().map(|k| k + base));
-    }
-    out
+/// Ajoute une instance à un maillage fusionné relatif à `origin`.
+pub fn merge_instance(out: &mut MeshData, source: &MeshData, i: &Instance, origin: Vec3) {
+    let base = out.positions.len() as u32;
+    let rot = Quat::from_rotation_y(i.yaw);
+    let at = Vec3::from(i.pos) - origin;
+    out.positions.extend(
+        source.positions.iter().map(|p| (at + rot * (Vec3::from(*p) * i.scale)).to_array()),
+    );
+    out.normals.extend(source.normals.iter().map(|n| (rot * Vec3::from(*n)).to_array()));
+    out.uvs.extend_from_slice(&source.uvs);
+    out.colors.extend_from_slice(&source.colors);
+    out.indices.extend(source.indices.iter().map(|k| k + base));
 }
 
 pub struct TextureSet {
@@ -52,18 +48,23 @@ pub struct TextureSet {
     pub normal: Option<Image>,
 }
 
-pub fn textures(source: PbrTextures, cutout: bool, normal: bool, anisotropy: u16) -> TextureSet {
+/// `tiles` = cases par côté d'une planche de feuillage, 0 pour une matière opaque. Le
+/// relief d'une planche est dans sa couleur : ni normales, ni carte de matière.
+pub fn textures(source: PbrTextures, tiles: u32, normal: bool, anisotropy: u16) -> TextureSet {
     let size = source.size;
+    let (kind, normal) = if tiles > 0 { (Mip::Cutout(tiles), false) } else { (Mip::Color, normal) };
+    let (orm, orm_size) =
+        if tiles > 0 { (source.orm[..4].to_vec(), 1) } else { (source.orm, size) };
     TextureSet {
         albedo: image(
             [size; 2],
-            mip_chain(source.albedo, [size; 2], if cutout { Mip::Cutout } else { Mip::Color }),
+            mip_chain(source.albedo, [size; 2], kind),
             TextureFormat::Rgba8UnormSrgb,
             anisotropy,
         ),
         orm: image(
-            [size; 2],
-            mip_chain(source.orm, [size; 2], Mip::Linear),
+            [orm_size; 2],
+            mip_chain(orm, [orm_size; 2], Mip::Linear),
             TextureFormat::Rgba8Unorm,
             anisotropy,
         ),
@@ -129,8 +130,9 @@ enum Mip {
     /// sRGB, moyenne en lumière linéaire.
     Color,
     /// Comme `Color`, en conservant la surface couverte par la découpe alpha : sans
-    /// cela le feuillage s'évapore avec la distance.
-    Cutout,
+    /// cela le feuillage s'évapore avec la distance. Chaque case de la planche est
+    /// corrigée à part, d'où leur nombre par côté.
+    Cutout(u32),
     Linear,
     Normal,
 }
@@ -147,12 +149,6 @@ fn mip_chain(base: Vec<u8>, size: [u32; 2], kind: Mip) -> Vec<u8> {
         let c = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
         (c * 255.0).round().clamp(0.0, 255.0) as u8
     };
-    let coverage = |level: &[u8], scale: f32| {
-        level.as_chunks::<4>().0.iter().filter(|p| p[3] as f32 * scale >= 127.5).count() as f32
-            / (level.len() / 4) as f32
-    };
-    let target = if kind == Mip::Cutout { coverage(&base, 1.0) } else { 0.0 };
-
     let mut out = base.clone();
     let mut previous = base;
     let [mut w, mut h] = size.map(|s| s as usize);
@@ -172,7 +168,7 @@ fn mip_chain(base: Vec<u8>, size: [u32; 2], kind: Mip) -> Vec<u8> {
                         let c = [0, 1, 2].map(|k| encode(mean(&|t| decode[t[k] as usize])));
                         [c[0], c[1], c[2], alpha.round() as u8]
                     }
-                    Mip::Cutout => {
+                    Mip::Cutout(_) => {
                         // Pondération par l'alpha : la couleur des vides ne déteint pas.
                         let total = 4.0 * alpha + 4.0;
                         let c = [0, 1, 2].map(|k| {
@@ -201,32 +197,52 @@ fn mip_chain(base: Vec<u8>, size: [u32; 2], kind: Mip) -> Vec<u8> {
         previous = next;
     }
 
-    if kind == Mip::Cutout {
-        // Chaque niveau est corrigé après coup : la réduction part d'alphas intacts.
-        let mut at = (size[0] * size[1] * 4) as usize;
-        let mut side = size[0] as usize / 2;
-        while side >= 1 {
-            let end = at + side * side * 4;
-            let level = &mut out[at..end];
+    if let Mip::Cutout(tiles) = kind {
+        preserve_coverage(&mut out, size[0] as usize, tiles as usize);
+    }
+    out
+}
+
+/// Corrige l'alpha de chaque niveau, une fois tous réduits depuis des alphas intacts,
+/// pour que chaque case couvre autant de surface qu'au premier.
+fn preserve_coverage(chain: &mut [u8], size: usize, tiles: usize) {
+    let (base, mut rest) = chain.split_at_mut(size * size * 4);
+    // Alphas d'une case, ligne par ligne.
+    let rows = |side: usize, tile: usize, span: usize| {
+        let at = (tile / tiles * side + tile % tiles) * span;
+        (0..span).map(move |j| (at + j * side) * 4..(at + j * side + span) * 4)
+    };
+    let mut side = size / 2;
+    while side >= tiles.max(1) {
+        let (level, next) = rest.split_at_mut(side * side * 4);
+        for tile in 0..tiles * tiles {
+            let covered = |img: &[u8], side: usize, scale: f32| {
+                let span = side / tiles;
+                let count: usize = rows(side, tile, span)
+                    .map(|r| {
+                        let px = img[r].as_chunks::<4>().0;
+                        px.iter().filter(|p| p[3] as f32 * scale >= 127.5).count()
+                    })
+                    .sum();
+                count as f32 / (span * span) as f32
+            };
+            let target = covered(base, size, 1.0);
             let (mut low, mut high) = (0.25f32, 4.0f32);
             for _ in 0..10 {
                 let mid = 0.5 * (low + high);
-                if coverage(level, mid) < target { low = mid } else { high = mid }
+                if covered(level, side, mid) < target { low = mid } else { high = mid }
             }
-            let scale =
-                if (coverage(level, low) - target).abs() < (coverage(level, high) - target).abs() {
-                    low
-                } else {
-                    high
-                };
-            for p in level.as_chunks_mut::<4>().0 {
-                p[3] = (p[3] as f32 * scale).round().min(255.0) as u8;
+            let off = |k: f32| (covered(level, side, k) - target).abs();
+            let scale = if off(low) < off(high) { low } else { high };
+            for r in rows(side, tile, side / tiles) {
+                for p in level[r].as_chunks_mut::<4>().0 {
+                    p[3] = (p[3] as f32 * scale).round().min(255.0) as u8;
+                }
             }
-            at = end;
-            side /= 2;
         }
+        rest = next;
+        side /= 2;
     }
-    out
 }
 
 #[cfg(test)]
@@ -267,7 +283,7 @@ mod tests {
         ] {
             let base = world_gen::textures::synthesize(id, size, 3).albedo;
             let target = cover(&base);
-            let mips = mip_chain(base, [size; 2], Mip::Cutout);
+            let mips = mip_chain(base, [size; 2], Mip::Cutout(2));
             let m1 = cover(&mips[first..second]);
             let m2 = cover(&mips[second..second + first / 16]);
             assert!((m1 - target).abs() < 0.06, "{id:?} mip1: {m1} vs {target}");
@@ -285,7 +301,10 @@ mod tests {
             indices: vec![0, 1, 2],
         };
         let i = Instance { pos: [10.0, 0.0, 5.0], yaw: std::f32::consts::FRAC_PI_2, scale: 2.0 };
-        let merged = merge_instances(&source, &[i, i], Vec3::new(10.0, 0.0, 0.0));
+        let mut merged = MeshData::default();
+        for _ in 0..2 {
+            merge_instance(&mut merged, &source, &i, Vec3::new(10.0, 0.0, 0.0));
+        }
         assert_eq!(merged.indices, [0, 1, 2, 3, 4, 5]);
         assert!(Vec3::from(merged.positions[3]).distance(Vec3::new(0.0, 0.0, 3.0)) < 1e-5);
         assert!(Vec3::from(merged.normals[0]).distance(Vec3::NEG_Z) < 1e-5);

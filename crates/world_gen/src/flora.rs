@@ -33,8 +33,41 @@ pub fn reach(points: usize) -> f32 {
     if points > 500 { 350.0 } else { 620.0 }
 }
 
-const CONIFERS: [&str; 4] = ["spruce_a", "spruce_b", "fir", "pine"];
-const BROADLEAVES: [&str; 4] = ["oak", "beech", "ash", "birch"];
+const SPRUCE: [&str; 3] = ["spruce_a", "spruce_b", "spruce_c"];
+const FIR: [&str; 3] = ["fir_a", "fir_b", "fir_c"];
+const LARCH: [&str; 3] = ["larch_a", "larch_b", "larch_c"];
+const PINE: [&str; 3] = ["pine_a", "pine_b", "pine_c"];
+const OAK: [&str; 3] = ["oak_a", "oak_b", "oak_c"];
+const BEECH: [&str; 3] = ["beech_a", "beech_b", "beech_c"];
+const MAPLE: [&str; 3] = ["maple_a", "maple_b", "maple_c"];
+const BIRCH: [&str; 3] = ["birch_a", "birch_b", "birch_c"];
+
+/// Essence d'un arbre : des peuplements dominés par une espèce, mêlés de quelques autres.
+fn species(seed: u64, p: V2, height: f32, broad: bool, open: bool, r: &mut Rng) -> &'static str {
+    let stand = fbm(seed ^ 0x57A4D, p[0] / 110.0, p[1] / 110.0, 0, 2) * 0.9 + 0.5;
+    let pick =
+        stand + r.range(-0.24, 0.24) + if r.unit() < 0.12 { r.range(-0.6, 0.6) } else { 0.0 };
+    let kinds = if broad {
+        // Le chêne reste en plaine, le bouleau colonise les clairières.
+        let oak = 0.34 - 0.3 * smoothstep(600.0, 1100.0, height);
+        let birch = if open { 0.68 } else { 0.86 };
+        match pick {
+            v if v < oak => OAK,
+            v if v < 0.62 => BEECH,
+            v if v < birch => MAPLE,
+            _ => BIRCH,
+        }
+    } else {
+        let larch = 0.16 + 0.24 * smoothstep(1100.0, 1700.0, height);
+        match pick {
+            v if v < larch => LARCH,
+            v if v < 0.66 => SPRUCE,
+            v if v < 0.87 => FIR,
+            _ => PINE,
+        }
+    };
+    kinds[(r.unit() * 3.0) as usize]
+}
 
 struct Candidate {
     item: Placement,
@@ -90,7 +123,7 @@ pub fn trees(site: &Site, cover: &LandCover, leaves: &[LeafKind], single: &[V2])
         if let (true, Some(g)) = (free, site.ground.terrain(p[0], p[1])) {
             let mut rng = Rng::new(mix(p[0].to_bits() as u64) ^ p[1].to_bits() as u64);
             out.push(Placement {
-                model: BROADLEAVES[(rng.unit() * 3.0) as usize],
+                model: species(site.relief.project.seed, *p, g.height, true, true, &mut rng),
                 pos: [p[0], g.height, p[1]],
                 yaw: rng.range(0.0, TAU),
                 scale: rng.range(0.7, 1.1),
@@ -195,29 +228,24 @@ fn scatter(
             // Les feuillus cèdent la place aux conifères en altitude.
             _ => (biome.broadleaf_ratio - 0.5) * 1.25 + 0.5 - smoothstep(900.0, 1700.0, g.height),
         };
-        let pick = r.unit();
+        let broad = kind < ratio;
+        let young = if broad { "beech_young" } else { "spruce_young" };
+        let gap = if d < 70.0 { site.main_outside(p) } else { f32::MAX };
         let model = if bush {
-            if pick < 0.6 { "bush_a" } else { "bush_b" }
-        } else if kind < ratio {
-            BROADLEAVES[if pick < 0.36 {
-                0
-            } else if pick < 0.66 {
-                1
-            } else if pick < 0.86 {
-                2
-            } else {
-                3
-            }]
+            match r.unit() {
+                v if v < 0.34 => "bush_a",
+                v if v < 0.62 => "bush_b",
+                v if v < 0.78 => "bush_c",
+                _ => young,
+            }
+        } else if gap < 6.0 && r.unit() < 0.55 {
+            // Lisière de la route : jeunes sujets sous les grands arbres.
+            young
+        } else if broad && r.unit() < 0.22 {
+            // Les houppiers larges réclament plus de place.
+            continue;
         } else {
-            CONIFERS[if pick < 0.42 {
-                0
-            } else if pick < 0.7 {
-                1
-            } else if pick < 0.9 {
-                2
-            } else {
-                3
-            }]
+            species(seed, p, g.height, broad, open, &mut r)
         };
         // Lisières et arbres isolés plus bas que le cœur des bois.
         let size = if open && chance < 0.3 { 0.72 } else { 0.9 };
@@ -226,7 +254,7 @@ fn scatter(
                 model,
                 pos: [p[0], g.height - 0.05, p[1]],
                 yaw: r.range(0.0, TAU),
-                scale: size * r.range(0.75, 1.3),
+                scale: size * r.range(0.74, 1.18),
             },
             dist: d,
             draw: r.unit(),
@@ -246,6 +274,7 @@ pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
     let nodes = path.nodes.len();
     let tufts = (biome.undergrowth_density * 11.0).min(MAX_TUFTS / (2.0 * nodes as f32));
     let mountain = path.nodes.iter().map(|n| n.pos[1]).fold(f32::MIN, f32::max) > 850.0;
+    let climate = Climate::new(project);
     let mut last_post = [f32::MIN; 2];
     for i in 0..path.segments() {
         let node = &path.nodes[i];
@@ -270,7 +299,7 @@ pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
                         return None;
                     }
                     let ground = site.ground.hit(p[0], p[1])?;
-                    if model.starts_with("grass")
+                    if (model.starts_with("grass") || model == "fern")
                         && (ground.surface != SurfaceType::Grass
                             || cover.parkings.iter().any(|r| r.near(p, 1.0) && r.sdf(p) < 0.5)
                             || cover.residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0))
@@ -282,11 +311,23 @@ pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
                     Some(())
                 };
             let count = (tufts + rng.unit()) as usize;
+            let bank = node.at(sec, side * (node.half + 9.0));
+            let at = [bank[0], bank[2]];
+            let woody = cover.forests.iter().any(|f| f.near(at, 0.0) && f.sdf(at) < 0.0)
+                || climate.forest(at, bank[1], [0.0; 2], 8.0) > 0.4;
             for _ in 0..count {
                 let o = 0.35 + 11.0 * rng.unit().powi(2);
-                let model = if rng.unit() < 0.65 { "grass_a" } else { "grass_b" };
+                // Herbe rase au bord, hautes herbes et fougères en retrait.
+                let wild = smoothstep(0.8, 3.0, o);
+                let model = match rng.unit() / wild.max(0.2) {
+                    v if woody && v < 0.42 => "fern",
+                    v if v < 0.5 => "grass_c",
+                    v if v < 0.68 => "grass_d",
+                    v if v < 1.3 => "grass_b",
+                    _ => "grass_a",
+                };
                 let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
-                put(model, node.half + o, along, yaw, rng.range(0.65, 1.25), 0.0);
+                put(model, node.half + o, along, yaw, rng.range(0.65, 1.2), 0.0);
             }
             if rng.unit() < 0.012 {
                 let model = if rng.unit() < 0.5 { "rock_a" } else { "rock_b" };
@@ -323,7 +364,7 @@ pub fn props(project: &TrackProject, world: &World) -> Vec<Placement> {
             PropKind::TireStack => "tire_stack",
             PropKind::RoadSign => "road_sign",
             PropKind::StartArch => "start_arch",
-            PropKind::Tree => [CONIFERS[0], BROADLEAVES[0], BROADLEAVES[1]][k % 3],
+            PropKind::Tree => [SPRUCE[0], OAK[0], BEECH[0]][k % 3],
             PropKind::Rock => ["rock_a", "rock_b"][k % 2],
         };
         let scale = if p.scale.is_finite() { p.scale.clamp(0.1, 10.0) } else { 1.0 };

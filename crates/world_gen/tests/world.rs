@@ -313,7 +313,7 @@ fn archetypes_face_outward_within_budget() {
         let counts: Vec<usize> =
             a.lods.iter().map(|l| l.parts.iter().map(|p| p.1.indices.len() / 3).sum()).collect();
         assert!(
-            counts[0] <= 1500 && counts.windows(2).all(|c| c[1] < c[0]),
+            counts[0] <= 4200 && counts.windows(2).all(|c| c[1] < c[0]),
             "{} {counts:?}",
             a.name
         );

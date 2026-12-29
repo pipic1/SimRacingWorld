@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use track_core::{TrackProject, demo_project};
-use world_gen::{Backdrop, Instance, MaterialId, PhysicsClass, World as RallyWorld};
+use world_gen::{Backdrop, Instance, MaterialId, MeshData, PhysicsClass, World as RallyWorld};
 
 const POLL: Duration = Duration::from_millis(300);
 
@@ -99,13 +99,12 @@ pub struct Lod {
 /// Groupe d'instances voisines. De loin, un seul maillage fusionné par matériau ; en deçà
 /// de `near`, des instances individuelles avec leurs niveaux de détail.
 pub struct Cell {
-    pub model: usize,
     pub center: Vec3,
     pub near: f32,
     pub far: f32,
     pub merged: Vec<(MaterialId, Mesh, Aabb)>,
     /// Vide si l'archétype n'a qu'un niveau de détail.
-    pub instances: Vec<Instance>,
+    pub instances: Vec<(usize, Instance)>,
 }
 
 impl Plugin for LoadingPlugin {
@@ -237,7 +236,7 @@ fn build(
                 .map(|lod| {
                     let end = lod.max_distance * reach;
                     let parts = lod.parts.iter().map(|(id, data)| {
-                        let (mesh, aabb) = assets::mesh(data, detailed);
+                        let (mesh, aabb) = assets::mesh(data, detailed && !id.is_foliage());
                         (*id, mesh, aabb)
                     });
                     let lod = Lod { start, end, parts: parts.collect() };
@@ -249,13 +248,29 @@ fn build(
         })
         .collect();
 
-    let cells = world
-        .batches
+    // Les arbres partagent la planche des lointains : une case fusionne toutes les essences.
+    let is_tree = |i: usize| {
+        let far = world.archetypes[i].lods.last();
+        far.is_some_and(|l| l.parts.iter().all(|p| p.0 == MaterialId::TreeFar))
+    };
+    let mut groups: Vec<Vec<(usize, Instance)>> = Vec::new();
+    let mut woods: HashMap<[i32; 2], usize> = HashMap::default();
+    for batch in &world.batches {
+        let list = batch.instances.iter().map(|i| (batch.archetype, *i));
+        if is_tree(batch.archetype) {
+            let at = [batch.center[0] as i32, batch.center[2] as i32];
+            let slot = *woods.entry(at).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[slot].extend(list);
+        } else {
+            groups.push(list.collect());
+        }
+    }
+    let cells = groups
         .par_iter()
-        .flat_map_iter(|batch| {
-            let lods = lods_of(batch.archetype);
-            split_cells(batch.archetype, lods, reach, &batch.instances, detailed)
-        })
+        .flat_map_iter(|instances| split_cells(&lods_of, reach, instances, detailed))
         .collect();
 
     let textures = (*texture_seed != Some(project.seed)).then(|| {
@@ -269,8 +284,15 @@ fn build(
         MaterialId::ALL
             .par_iter()
             .map(|&id| {
+                // La planche des arbres lointains montre une soixantaine de vues.
+                let size = if id == MaterialId::TreeFar { 2 * size } else { size };
                 let source = world_gen::textures::synthesize(id, size, project.seed);
-                (id, assets::textures(source, id.is_foliage(), detailed, anisotropy))
+                let tiles = match id {
+                    MaterialId::TreeFar => 8,
+                    id if id.is_foliage() => 2,
+                    _ => 0,
+                };
+                (id, assets::textures(source, tiles, detailed, anisotropy))
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -409,50 +431,66 @@ fn airlight(source: &Backdrop, eye: Vec3, air: &Air) -> Image {
 
 /// Découpe les instances en cases d'autant plus petites qu'elles s'effacent près de la
 /// caméra : une touffe d'herbe visible à 60 m ne doit pas entraîner 128 m de prairie.
-fn split_cells(
-    model: usize,
-    lods: &[world_gen::ArchetypeLod],
+///
+/// Les archétypes d'un même groupe ont les mêmes portées et un dernier niveau de même
+/// matériau.
+fn split_cells<'a>(
+    lods_of: &impl Fn(usize) -> &'a [world_gen::ArchetypeLod],
     reach: f32,
-    instances: &[Instance],
+    instances: &[(usize, Instance)],
     tangents: bool,
 ) -> Vec<Cell> {
+    let Some(lods) = instances.first().map(|i| lods_of(i.0)) else { return Vec::new() };
     let (Some(first), Some(last)) = (lods.first(), lods.last()) else { return Vec::new() };
     let far = last.max_distance * reach;
     // Les touffes d'herbe sont trop nombreuses pour être des entités, et leur niveau fin
     // ne coûte que quelques triangles : toujours fusionnées, sans second niveau.
     let grass = first.parts.iter().all(|p| p.0 == MaterialId::GrassBlades);
     let lods = if grass { &lods[..1] } else { lods };
-    let shown = if grass { first } else { last };
     let size = if far < 200.0 { 32.0 } else { 64.0 };
-    let mut groups: HashMap<(i32, i32), Vec<Instance>> = HashMap::default();
-    for i in instances {
+    let mut groups: HashMap<(i32, i32), Vec<(usize, Instance)>> = HashMap::default();
+    for (model, i) in instances {
         let key = ((i.pos[0] / size).floor() as i32, (i.pos[2] / size).floor() as i32);
-        groups.entry(key).or_default().push(*i);
+        groups.entry(key).or_default().push((*model, *i));
     }
     groups
         .into_values()
         .map(|instances| {
-            let sum: Vec3 = instances.iter().map(|i| Vec3::from(i.pos)).sum();
+            let sum: Vec3 = instances.iter().map(|(_, i)| Vec3::from(i.pos)).sum();
             let center = sum / instances.len() as f32;
-            let spread =
-                instances.iter().map(|i| Vec3::from(i.pos).distance(center)).fold(0.0, f32::max);
+            let spread = instances
+                .iter()
+                .map(|(_, i)| Vec3::from(i.pos).distance(center))
+                .fold(0.0, f32::max);
             // Au-delà, chaque instance montrerait de toute façon son dernier niveau : le
             // passage au maillage fusionné est invisible.
             let near = match lods {
-                [.., previous, _] => previous.max_distance * reach + spread + 4.0,
+                [.., previous, _] => previous.max_distance * reach * 1.06 + spread + 4.0,
                 _ => 0.0,
             };
-            let merged = shown
-                .parts
-                .iter()
+            let mut parts: Vec<(MaterialId, MeshData)> = Vec::new();
+            for (model, i) in &instances {
+                let lods = lods_of(*model);
+                let Some(shown) = (if grass { lods.first() } else { lods.last() }) else {
+                    continue;
+                };
+                for (id, data) in &shown.parts {
+                    let slot = parts.iter().position(|p| p.0 == *id).unwrap_or_else(|| {
+                        parts.push((*id, MeshData::default()));
+                        parts.len() - 1
+                    });
+                    assets::merge_instance(&mut parts[slot].1, data, i, center);
+                }
+            }
+            let merged = parts
+                .into_iter()
                 .map(|(id, data)| {
-                    let data = assets::merge_instances(data, &instances, center);
-                    let (mesh, aabb) = assets::mesh(&data, tangents);
-                    (*id, mesh, aabb)
+                    let (mesh, aabb) = assets::mesh(&data, tangents && !id.is_foliage());
+                    (id, mesh, aabb)
                 })
                 .collect();
             let instances = if near > 0.0 { instances } else { Vec::new() };
-            Cell { model, center, near, far: far + 0.5 * spread, merged, instances }
+            Cell { center, near, far: far + 0.5 * spread, merged, instances }
         })
         .collect()
 }

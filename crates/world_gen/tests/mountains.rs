@@ -148,7 +148,7 @@ fn altitude_rules_the_near_world() {
     let mut p = alps();
     let low = world(&p);
     let trees = |w: &World| -> usize {
-        let kinds = ["spruce", "fir", "pine", "oak", "beech", "ash", "birch"];
+        let kinds = ["spruce", "fir", "larch", "pine", "oak", "beech", "maple", "birch"];
         let tree = |b: &&InstanceBatch| {
             let name = &w.archetypes[b.archetype].name;
             kinds.iter().any(|k| name.starts_with(k))

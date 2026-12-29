@@ -40,10 +40,14 @@ pub enum MaterialId {
     Straw,
     Rubber,
     Snow,
+    /// Écorce blanche du bouleau.
+    BirchBark,
+    /// Arbres entiers vus de loin, cuits dans une planche (découpe alpha, double face).
+    TreeFar,
 }
 
 impl MaterialId {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 23] = [
         Self::Asphalt,
         Self::Gravel,
         Self::Dirt,
@@ -65,6 +69,8 @@ impl MaterialId {
         Self::Straw,
         Self::Rubber,
         Self::Snow,
+        Self::BirchBark,
+        Self::TreeFar,
     ];
 
     /// Identifiant ASCII stable (noms de fichiers et de matériaux exportés).
@@ -91,6 +97,8 @@ impl MaterialId {
             Self::Straw => "straw",
             Self::Rubber => "rubber",
             Self::Snow => "snow",
+            Self::BirchBark => "birch_bark",
+            Self::TreeFar => "tree_far",
         }
     }
 
@@ -109,7 +117,7 @@ impl MaterialId {
 
     /// Découpe alpha (seuil 0,5) et rendu double face.
     pub fn is_foliage(self) -> bool {
-        matches!(self, Self::Leaves | Self::Needles | Self::GrassBlades)
+        matches!(self, Self::Leaves | Self::Needles | Self::GrassBlades | Self::TreeFar)
     }
 }
 

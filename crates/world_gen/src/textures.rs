@@ -6,9 +6,9 @@
 //!
 //! Feuillages : `v = 1` est la base du rameau ou du brin, `v = 0` sa pointe.
 
-use crate::MaterialId;
 use crate::geom::{V3, lerp, smoothstep};
 use crate::noise::{Rng, fbm, value, worley};
+use crate::{MaterialId, foliage};
 use rayon::prelude::*;
 use std::f32::consts::{PI, TAU};
 
@@ -109,32 +109,6 @@ impl Canvas {
         }
     }
 
-    /// Feuille elliptique avec nervure.
-    fn leaf(&mut self, at: [f32; 2], angle: f32, len: f32, c: V3, h: f32) {
-        let n = self.n as f32;
-        let (cx, cy, l) = (at[0] * n, at[1] * n, (len * n * 0.5).max(1.0));
-        let (s, co) = angle.sin_cos();
-        let r = l.ceil() as i32;
-        for j in -r..=r {
-            for i in -r..=r {
-                let u = (i as f32 * co + j as f32 * s) / l;
-                let v = (j as f32 * co - i as f32 * s) / l;
-                let w = 0.52 * (1.0 - u * u).max(0.0) * (1.0 - 0.25 * u);
-                if u.abs() < 1.0 && v.abs() < w {
-                    let (x, y) = (cx as i32 + i, cy as i32 + j);
-                    if x < 1 || y < 1 || x >= self.n as i32 - 1 || y >= self.n as i32 - 1 {
-                        continue;
-                    }
-                    let rib = 1.0 - 0.16 * smoothstep(0.1, 0.0, v.abs()) + 0.1 * v.signum();
-                    let p = &mut self.px[y as usize * self.n + x as usize];
-                    p.c = shade(c, rib);
-                    p.h = h + 0.004 * (1.0 - v.abs() / w.max(0.01));
-                    p.alpha = 1.0;
-                }
-            }
-        }
-    }
-
     /// Ramène la couleur linéaire moyenne à `mean`.
     fn level(&mut self, mean: V3) {
         let n = self.px.len() as f32;
@@ -192,6 +166,10 @@ pub fn synthesize(material: MaterialId, size: u32, seed: u64) -> PbrTextures {
     let size = size.clamp(1, 4096);
     let seed = crate::noise::mix(seed ^ ((material as u64 + 1) << 32));
     let (canvas, strength) = match material {
+        MaterialId::Leaves => return foliage::leaves(size, seed),
+        MaterialId::Needles => return foliage::needles(size, seed),
+        MaterialId::GrassBlades => return foliage::grass(size, seed),
+        MaterialId::TreeFar => return crate::trees::bake(size, seed),
         MaterialId::Asphalt => (asphalt(size, seed), 0.9),
         MaterialId::Gravel => (gravel(size, seed), 1.0),
         MaterialId::Dirt => (dirt(size, seed), 1.0),
@@ -203,9 +181,7 @@ pub fn synthesize(material: MaterialId, size: u32, seed: u64) -> PbrTextures {
         MaterialId::RoofTile => (roof_tile(size, seed), 0.8),
         MaterialId::RoofSlate => (roof_slate(size, seed), 1.0),
         MaterialId::Bark => (bark(size, seed), 0.8),
-        MaterialId::Leaves => (leaves(size, seed), 0.8),
-        MaterialId::Needles => (needles(size, seed), 0.5),
-        MaterialId::GrassBlades => (grass_blades(size, seed), 0.5),
+        MaterialId::BirchBark => (birch_bark(size, seed), 0.5),
         MaterialId::Metal => (metal(size, seed), 1.0),
         MaterialId::Water => (water(size, seed), 1.0),
         MaterialId::WhitePaint => (paint(size, seed, [0.84, 0.84, 0.81]), 1.0),
@@ -518,128 +494,26 @@ fn bark(size: u32, seed: u64) -> Canvas {
     })
 }
 
-fn clear(size: u32, c: V3) -> Canvas {
-    // Le fond transparent garde la teinte moyenne : pas de liseré après réduction.
-    Canvas::fill(size, |_, _| Texel { c, h: 0.0, rough: 0.85, metal: 0.0, alpha: 0.0 })
-}
-
-/// Touffe de feuilles dense au centre et déchiquetée au bord.
-fn leaves(size: u32, seed: u64) -> Canvas {
-    let mut canvas = clear(size, [0.24, 0.29, 0.13]);
-    let mut rng = Rng::new(seed);
-    for k in 0..9 {
-        let a = k as f32 / 9.0 * TAU + rng.range(-0.2, 0.2);
-        canvas.blade(
-            &Blade {
-                at: [0.5, 0.5],
-                angle: a,
-                bend: rng.range(-0.5, 0.5),
-                length: rng.range(0.3, 0.42),
-                width: 0.014,
-                root: [0.27, 0.22, 0.16],
-                tip: [0.25, 0.24, 0.15],
-                height: [0.0, 0.0],
-            },
-            false,
-        );
-    }
-    let total = 620;
-    for i in 0..total {
-        let layer = i as f32 / total as f32;
-        let a = rng.range(0.0, TAU);
-        let lobe = 0.40 + 0.07 * (a * 3.0 + 1.0).sin() + 0.04 * (a * 7.0).cos();
-        let r = rng.unit().powf(0.62) * lobe;
-        let at = [0.5 + r * a.cos(), 0.5 + r * a.sin()];
-        let yellow = rng.unit();
-        let c = blend([0.2, 0.275, 0.105], [0.36, 0.40, 0.165], yellow * yellow);
-        let k = lerp(0.55, 1.12, layer) * rng.range(0.88, 1.12);
-        let angle = a + rng.range(-1.1, 1.1);
-        canvas.leaf(at, angle, rng.range(0.055, 0.095), shade(c, k), 0.03 * layer);
-    }
-    canvas
-}
-
-/// Rameau de conifère : axe vertical, ramilles latérales garnies d'aiguilles.
-fn needles(size: u32, seed: u64) -> Canvas {
-    let mut canvas = clear(size, [0.15, 0.2, 0.115]);
-    let mut rng = Rng::new(seed);
-    let twig = [0.27, 0.21, 0.15];
-    let needle = |canvas: &mut Canvas, rng: &mut Rng, at: [f32; 2], angle: f32, t: f32| {
-        let k = lerp(0.62, 1.18, t) * rng.range(0.85, 1.15);
-        let c = blend([0.13, 0.195, 0.115], [0.235, 0.295, 0.155], rng.unit() * t);
-        canvas.blade(
-            &Blade {
-                at,
-                angle: angle + rng.range(-0.3, 0.3),
-                bend: rng.range(-0.25, 0.25),
-                length: rng.range(0.045, 0.075),
-                width: 0.0085,
-                root: shade(c, k * 0.8),
-                tip: shade(c, k * 1.15),
-                height: [0.01 * t, 0.012 * t],
-            },
-            false,
-        );
-    };
-    let axis = |canvas: &mut Canvas, at, angle, length, width| {
-        canvas.blade(
-            &Blade { at, angle, bend: 0.0, length, width, root: twig, tip: twig, height: [0.0; 2] },
-            false,
-        );
-    };
-    axis(&mut canvas, [0.5, 0.99], -PI * 0.5, 0.95, 0.018);
-    for k in 0..13 {
-        let y = 0.93 - k as f32 * 0.068;
-        // Rameau en pointe : large à la base, étroit au bout.
-        let reach = 0.43 * (1.0 - ((k as f32 - 1.5) / 12.5).max(0.0).powf(1.25)) + 0.05;
-        for side in [-1.0f32, 1.0] {
-            let slope = rng.range(0.45, 0.65);
-            let angle = if side > 0.0 { -slope } else { PI + slope };
-            let len = reach * rng.range(0.82, 1.05);
-            axis(&mut canvas, [0.5, y], angle, len, 0.009);
-            let count = (len * 130.0) as usize;
-            for i in 0..count {
-                let t = i as f32 / count as f32;
-                let at = [0.5 + angle.cos() * len * t, y + angle.sin() * len * t];
-                let spread = if i % 2 == 0 { 0.75 } else { -0.75 };
-                needle(&mut canvas, &mut rng, at, angle + spread, t);
-            }
-        }
-    }
-    for i in 0..60 {
-        let t = i as f32 / 60.0;
-        let spread = if i % 2 == 0 { 0.7 } else { -0.7 };
-        needle(&mut canvas, &mut rng, [0.5, 0.95 - 0.88 * t], -PI * 0.5 + spread, t);
-    }
-    canvas
-}
-
-fn grass_blades(size: u32, seed: u64) -> Canvas {
-    let mut canvas = clear(size, [0.33, 0.36, 0.17]);
-    let mut rng = Rng::new(seed);
-    for i in 0..130 {
-        let layer = i as f32 / 130.0;
-        let x = 0.5 + rng.range(-0.44, 0.44) * rng.range(0.5, 1.0);
-        let lean = (x - 0.5) * 0.9 + rng.range(-0.3, 0.3);
-        let dry = rng.unit() < 0.22;
-        let c = if dry { [0.5, 0.48, 0.28] } else { [0.285, 0.385, 0.155] };
-        let k = lerp(0.72, 1.1, layer) * rng.range(0.85, 1.15);
-        let reach = 0.92 * (1.0 - 0.75 * (x - 0.5).abs() * 2.0);
-        canvas.blade(
-            &Blade {
-                at: [x, 0.985],
-                angle: -PI * 0.5 + lean,
-                bend: lean * rng.range(0.2, 1.2),
-                length: reach * rng.range(0.45, 1.0),
-                width: rng.range(0.014, 0.026),
-                root: shade(c, k * 0.6),
-                tip: shade(c, k * 1.2),
-                height: [0.02 * layer, 0.02 * layer],
-            },
-            false,
-        );
-    }
-    canvas
+/// Écorce de bouleau : blanche, lenticelles horizontales et cicatrices noires.
+fn birch_bark(size: u32, seed: u64) -> Canvas {
+    Canvas::fill(size, |u, v| {
+        let grime = cloud(seed ^ 1, u, v, 3, 4);
+        let peel = cloud(seed ^ 2, u, v, 24, 2);
+        let mut c = blend([0.8, 0.78, 0.73], [0.62, 0.57, 0.5], smoothstep(-0.1, 0.8, grime));
+        c = shade(c, 1.0 + 0.07 * peel);
+        // Lenticelles : traits fins, de largeur et de noirceur variées.
+        let row = (v * 48.0).floor();
+        let across = fbm(seed ^ 3 ^ ((row as u64) << 9), u * 6.0, 0.5, 6, 2);
+        let line = 1.0 - ((v * 48.0).fract() - 0.5).abs() * 2.6;
+        let mark = smoothstep(0.18, 0.4, across) * smoothstep(0.0, 0.5, line);
+        // Cicatrices de branches, en chevrons sombres.
+        let scar = worley(seed ^ 4, u, v, 3, 5, 0.8);
+        let rough = 0.12 * cloud(seed ^ 5, u, v, 16, 3);
+        let black =
+            if scar.random(1) < 0.45 { smoothstep(0.3, 0.16, scar.f1 + rough) } else { 0.0 };
+        let dark = (0.75 * mark).max(black);
+        Texel::new(blend(c, [0.13, 0.115, 0.1], dark), 0.006 * (1.0 - dark), 0.8)
+    })
 }
 
 fn metal(size: u32, seed: u64) -> Canvas {
