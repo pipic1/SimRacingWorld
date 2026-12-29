@@ -66,7 +66,7 @@ fn build(
     };
 
     let (objects, mut report) = collect_objects(world, opts)?;
-    let mut materials: Vec<MaterialId> = objects.iter().map(|o| o.material).collect();
+    let mut materials: Vec<Material> = objects.iter().map(|o| o.material).collect();
     materials.sort();
     materials.dedup();
 
@@ -98,11 +98,21 @@ fn build(
 
     let sets: Vec<_> = materials
         .par_iter()
-        .map(|&m| common::encode_textures(m, opts.texture_size, project.seed, true))
-        .collect::<Result<_, _>>()?;
-    for (m, set) in materials.iter().zip(sets) {
-        write(format!("texture/{}.png", m.slug()), &set.albedo)?;
-        write(format!("texture/{}_nm.png", m.slug()), &set.normal)?;
+        .map(|m| match m {
+            Material::World(id) => {
+                let set = common::encode_textures(*id, opts.texture_size, project.seed, true)?;
+                Ok((set.albedo, set.normal))
+            }
+            Material::Backdrop => {
+                let source = world.backdrop.as_ref().expect("panorama recensé");
+                let pngs = common::encode_backdrop(source, opts.texture_size, true)?;
+                Ok((pngs.albedo, pngs.normal))
+            }
+        })
+        .collect::<Result<_, ExportError>>()?;
+    for (m, (albedo, normal)) in materials.iter().zip(sets) {
+        write(format!("texture/{}.png", m.slug()), &albedo)?;
+        write(format!("texture/{}_nm.png", m.slug()), &normal)?;
     }
 
     let (map, framing) = overview::map(world, 20.0, 1600.0);
@@ -112,7 +122,10 @@ fn build(
     write("ui/outline.png".into(), &png(&overview::outline(world, [512, 512]))?)?;
     write("ui/preview.png".into(), &png(&overview::preview(world, [355, 200]))?)?;
     write("ui/ui_track.json".into(), &serde_json::to_vec_pretty(&ui_track(project, world))?)?;
-    write("LISEZMOI.txt".into(), readme(project, slug).as_bytes())?;
+    write(
+        "LISEZMOI.txt".into(),
+        readme(project, slug, materials.contains(&Material::Backdrop)).as_bytes(),
+    )?;
 
     report.warnings.push(
         "Dernière étape manuelle : ouvrir le FBX dans ksEditor et enregistrer le KN5 \
@@ -149,9 +162,33 @@ fn install(
     Ok(report)
 }
 
+/// Matériau exporté ; nomme aussi ses textures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Material {
+    World(MaterialId),
+    Backdrop,
+}
+
+impl Material {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::World(m) => m.slug(),
+            Self::Backdrop => "backdrop",
+        }
+    }
+
+    fn is_foliage(self) -> bool {
+        matches!(self, Self::World(m) if m.is_foliage())
+    }
+
+    fn casts_shadow(self) -> bool {
+        !matches!(self, Self::Backdrop | Self::World(MaterialId::GrassBlades))
+    }
+}
+
 struct Object {
     name: String,
-    material: MaterialId,
+    material: Material,
     origin: [f32; 3],
     mesh: MeshData,
     renderable: bool,
@@ -205,9 +242,9 @@ fn collect_objects(
         };
         push(Object {
             name,
-            material: m.material,
+            material: Material::World(m.material),
             origin: m.origin,
-            mesh: visible_both_sides(m.material, m.mesh.clone()),
+            mesh: visible_both_sides(Material::World(m.material), m.mesh.clone()),
             renderable: true,
             lod_out: 0.0,
         });
@@ -235,7 +272,7 @@ fn collect_objects(
                         reach as u32,
                         material.slug()
                     )),
-                    material: *material,
+                    material: Material::World(*material),
                     origin: pick.batch.center,
                     mesh: MeshData::default(),
                     renderable: true,
@@ -258,12 +295,30 @@ fn collect_objects(
     for (k, (origin, mesh)) in collider_meshes(world).into_iter().enumerate() {
         push(Object {
             name: format!("1WALL_COLLIDER_{k}"),
-            material: MaterialId::Bark,
+            material: Material::World(MaterialId::Bark),
             origin,
             mesh,
             renderable: false,
             lod_out: 0.0,
         });
+    }
+
+    if let Some(backdrop) = common::backdrop(world, opts)? {
+        // Le jeu répète toujours les textures : `v` reste à un demi-texel des bords
+        // pour que les sommets ne se mélangent pas au premier plan.
+        let edge = 0.5 / common::backdrop_size(backdrop, opts.texture_size)[1] as f32;
+        for (k, sector) in backdrop.sectors.iter().enumerate() {
+            let mut mesh = sector.mesh.clone();
+            mesh.uvs.iter_mut().for_each(|uv| uv[1] = uv[1].clamp(edge, 1.0 - edge));
+            push(Object {
+                name: format!("BACKDROP_{k}"),
+                material: Material::Backdrop,
+                origin: sector.origin,
+                mesh,
+                renderable: true,
+                lod_out: 0.0,
+            });
+        }
     }
 
     let mut report = ExportReport {
@@ -291,7 +346,7 @@ fn append(out: &mut MeshData, part: &MeshData, inst: &Instance, center: [f32; 3]
 }
 
 /// Assetto Corsa élimine les faces arrière : le feuillage est donc doublé, à sommets partagés.
-fn visible_both_sides(material: MaterialId, mut mesh: MeshData) -> MeshData {
+fn visible_both_sides(material: Material, mut mesh: MeshData) -> MeshData {
     if material.is_foliage() {
         let back: Vec<u32> =
             mesh.indices.as_chunks::<3>().0.iter().flat_map(|&[a, b, c]| [a, c, b]).collect();
@@ -536,19 +591,19 @@ fn turns_clockwise(line: &Centerline) -> bool {
 }
 
 /// Réglages que ksEditor relit à l'ouverture du FBX (`<fichier>.fbx.ini`).
-fn persistence(fbx_name: &str, materials: &[MaterialId], objects: &[Object]) -> String {
+fn persistence(fbx_name: &str, materials: &[Material], objects: &[Object]) -> String {
     let mut out = format!("[HEADER]\nVERSION=3\n\n[MATERIAL_LIST]\nCOUNT={}\n\n", materials.len());
     for (i, m) in materials.iter().enumerate() {
         let foliage = m.is_foliage();
         let shader = match m {
-            MaterialId::Leaves | MaterialId::Needles => "ksTree",
-            MaterialId::GrassBlades => "ksPerPixelAT",
+            Material::World(MaterialId::Leaves | MaterialId::Needles) => "ksTree",
+            Material::World(MaterialId::GrassBlades) => "ksPerPixelAT",
             _ => "ksPerPixelNM",
         };
         let (specular, exponent) = match m {
-            MaterialId::Metal | MaterialId::Water => (0.6, 60.0),
-            MaterialId::WhitePaint | MaterialId::RedPaint => (0.2, 30.0),
-            MaterialId::Asphalt | MaterialId::RoofSlate => (0.1, 15.0),
+            Material::World(MaterialId::Metal | MaterialId::Water) => (0.6, 60.0),
+            Material::World(MaterialId::WhitePaint | MaterialId::RedPaint) => (0.2, 30.0),
+            Material::World(MaterialId::Asphalt | MaterialId::RoofSlate) => (0.1, 15.0),
             _ => (0.0, 1.0),
         };
         let mut vars = vec![
@@ -595,7 +650,7 @@ fn persistence(fbx_name: &str, materials: &[MaterialId], objects: &[Object]) -> 
              TRANSPARENT=0\nCAST_SHADOWS={}\nLOD_IN=0\nLOD_OUT={}\nRENDERABLE={}\n\n",
             o.name,
             o.renderable as u8,
-            (o.renderable && o.material != MaterialId::GrassBlades) as u8,
+            (o.renderable && o.material.casts_shadow()) as u8,
             o.lod_out,
             o.renderable as u8,
         );
@@ -603,7 +658,7 @@ fn persistence(fbx_name: &str, materials: &[MaterialId], objects: &[Object]) -> 
     crlf(&out)
 }
 
-fn readme(project: &TrackProject, slug: &str) -> String {
+fn readme(project: &TrackProject, slug: &str, backdrop: bool) -> String {
     crlf(&format!(
         "{name} : dossier de circuit Assetto Corsa\n\n\
          Il reste une étape, que seul ksEditor peut faire : convertir le FBX en KN5.\n\n\
@@ -615,11 +670,25 @@ fn readme(project: &TrackProject, slug: &str) -> String {
             grass_blades : shader ksTree ou ksPerPixelAT, Alpha Test coché).\n\
          5. File > Save KN5, sous le nom exact {slug}.kn5, dans ce dossier.\n\
          6. Lancer le jeu en mode Practice ou Hotlap.\n\n\
+         {backdrop}\
+         Chronos : {timing}.\n\
          Le circuit n'a pas de ligne IA : l'enregistrer en jeu avec l'application AI si besoin.\n\
          Le FBX, le .fbx.ini et texture/ ne servent plus une fois le KN5 enregistré.\n\n\
          L'échelle est de 1 unité pour 1 mètre. Pour Blender, préférer l'export glTF.\n\
          {sources}",
         name = project.name,
+        backdrop = if backdrop {
+            "Montagnes à l'horizon : maillages BACKDROP_*, matériau backdrop, sans collision.\n\
+             Le .fbx.ini les règle déjà ; si ksEditor l'ignore, régler pour chacun : Cast Shadows\n\
+             décoché, LOD In et LOD Out à 0 (toujours affiché), shader ksPerPixelNM.\n\n"
+        } else {
+            ""
+        },
+        timing = if project.closed {
+            "ligne AC_TIME_0, intermédiaires AC_TIME_1 et AC_TIME_2"
+        } else {
+            "AC_AB_START, intermédiaires AC_TIME_0 et AC_TIME_1, AC_AB_FINISH"
+        },
         sources = if project.attributions.is_empty() {
             String::new()
         } else {
@@ -671,14 +740,19 @@ mod tests {
 
         let surfaces = fs::read_to_string(root.join("data/surfaces.ini")).unwrap();
         assert_eq!(values(&surfaces, "KEY"), ["ROAD", "GRAVEL", "DIRT", "GRASS"]);
+        let readme = fs::read_to_string(root.join("LISEZMOI.txt")).unwrap();
+        assert!(readme.contains("BACKDROP_") && readme.contains("AC_TIME_1"));
         let ui: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join("ui/ui_track.json")).unwrap()).unwrap();
         assert_eq!(ui["name"], project.name);
         assert_eq!(ui["run"], "A2B");
         assert!(ui["description"].as_str().unwrap().contains("OpenStreetMap"));
 
-        // Chaque texture citée par ksEditor existe.
+        // Le panorama ne projette pas d'ombre ; chaque texture citée par ksEditor existe.
         let ini = fs::read_to_string(root.join("speciale_d_ete_no1.fbx.ini")).unwrap();
+        let section = ini.split("_BACKDROP_0_BACKDROP_0]").nth(1).unwrap();
+        assert_eq!(values(section, "CAST_SHADOWS")[0], "0");
+        assert_eq!(values(section, "RENDERABLE")[0], "1");
         let cited =
             ini.lines().filter(|l| l.contains("_TEXTURE=")).map(|l| l.split_once('=').unwrap().1);
         assert!(cited.clone().count() > 4);
@@ -691,7 +765,9 @@ mod tests {
         let (objects, report) = collect_objects(&world, &small()).unwrap();
         let names: HashSet<&str> = objects.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(names.len(), objects.len());
-        for prefix in ["1ROAD_", "1GRASS_", "1WALL_wall", "1WALL_COLLIDER_", "VIS_", "VEG_"] {
+        for prefix in
+            ["1ROAD_", "1GRASS_", "1WALL_wall", "1WALL_COLLIDER_", "VIS_", "VEG_", "BACKDROP_"]
+        {
             assert!(names.iter().any(|n| n.starts_with(prefix)), "{prefix} absent : {names:?}");
         }
         for o in &objects {

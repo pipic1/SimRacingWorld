@@ -1,6 +1,7 @@
 //! Répartition de la végétation et des accessoires, puis regroupement par case.
 
 use crate::geom::{Polygon, V2, chunk_of, smoothstep};
+use crate::landscape::Climate;
 use crate::models::Model;
 use crate::noise::{Rng, fbm, mix};
 use crate::site::Site;
@@ -9,7 +10,7 @@ use crate::{CHUNK_SIZE, Collider, ColliderShape, Instance, InstanceBatch, Marker
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
-use track_core::{LeafKind, PropKind, TrackProject};
+use track_core::{LeafKind, PropKind, SurfaceType, TrackProject};
 
 /// Arbres au plus dans un monde.
 const MAX_TREES: usize = 60_000;
@@ -27,6 +28,11 @@ pub struct Placement {
     pub scale: f32,
 }
 
+/// Portée des arbres autour de la spéciale, selon son nombre de tronçons de 24 m.
+pub fn reach(points: usize) -> f32 {
+    if points > 500 { 350.0 } else { 620.0 }
+}
+
 const CONIFERS: [&str; 4] = ["spruce_a", "spruce_b", "fir", "pine"];
 const BROADLEAVES: [&str; 4] = ["oak", "beech", "ash", "birch"];
 
@@ -40,7 +46,7 @@ struct Candidate {
 pub fn trees(site: &Site, cover: &LandCover, leaves: &[LeafKind], single: &[V2]) -> Vec<Placement> {
     let relief = site.relief;
     let line = relief.main.outline(24.0);
-    let reach = if line.len() > 500 { 350.0 } else { 620.0 };
+    let reach = reach(line.len());
     let r = (reach / CHUNK_SIZE).ceil() as i32;
     let mut chunks: BTreeMap<(i32, i32), f32> = BTreeMap::new();
     for p in &line {
@@ -119,6 +125,7 @@ fn scatter(
         .collect();
     let fields = nearby(&cover.fields, min, 4.0);
     let meadows = nearby(&cover.meadows, min, 4.0);
+    let climate = Climate::new(project);
     let mut out = Vec::new();
     let mut rng =
         Rng::new(mix(seed ^ 0xF0) ^ ((chunk.0 as u32 as u64) << 32 | chunk.1 as u32 as u64));
@@ -131,20 +138,25 @@ fn scatter(
             min[1] + ((k / n) as f32 + 0.5 + r.range(-0.36, 0.36)) * CELL,
         ];
         let forest = forests.iter().find(|(f, _)| f.near(p, 0.0) && f.sdf(p) < -0.5).map(|f| f.1);
-        let grove = fbm(seed ^ 0x61, p[0] / 95.0, p[1] / 95.0, 0, 4);
+        let Some(g) = site.ground.terrain(p[0], p[1]) else { continue };
+        let slope = [-g.normal[0] / g.normal[1].max(0.05), -g.normal[2] / g.normal[1].max(0.05)];
         let open = forest.is_none();
+        // Arbres isolés jusqu'à la limite, buissons nains un peu au-dessus.
+        let limit = climate.tree_line(p, slope, CELL);
+        let timber = smoothstep(limit + 40.0, limit - 200.0, g.height);
+        let scrub = smoothstep(limit + 260.0, limit, g.height);
         let chance = match forest {
             Some(_) => 0.5 + 0.35 * biome.forest_density,
             None if biome.forest_density <= 0.0 => 0.0,
             None => {
-                let t = 0.5 - 0.62 * biome.forest_density;
-                let core = smoothstep(t, t + 0.14, grove) * 0.68;
-                let sparse = 0.012 * biome.forest_density;
+                let core = climate.forest(p, g.height, slope, CELL) * 0.68;
+                let sparse = 0.012 * biome.forest_density * timber;
                 let quiet = meadows.iter().any(|m| m.near(p, 0.0) && m.sdf(p) < 0.0);
                 if quiet { sparse * 0.3 } else { core.max(sparse) }
             }
         };
-        let undergrowth = 0.22 * biome.undergrowth_density * if chance > 0.2 { 1.0 } else { 0.12 };
+        let undergrowth =
+            0.22 * biome.undergrowth_density * if chance > 0.2 { 1.0 } else { 0.12 } * scrub;
         let draw = r.unit();
         if draw > chance + undergrowth {
             continue;
@@ -164,8 +176,7 @@ fn scatter(
         {
             continue;
         }
-        let Some(g) = site.ground.terrain(p[0], p[1]) else { continue };
-        if g.normal[1] < 0.66 {
+        if g.normal[1] < 0.66 || (open && g.surface != SurfaceType::Grass) {
             continue;
         }
         let kind =
@@ -173,7 +184,8 @@ fn scatter(
         let ratio = match forest {
             Some(LeafKind::Broadleaved) => 1.1,
             Some(LeafKind::Needleleaved) => -0.1,
-            _ => (biome.broadleaf_ratio - 0.5) * 1.25 + 0.5,
+            // Les feuillus cèdent la place aux conifères en altitude.
+            _ => (biome.broadleaf_ratio - 0.5) * 1.25 + 0.5 - smoothstep(900.0, 1700.0, g.height),
         };
         let pick = r.unit();
         let model = if bush {
@@ -249,7 +261,11 @@ pub fn verges(site: &Site) -> Vec<Placement> {
                     {
                         return None;
                     }
-                    let y = site.ground.hit(p[0], p[1])?.height;
+                    let ground = site.ground.hit(p[0], p[1])?;
+                    if model.starts_with("grass") && ground.surface != SurfaceType::Grass {
+                        return None;
+                    }
+                    let y = ground.height;
                     out.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
                     Some(())
                 };

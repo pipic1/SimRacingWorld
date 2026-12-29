@@ -1,6 +1,7 @@
 //! Recherche de la surface visible : l'enveloppe supérieure des triangles de sol.
 
 use crate::geom::{V2, V3, lerp, normalize};
+use crate::terrain::LAND;
 use crate::{CHUNK_SIZE, GroundHit};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,10 +16,15 @@ const BIN: f32 = 4.0;
 pub struct GridVertex {
     pub h: f32,
     pub n: V3,
-    /// Positif dans un champ cultivé.
-    pub field: f32,
-    /// Positif sur la roche.
-    pub rock: f32,
+    /// Sols autres que l'herbe, dans l'ordre de `terrain::LAND` : positif là où le sol
+    /// est présent, le premier positif l'emporte.
+    pub land: [f32; 4],
+    /// Assombrissement de sous-bois, de 0 à 1.
+    pub forest: f32,
+    /// Forêt vue de loin, là où aucun arbre n'est posé.
+    pub canopy: f32,
+    /// Pelouse clairsemée tirant vers l'éboulis.
+    pub bare: f32,
 }
 
 /// Carré de terrain de `n × n` mailles.
@@ -73,11 +79,8 @@ impl Leaf {
         let get = |f: fn(&GridVertex) -> f32| -> f32 {
             (0..3).map(|k| f(&self.verts[tri[k]]) * w[k]).sum()
         };
-        let surface = if get(|v| v.field) > 0.0 || get(|v| v.rock) > 0.0 {
-            SurfaceType::Dirt
-        } else {
-            SurfaceType::Grass
-        };
+        let land = |l: usize| (0..3).map(|k| self.verts[tri[k]].land[l] * w[k]).sum::<f32>();
+        let surface = (0..4).find(|l| land(*l) > 0.0).map_or(SurfaceType::Grass, |l| LAND[l].1);
         GroundHit {
             height: get(|v| v.h),
             normal: normalize([get(|v| v.n[0]), get(|v| v.n[1]), get(|v| v.n[2])]),
@@ -200,7 +203,9 @@ pub fn edge_vertex(leaf: &Leaf, x: f32, z: f32) -> GridVertex {
     GridVertex {
         h: get(&|v| v.h),
         n: normalize(std::array::from_fn(|k| get(&|v| v.n[k]))),
-        field: get(&|v| v.field),
-        rock: get(&|v| v.rock),
+        land: std::array::from_fn(|k| get(&|v| v.land[k])),
+        forest: get(&|v| v.forest),
+        canopy: get(&|v| v.canopy),
+        bare: get(&|v| v.bare),
     }
 }

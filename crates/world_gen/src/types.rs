@@ -39,10 +39,11 @@ pub enum MaterialId {
     RedPaint,
     Straw,
     Rubber,
+    Snow,
 }
 
 impl MaterialId {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Asphalt,
         Self::Gravel,
         Self::Dirt,
@@ -63,6 +64,7 @@ impl MaterialId {
         Self::RedPaint,
         Self::Straw,
         Self::Rubber,
+        Self::Snow,
     ];
 
     /// Identifiant ASCII stable (noms de fichiers et de matériaux exportés).
@@ -88,6 +90,7 @@ impl MaterialId {
             Self::RedPaint => "red_paint",
             Self::Straw => "straw",
             Self::Rubber => "rubber",
+            Self::Snow => "snow",
         }
     }
 
@@ -97,7 +100,7 @@ impl MaterialId {
         match self {
             Self::Asphalt | Self::Rock => 4.0,
             Self::Gravel | Self::Dirt | Self::Grass | Self::Plaster => 3.0,
-            Self::Field => 5.0,
+            Self::Field | Self::Snow => 5.0,
             Self::DryStone | Self::RoofTile | Self::RoofSlate => 2.0,
             Self::Water => 8.0,
             _ => 1.0,
