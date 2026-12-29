@@ -199,7 +199,7 @@ fn relief(map: &mut Pixmap, tint: &Tint, h: &[f32], n: usize, meters: f32) {
         let a = line * tint.contour_alpha;
         for c in 0..3 {
             let v = (px[c] as f32 * light).min(255.0);
-            px[c] = (v + (tint.contour[c] - v) * a) as u8;
+            px[c] = (v + (tint.contour[c] - v) * a).round() as u8;
         }
     }
 }

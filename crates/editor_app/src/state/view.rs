@@ -45,11 +45,11 @@ impl MapView {
         std::array::from_fn(|i| self.center[i] + (s[i] - self.size[i] * 0.5) as f64 / k)
     }
 
-    pub fn to_screen(&self, p: LatLon) -> [f32; 2] {
+    pub fn to_screen(self, p: LatLon) -> [f32; 2] {
         self.world_to_screen(mercator(p))
     }
 
-    pub fn to_latlon(&self, s: [f32; 2]) -> LatLon {
+    pub fn to_latlon(self, s: [f32; 2]) -> LatLon {
         from_mercator(self.screen_to_world(s))
     }
 
@@ -101,9 +101,9 @@ mod tests {
 
     #[test]
     fn mercator_matches_the_osm_tile_numbering() {
-        // Clermont-Ferrand, z = 12 : tuile 2083/1467 (formule du wiki OSM).
+        // Clermont-Ferrand, z = 12 : tuile 2083/1460 (formule asinh du wiki OSM).
         let [x, y] = mercator(LatLon::new(45.7772, 3.0870));
-        assert_eq!(((x * 4096.0) as u32, (y * 4096.0) as u32), (2083, 1467));
+        assert_eq!(((x * 4096.0) as u32, (y * 4096.0) as u32), (2083, 1460));
     }
 
     #[test]

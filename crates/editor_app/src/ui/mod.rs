@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use theme::{Palette, bold};
+use track_core::Severity;
 use widgets::{icon_button, primary};
 
 /// Largeur sous laquelle le panneau passe en bas de l'écran.
@@ -124,7 +125,9 @@ impl App {
                     (false, true) => format!("{}  Mettre à jour le moteur 3D", icon::PLAY),
                     (false, false) => format!("{}  Lancer dans le moteur 3D", icon::PLAY),
                 };
-                if primary(ui, text, !ed.has_errors()).on_hover_text("F5").clicked() {
+                let why = "Le tracé contient des erreurs : voir l'onglet Bilan.";
+                let button = primary(ui, text, !ed.has_errors());
+                if button.on_hover_text("F5").on_disabled_hover_text(why).clicked() {
                     out.push(Command::Launch);
                 }
                 if !narrow {
@@ -153,6 +156,10 @@ impl App {
     /// Onglets ; en mode étroit, toucher l'onglet actif replie le panneau.
     fn tabs(&mut self, ui: &mut Ui, narrow: bool) {
         let p = Palette::current(ui);
+        // Pastille sur le bilan quand la vérification a quelque chose à dire.
+        let worst =
+            self.editor.preview.as_ref().and_then(|v| v.issues.iter().map(|i| i.severity).max());
+        let alert = worst.map(|s| if s == Severity::Error { p.error } else { p.warning });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let w = (ui.available_width() - 6.0) / 4.0;
@@ -174,6 +181,9 @@ impl App {
                 let font = egui::FontId::proportional(12.0);
                 let ink = if on { p.text } else { p.dim };
                 ui.painter().text(text_at, Align2::CENTER_CENTER, label, font, ink);
+                if let (Tab::Report, Some(color)) = (tab, alert) {
+                    ui.painter().circle_filled(icon_at + vec2(12.0, -7.0), 4.0, color);
+                }
                 if response.clicked() {
                     self.sheet = !(self.sheet && self.tab == tab);
                     self.tab = tab;

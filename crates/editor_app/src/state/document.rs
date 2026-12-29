@@ -431,7 +431,7 @@ mod tests {
     fn stale_or_neutral_edits_are_not_recorded() {
         let mut d = doc();
         assert!(!d.apply(Edit::DeletePoint(9999)));
-        assert!(!d.apply(Edit::SetProp { index: 0, prop: prop() }));
+        assert!(!d.apply(Edit::SetProp { index: 9999, prop: prop() }));
         assert!(!d.apply(Edit::SetBiome(d.project().biome)));
         assert!(!d.can_undo());
     }

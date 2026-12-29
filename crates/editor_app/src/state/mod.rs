@@ -601,8 +601,8 @@ impl Editor {
                 self.selection = Selection::None;
             }
             Ok(Output::Export { target, report }) => {
-                let mo = report.bytes as f64 / 1e6;
-                let text = format!("Export terminé ({mo:.1} Mo) : {}", target.display());
+                let mo = report.bytes.div_ceil(1_000_000);
+                let text = format!("Export terminé ({mo} Mo) : {}", target.display());
                 self.notify(NoticeKind::Info, text);
                 for w in report.warnings {
                     self.notify(NoticeKind::Warning, w);
@@ -849,6 +849,33 @@ mod tests {
         settle(&mut e);
         assert!(e.has_errors());
         assert_eq!(e.view.to_latlon([400.0, 300.0]).lat.round(), 60.0);
+    }
+
+    #[test]
+    fn following_roads_uses_the_embedded_network() {
+        let mut e = editor();
+        let demo = demo_project();
+        let road = |f: &&MapFeature| matches!(f.kind, FeatureKind::Road { .. });
+        let longest = demo.features.iter().filter(road).max_by_key(|f| f.geometry.len());
+        let road = &longest.expect("la démo contient des routes").geometry;
+        let (from, to) = (road[0], road[road.len() - 1]);
+        e.run(Command::New { name: "x".into(), origin: from });
+        let geo = GeoData { features: demo.features.clone(), ..Default::default() };
+        e.run(Command::Edit(Edit::SetGeo(Box::new(geo))));
+        e.run(Command::Configure(Settings { follow_roads: true, ..Default::default() }));
+        e.run(Command::Extend(from));
+        e.run(Command::Extend(to));
+        let limit = Instant::now() + Duration::from_secs(20);
+        while e.is_busy(JobKind::Route) {
+            e.poll();
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let points = &e.project().points;
+        assert!(points.len() > 2, "{:?}", e.notices);
+        let proj = e.project().projection();
+        let ([x, z], [u, v]) = (proj.to_local(to), proj.to_local(points[points.len() - 1].pos));
+        assert!((x - u).hypot(z - v) < 5.0);
     }
 
     #[test]

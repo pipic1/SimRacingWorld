@@ -87,7 +87,7 @@ impl MapUi {
         self.tiles(ui, &painter, rect, ed);
         extent(&painter, rect, ed, &p);
         ghost(ui, &painter, rect, &response, ed, hit, &p);
-        track(&painter, rect, ed, &p);
+        track(&painter, rect, ed);
         points(&painter, rect, ed, hit, touch, &p);
         end_labels(&painter, rect, ed, &p);
         props(&painter, rect, ed, hit, &p);
@@ -123,7 +123,7 @@ impl MapUi {
             && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
         {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
-            let levels = f64::from(scroll) / 110.0 + f64::from(zoom).log2();
+            let levels = f64::from(scroll) / 200.0 + f64::from(zoom).log2();
             if levels.abs() > 1e-4 {
                 ed.view.zoom_at(arr(pos, rect), levels);
             }
@@ -528,7 +528,7 @@ fn ghost(
     }
 }
 
-fn track(painter: &egui::Painter, rect: Rect, ed: &Editor, p: &Palette) {
+fn track(painter: &egui::Painter, rect: Rect, ed: &Editor) {
     let Some(preview) = &ed.preview else { return };
     let Some(line) = &preview.line else { return };
     let by_slope = ed.settings.track_color == TrackColor::Slope;
@@ -645,13 +645,20 @@ fn points(
 }
 
 fn props(painter: &egui::Painter, rect: Rect, ed: &Editor, hit: Option<Hit>, p: &Palette) {
+    let far = ed.view.meters_per_point() > 1.2;
     for (i, prop) in ed.project().props.iter().enumerate() {
         let at = screen(ed, rect, prop.pos);
         if !rect.expand(20.0).contains(at) {
             continue;
         }
         let selected = ed.selection == Selection::Prop(i);
-        let r = if selected || hit == Some(Hit::Prop(i)) { 13.0 } else { 11.0 };
+        let hot = hit == Some(Hit::Prop(i));
+        // De loin, une pastille suffit.
+        if far && !selected && !hot {
+            painter.circle(at, 4.0, p.panel, Stroke::new(1.5, p.accent));
+            continue;
+        }
+        let r = if selected || hot { 13.0 } else { 11.0 };
         let (fill, ink) = if selected { (p.accent, p.on_accent) } else { (p.panel, p.text) };
         // Pointe indiquant l'orientation.
         let yaw = prop.yaw_deg.to_radians();
