@@ -5,7 +5,9 @@ use super::widgets::{self, icon_button};
 use crate::state::*;
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, TextureHandle, Ui,
-    Vec2, pos2, vec2,
+    Vec2, pos2,
+    text::{LayoutJob, TextWrapping},
+    vec2,
 };
 use egui_phosphor::regular as icon;
 use std::collections::HashMap;
@@ -34,6 +36,8 @@ pub struct MapUi {
     drag: Option<Drag>,
     /// Geste à plusieurs doigts en cours : ni clic ni déplacement de point.
     pinching: bool,
+    /// Au moins une tuile OSM est à l'écran.
+    osm_drawn: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -213,6 +217,7 @@ impl MapUi {
         let relief = Layer::Relief { scene: ed.scene_id(), dark, px };
         let mut missing: Vec<(f32, TileKey)> = Vec::new();
         let osm = ed.settings.base_map == BaseMap::Osm;
+        self.osm_drawn = false;
         // Sans réseau, le relief embarqué comble les tuiles OSM absentes.
         if !osm || ed.tiles.network_error().is_some() {
             self.layer(painter, rect, ed, relief, Color32::WHITE, &mut missing);
@@ -269,6 +274,7 @@ impl MapUi {
                     let Some(parent) = key.parent(up) else { break };
                     if let Some(t) = self.textures.get_mut(&parent) {
                         t.used = self.frame;
+                        self.osm_drawn |= layer == Layer::Osm;
                         let side = f64::from(1u32 << up);
                         let u = |v: u32, d: u32| {
                             ((f64::from(v % (1 << up)) + f64::from(d)) / side) as f32
@@ -376,7 +382,7 @@ impl MapUi {
             }
         });
 
-        footer(ui, rect, ed, &p);
+        footer(ui, rect, ed, self.osm_drawn, &p);
     }
 }
 
@@ -387,15 +393,34 @@ fn tool_button(ui: &mut Ui, symbol: &str, tip: &str, on: bool) -> bool {
         .clicked()
 }
 
-/// Échelle et mentions de source, toujours visibles.
-fn footer(ui: &Ui, rect: Rect, ed: &Editor, p: &Palette) {
+/// Source de ce qui est réellement affiché : OpenStreetMap, sinon le relief.
+fn credit(ed: &Editor, osm_tiles: bool) -> Option<String> {
+    let project = ed.project();
+    // La démo contient des éléments fictifs, d'identifiant négatif.
+    if osm_tiles || project.features.iter().any(|f| f.osm_id > 0) {
+        return Some("© OpenStreetMap contributors".into());
+    }
+    let relief = project.attributions.iter().find(|a| a.starts_with("Relief"));
+    // Première phrase seulement ; la mention complète est dans l'onglet Projet.
+    let text = relief.or(project.attributions.first())?;
+    Some(text.split(". ").next().unwrap_or(text).to_owned())
+}
+
+/// Échelle et mention de source.
+fn footer(ui: &Ui, rect: Rect, ed: &Editor, osm_tiles: bool, p: &Palette) {
     let painter = ui.painter().with_clip_rect(rect);
-    let text = "© OpenStreetMap contributors";
-    let galley = painter.layout_no_wrap(text.into(), FontId::proportional(11.5), p.text);
-    let at = rect.left_bottom() + vec2(12.0, -10.0 - galley.size().y);
-    let pill = Rect::from_min_size(at, galley.size()).expand2(vec2(6.0, 2.0));
-    painter.rect_filled(pill, 5.0, p.overlay());
-    painter.galley(at, galley, p.text);
+    let mut baseline = rect.bottom() - 10.0;
+    if let Some(text) = credit(ed, osm_tiles) {
+        let mut job = LayoutJob::simple(text, FontId::proportional(11.5), p.text, 0.0);
+        // Une ligne au plus, sans passer sous les boutons de zoom.
+        job.wrap = TextWrapping::truncate_at_width((rect.width() - 90.0).clamp(80.0, 460.0));
+        let galley = painter.layout_job(job);
+        let at = pos2(rect.left() + 12.0, baseline - galley.size().y);
+        let pill = Rect::from_min_size(at, galley.size()).expand2(vec2(6.0, 2.0));
+        painter.rect_filled(pill, 5.0, p.overlay());
+        painter.galley(at, galley, p.text);
+        baseline = pill.top() - 10.0;
+    }
 
     let mpp = ed.view.meters_per_point();
     let Some(length) =
@@ -409,7 +434,7 @@ fn footer(ui: &Ui, rect: Rect, ed: &Editor, p: &Palette) {
     let label =
         if length < 1000.0 { format!("{length} m") } else { format!("{} km", length / 1000.0) };
     let galley = painter.layout_no_wrap(label, FontId::proportional(11.5), p.text);
-    let at = pos2(rect.left() + 12.0, pill.top() - 10.0 - galley.size().y - 5.0);
+    let at = pos2(rect.left() + 12.0, baseline - galley.size().y - 5.0);
     let size = vec2(w.max(galley.size().x), galley.size().y + 5.0);
     painter.rect_filled(Rect::from_min_size(at, size).expand2(vec2(6.0, 3.0)), 5.0, p.overlay());
     let y = at.y + size.y;
@@ -724,7 +749,10 @@ pub fn features_summary(ed: &Editor) -> String {
         (count(|k| matches!(k, FeatureKind::Building { .. })), "bâtiments"),
         (count(|k| matches!(k, FeatureKind::Forest { .. })), "forêts"),
         (count(|k| matches!(k, FeatureKind::Road { .. })), "routes"),
-        (count(|k| matches!(k, FeatureKind::Water | FeatureKind::Stream { .. })), "eaux"),
+        (
+            count(|k| matches!(k, FeatureKind::Water | FeatureKind::Stream { .. })),
+            "plans et cours d'eau",
+        ),
         (count(|k| matches!(k, FeatureKind::Hedge | FeatureKind::Wall { .. })), "haies et murs"),
     ];
     let parts: Vec<_> =

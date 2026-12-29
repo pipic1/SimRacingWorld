@@ -7,6 +7,7 @@ mod profile;
 mod theme;
 mod widgets;
 
+use crate::platform;
 use crate::state::*;
 use dialogs::Dialog;
 use eframe::egui::{
@@ -94,6 +95,11 @@ impl App {
                 }
                 if item(ui, icon::MOUNTAINS, "Charger la démo", "") {
                     dialog = dialogs::guard(ed, Command::Demo, out);
+                }
+                if let Some(path) = platform::example("alpes")
+                    && item(ui, icon::MOUNTAINS, "Exemple : Alpes", "")
+                {
+                    dialog = dialogs::guard(ed, Command::OpenExample(path), out);
                 }
                 ui.separator();
                 if item(ui, icon::FLOPPY_DISK, "Enregistrer", "Ctrl+S") {
@@ -325,7 +331,7 @@ fn save(ed: &Editor, out: &mut Vec<Command>) -> Option<Dialog> {
 impl eframe::App for App {
     #[cfg(target_os = "android")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if let Some([left, top, right, bottom]) = crate::platform::insets() {
+        if let Some([left, top, right, bottom]) = platform::insets() {
             let k = ctx.pixels_per_point();
             let [left, top, right, bottom] = [left, top, right, bottom].map(|v| v as f32 / k);
             raw.safe_area_insets =

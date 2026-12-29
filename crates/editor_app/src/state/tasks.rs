@@ -136,11 +136,12 @@ pub fn download(
         .map_err(|e| e.to_string())?;
     let warnings = std::mem::take(&mut data.warnings);
     project.terrain = previous.terrain.clone();
+    project.panorama = previous.panorama.clone();
     project.features = previous.features.clone();
     project.attributions = previous.attributions.clone();
     data.apply(&mut project);
-    let TrackProject { terrain, features, attributions, .. } = project;
-    Ok(Area { geo: GeoData { terrain, features, attributions }, warnings })
+    let TrackProject { terrain, panorama, features, attributions, .. } = project;
+    Ok(Area { geo: GeoData { terrain, panorama, features, attributions }, warnings })
 }
 
 pub fn route(geo: &GeoData, waypoints: &[LatLon]) -> Result<Vec<LatLon>, String> {

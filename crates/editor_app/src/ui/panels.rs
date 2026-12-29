@@ -193,8 +193,8 @@ fn biome(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
     let mut b = before;
     ui.add_space(4.0);
     ui.label(RichText::new("Ambiances").font(bold(14.5)));
-    let w = (ui.available_width() - 8.0) / 2.0;
     for pair in PRESETS.chunks(2) {
+        let w = (ui.available_width() + 8.0) / pair.len() as f32 - 8.0;
         ui.horizontal(|ui| {
             for (name, preset) in pair {
                 let on = b == *preset;
@@ -235,6 +235,7 @@ fn biome(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
     let suns = SunPreset::ALL.map(|s| (s, s.label()));
     segmented(ui, &mut b.sun, &suns);
     percent(ui, "Brouillard", &mut b.fog);
+    slider(ui, "Altitude des neiges", &mut b.snow_line, 0.0..=4500.0, " m", 0);
     if b != before {
         out.push(Command::Edit(Edit::SetBiome(b)));
     }
@@ -387,6 +388,15 @@ fn project(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
             ui.label("Aucun relief : terrain plat.");
         }
     }
+    match &ed.project().panorama {
+        Some(h) => {
+            let km = h.radii.last().map_or(0.0, |r| r / 1000.0);
+            ui.label(format!("Horizon : montagnes visibles jusqu'à {km:.0} km"));
+        }
+        None => {
+            hint(ui, "Horizon absent : téléchargez la zone pour voir les montagnes au loin.");
+        }
+    }
     ui.label(features_summary(ed));
     let busy = ed.is_busy(JobKind::Area);
     let text = format!("{}  Télécharger la zone", icon::DOWNLOAD_SIMPLE);
@@ -395,7 +405,7 @@ fn project(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
     }
     hint(
         ui,
-        "Remplace le relief et les éléments autour du tracé. Ils sont ensuite enregistrés dans le projet.",
+        "Remplace le relief, l'horizon et les éléments autour du tracé. Ils sont ensuite enregistrés dans le projet.",
     );
     for a in &ed.project().attributions {
         hint(ui, a);

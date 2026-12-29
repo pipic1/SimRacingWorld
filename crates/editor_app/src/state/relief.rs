@@ -324,7 +324,7 @@ mod tests {
     use track_core::MapFeature;
 
     fn scene(terrain: Option<TerrainGrid>, features: Vec<MapFeature>) -> Scene {
-        let geo = GeoData { terrain, features, attributions: vec![] };
+        let geo = GeoData { terrain, features, ..Default::default() };
         Scene::new(1, LatLon::new(45.87, 3.035), Arc::new(geo))
     }
 

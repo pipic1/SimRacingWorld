@@ -75,6 +75,7 @@ impl Info {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct GeoData {
     pub terrain: Option<TerrainGrid>,
+    pub panorama: Option<Panorama>,
     pub features: Vec<MapFeature>,
     pub attributions: Vec<String>,
 }
@@ -82,6 +83,7 @@ pub struct GeoData {
 impl GeoData {
     fn swap(&mut self, p: &mut TrackProject) {
         std::mem::swap(&mut self.terrain, &mut p.terrain);
+        std::mem::swap(&mut self.panorama, &mut p.panorama);
         std::mem::swap(&mut self.features, &mut p.features);
         std::mem::swap(&mut self.attributions, &mut p.attributions);
     }
@@ -200,6 +202,7 @@ impl Document {
     pub fn geo(&self) -> GeoData {
         GeoData {
             terrain: self.project.terrain.clone(),
+            panorama: self.project.panorama.clone(),
             features: self.project.features.clone(),
             attributions: self.project.attributions.clone(),
         }
@@ -404,7 +407,9 @@ mod tests {
         let start = d.project().clone();
         let g0 = d.geo_revision();
         d.apply(Edit::SetClosed(true));
-        d.apply(Edit::SetGeo(Box::default()));
+        let panorama = Panorama::from_fn([0.0; 2], vec![1e3, 5e4], 8, |_, _| 1200.0);
+        let geo = GeoData { panorama: Some(panorama), ..Default::default() };
+        d.apply(Edit::SetGeo(Box::new(geo)));
         d.apply(Edit::DeletePoint(0));
         assert!(d.project().terrain.is_none() && d.geo_revision() != g0);
         let end = d.project().clone();

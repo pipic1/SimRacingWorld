@@ -1,6 +1,6 @@
 use track_core::{BiomeSettings, ShoulderKind, SunPreset, SurfaceType};
 
-pub const PRESETS: [(&str, BiomeSettings); 4] = [
+pub const PRESETS: [(&str, BiomeSettings); 5] = [
     (
         "Volcans d'Auvergne",
         BiomeSettings {
@@ -17,7 +17,7 @@ pub const PRESETS: [(&str, BiomeSettings); 4] = [
             guardrails: true,
             dryness: 0.25,
             sun: SunPreset::GoldenHour,
-            snow_line: 2800.0,
+            snow_line: 1900.0,
             fog: 0.15,
         },
     ),
@@ -37,7 +37,7 @@ pub const PRESETS: [(&str, BiomeSettings); 4] = [
             guardrails: false,
             dryness: 0.1,
             sun: SunPreset::Morning,
-            snow_line: 2800.0,
+            snow_line: 1100.0,
             fog: 0.35,
         },
     ),
@@ -57,7 +57,7 @@ pub const PRESETS: [(&str, BiomeSettings); 4] = [
             guardrails: false,
             dryness: 0.08,
             sun: SunPreset::Overcast,
-            snow_line: 2800.0,
+            snow_line: 3000.0,
             fog: 0.2,
         },
     ),
@@ -77,8 +77,28 @@ pub const PRESETS: [(&str, BiomeSettings); 4] = [
             guardrails: true,
             dryness: 0.85,
             sun: SunPreset::Noon,
-            snow_line: 2800.0,
+            snow_line: 2600.0,
             fog: 0.04,
+        },
+    ),
+    (
+        "Haute montagne",
+        BiomeSettings {
+            road_width: 5.5,
+            road_surface: SurfaceType::Asphalt,
+            road_wear: 0.5,
+            shoulder: ShoulderKind::Gravel,
+            shoulder_width: 1.0,
+            forest_density: 0.4,
+            broadleaf_ratio: 0.08,
+            undergrowth_density: 0.3,
+            hedge_density: 0.02,
+            wall_density: 0.25,
+            guardrails: true,
+            dryness: 0.2,
+            sun: SunPreset::Morning,
+            snow_line: 2600.0,
+            fog: 0.05,
         },
     ),
 ];

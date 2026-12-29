@@ -72,6 +72,8 @@ pub enum Command {
     },
     Demo,
     Open(PathBuf),
+    /// Ouvre une copie sans nom : le fichier d'exemple n'est jamais réécrit.
+    OpenExample(PathBuf),
     Save,
     SaveTo(PathBuf),
     Browse(Pick, String),
@@ -103,7 +105,7 @@ pub struct Notice {
 pub enum Event {
     Preview(Box<Preview>),
     Tile(TileKey, Pixels),
-    Opened { path: PathBuf, result: Result<Box<TrackProject>, String> },
+    Opened { path: PathBuf, example: bool, result: Result<Box<TrackProject>, String> },
     Saved { path: PathBuf, revision: u64, document: u64, result: Result<(), String> },
     Session(Result<(), String>),
     Autosave(Result<(), String>),
@@ -318,13 +320,8 @@ impl Editor {
                 self.fit_pending = false;
             }
             Command::Demo => self.replace(demo_project(), None),
-            Command::Open(path) => {
-                let out = self.out.clone();
-                std::thread::spawn(move || {
-                    let result = TrackProject::load(&path).map(Box::new).map_err(|e| e.to_string());
-                    out.send(Event::Opened { path, result });
-                });
-            }
+            Command::Open(path) => self.open(path, false),
+            Command::OpenExample(path) => self.open(path, true),
             Command::Save => {
                 if let Some(path) = self.doc.path.clone() {
                     self.save_to(path);
@@ -356,6 +353,14 @@ impl Editor {
             }
         }
         self.refresh();
+    }
+
+    fn open(&self, path: PathBuf, example: bool) {
+        let out = self.out.clone();
+        std::thread::spawn(move || {
+            let result = TrackProject::load(&path).map(Box::new).map_err(|e| e.to_string());
+            out.send(Event::Opened { path, example, result });
+        });
     }
 
     fn edit(&mut self, edit: Edit) {
@@ -513,7 +518,8 @@ impl Editor {
                         self.preview = Some(*p);
                     }
                 }
-                Event::Opened { path, result } => match result {
+                Event::Opened { path, example, result } => match result {
+                    Ok(p) if example => self.replace(*p, None),
                     Ok(p) => {
                         self.settings.remember(path.clone());
                         self.replace(*p, Some(path));
@@ -570,8 +576,10 @@ impl Editor {
                 let warnings = data.warnings;
                 self.edit(Edit::SetGeo(Box::new(data.geo)));
                 let p = self.project();
-                let relief = if p.terrain.is_some() { "relief et " } else { "" };
-                let text = format!("Zone à jour : {relief}{} éléments OSM", p.features.len());
+                let relief = if p.terrain.is_some() { "relief, " } else { "" };
+                let horizon = if p.panorama.is_some() { "horizon, " } else { "" };
+                let count = p.features.len();
+                let text = format!("Zone à jour : {relief}{horizon}{count} éléments OSM");
                 self.notify(NoticeKind::Info, text);
                 for w in warnings {
                     self.notify(NoticeKind::Warning, w);
