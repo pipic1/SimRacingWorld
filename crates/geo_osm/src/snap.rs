@@ -298,9 +298,10 @@ fn resample(path: &[[f32; 2]], step: f32) -> Vec<[f32; 2]> {
         }
         offset -= len;
     }
-    if out.last().is_some_and(|p| dist(*p, *last) > 0.5) {
-        out.push(*last);
+    if out.len() > 1 && dist(out[out.len() - 1], *last) < 0.5 {
+        out.pop();
     }
+    out.push(*last);
     out
 }
 
