@@ -25,6 +25,8 @@ New Zealand terrain data Copyright 2011 Crown copyright (c) Land Information New
 Norway terrain data © Kartverket; \
 United Kingdom terrain data © Environment Agency copyright and/or database right 2015. All rights reserved; \
 United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey.";
+pub const IGN_ALTI_ATTRIBUTION: &str =
+    "Relief : IGN – RGE ALTI 1 m / LiDAR HD (Géoplateforme, Licence Ouverte Etalab 2.0)";
 pub const OPEN_ELEVATION_ATTRIBUTION: &str =
     "Relief : Open-Elevation (SRTM data courtesy of the U.S. Geological Survey)";
 
@@ -32,6 +34,7 @@ pub const OPEN_ELEVATION_ATTRIBUTION: &str =
 pub const MARGIN_M: f32 = 600.0;
 pub const MAX_AREA_KM2: f32 = 900.0;
 const TARGET_CELL_M: f32 = 9.0;
+const TARGET_CELL_M_HR: f32 = 2.0;
 const MAX_NODES: f32 = 1_000_000.0;
 const MAX_TILES: usize = 64;
 
@@ -57,6 +60,13 @@ pub fn cell_for(area: &Rect) -> f32 {
     (w * h / MAX_NODES).sqrt().max(TARGET_CELL_M)
 }
 
+/// Pas de grille tenant compte des sources haute résolution disponibles (2 m en France).
+pub fn cell_for_origin(origin: LatLon, area: &Rect) -> f32 {
+    let [w, h] = area.size();
+    let min_cell = if crate::in_france_metro(origin) { TARGET_CELL_M_HR } else { TARGET_CELL_M };
+    (w * h / MAX_NODES).sqrt().max(min_cell)
+}
+
 /// Relief de la zone locale `area` autour de `origin`. `progress` reçoit 0 à 1.
 pub fn fetch_terrain(
     cfg: &Config,
@@ -74,6 +84,14 @@ pub fn fetch_terrain(
         return Err(GeoError::AreaTooLarge(area.area_km2(), MAX_AREA_KM2));
     }
     let proj = Projection::new(origin);
+    if crate::in_france_metro(origin) && !cfg.endpoints.ign_elevation.is_empty() {
+        match ign_rge_alti(cfg, &proj, area, cell, progress) {
+            Ok(grid) => {
+                return Ok(Terrain { grid, attribution: IGN_ALTI_ATTRIBUTION, warning: None });
+            }
+            Err(e) => log::warn!("IGN RGE ALTI : {e} ; essai avec Terrarium"),
+        }
+    }
     match terrarium(cfg, &proj, area, cell, progress) {
         Ok(grid) => Ok(Terrain { grid, attribution: TERRAIN_TILES_ATTRIBUTION, warning: None }),
         Err(first) => {
@@ -93,6 +111,116 @@ pub fn fetch_terrain(
             }
         }
     }
+}
+
+/// Relief IGN RGE ALTI 1 m (France métropolitaine) via WMS-R `image/x-bil;bits=32`.
+fn ign_rge_alti(
+    cfg: &Config,
+    proj: &Projection,
+    area: &Rect,
+    cell: f32,
+    progress: &dyn Fn(f32),
+) -> Result<TerrainGrid, GeoError> {
+    const CHUNK: usize = 512;
+    let [w, h] = area.size();
+    let nx = (w / cell).ceil() as usize + 1;
+    let nz = (h / cell).ceil() as usize + 1;
+    let cols = nx.div_ceil(CHUNK);
+    let rows = nz.div_ceil(CHUNK);
+    type ChunkBounds = (usize, usize, usize, usize);
+    let jobs: Vec<ChunkBounds> = (0..rows)
+        .flat_map(|rz| (0..cols).map(move |rx| (rx * CHUNK, rz * CHUNK)))
+        .map(|(x0, z0)| (x0, z0, (x0 + CHUNK).min(nx), (z0 + CHUNK).min(nz)))
+        .collect();
+
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel();
+    let base = cfg.endpoints.ign_elevation.as_str();
+    let parts: Vec<(ChunkBounds, Vec<f32>)> = std::thread::scope(|s| {
+        for _ in 0..jobs.len().min(4) {
+            let (tx, next, jobs) = (tx.clone(), &next, &jobs);
+            s.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(x0, z0, x1, z1)) = jobs.get(i) else { break };
+                    let (bw, bh) = (x1 - x0, z1 - z0);
+                    let nw = proj.to_latlon([
+                        area.min[0] + (x0 as f32 - 0.5) * cell,
+                        area.min[1] + (z0 as f32 - 0.5) * cell,
+                    ]);
+                    let se = proj.to_latlon([
+                        area.min[0] + (x1 as f32 - 0.5) * cell,
+                        area.min[1] + (z1 as f32 - 0.5) * cell,
+                    ]);
+                    let url = format!(
+                        "{base}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap\
+&LAYERS=ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES&STYLES=&CRS=EPSG:4326\
+&BBOX={:.6},{:.6},{:.6},{:.6}&WIDTH={bw}&HEIGHT={bh}&FORMAT=image/x-bil;bits=32",
+                        se.lat, nw.lon, nw.lat, se.lon
+                    );
+                    let res = ign_bil_chunk(cfg, &url, bw, bh);
+                    if tx.send(((x0, z0, x1, z1), res)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let mut out = Vec::with_capacity(jobs.len());
+        for (done, (bounds, res)) in rx.into_iter().enumerate() {
+            out.push((bounds, res?));
+            progress((done + 1) as f32 / jobs.len() as f32);
+        }
+        Ok::<_, GeoError>(out)
+    })?;
+
+    let mut heights = vec![f32::NAN; nx * nz];
+    for ((x0, z0, x1, z1), data) in parts {
+        let bw = x1 - x0;
+        for j in 0..(z1 - z0) {
+            let dst = (z0 + j) * nx + x0;
+            let src = j * bw;
+            heights[dst..dst + bw].copy_from_slice(&data[src..src + bw]);
+        }
+    }
+
+    let is_nodata = |v: f32| !v.is_finite() || !(-1000.0..=9000.0).contains(&v);
+    let missing = heights.iter().filter(|&&v| is_nodata(v)).count();
+    if missing * 5 > heights.len() * 2 {
+        return Err(GeoError::decode("IGN RGE ALTI", "hors couverture"));
+    }
+    if missing > 0 {
+        let fallback = terrarium(cfg, proj, area, cell, &|_| {}).ok();
+        for (k, val) in heights.iter_mut().enumerate() {
+            if is_nodata(*val) {
+                *val = fallback.as_ref().map(|g| g.heights[k]).unwrap_or(0.0);
+            }
+        }
+    }
+    Ok(TerrainGrid { min: area.min, cell, nx: nx as u32, nz: nz as u32, heights })
+}
+
+fn ign_bil_chunk(cfg: &Config, url: &str, bw: usize, bh: usize) -> Result<Vec<f32>, GeoError> {
+    fn check_bil(b: &[u8]) -> Result<(), GeoError> {
+        if !b.is_empty() && b.len().is_multiple_of(4) && !b.starts_with(b"<") {
+            Ok(())
+        } else {
+            Err(GeoError::decode("IGN RGE ALTI", "réponse BIL invalide"))
+        }
+    }
+    let entry =
+        cache::Entry { category: "ign_alti", key: url, ttl: cache::DAY * 365, check: check_bil };
+    let bytes = cache::get_or_fetch(cfg, entry, || {
+        http::with_retries(cfg, std::slice::from_ref(&url.to_owned()), 2, |u| http::get(cfg, u, 30))
+    })?;
+    decode_bil_f32(&bytes, bw, bh)
+}
+
+fn decode_bil_f32(bytes: &[u8], bw: usize, bh: usize) -> Result<Vec<f32>, GeoError> {
+    if bytes.len() != bw * bh * 4 {
+        return Err(GeoError::decode("IGN RGE ALTI", "taille BIL inattendue"));
+    }
+    Ok(bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }
 
 fn terrarium(
@@ -543,5 +671,14 @@ mod tests {
             let h = m.sample(2560.0 + x + 0.5, 20.0 * 256.0 + 100.0);
             assert!((h - 2.0 * x as f32).abs() < 1e-2, "{x} {h}");
         }
+    }
+
+    #[test]
+    fn decodes_ign_bil_f32_little_endian_and_rejects_bad_size() {
+        let samples = [2033.5f32, 2034.25, -99999.0, 2038.75];
+        let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let decoded = decode_bil_f32(&bytes, 2, 2).unwrap();
+        assert_eq!(decoded, samples);
+        assert!(decode_bil_f32(&bytes[..12], 2, 2).is_err());
     }
 }

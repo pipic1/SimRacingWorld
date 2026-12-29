@@ -1,4 +1,5 @@
 use std::{env, path::PathBuf, time::Duration};
+use track_core::LatLon;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -21,6 +22,12 @@ pub struct Endpoints {
     pub raster: String,
     pub terrarium: String,
     pub open_elevation: String,
+    /// Service WMS-R IGN Géoplateforme pour RGE ALTI 1 m (France). Vide = désactivé.
+    pub ign_elevation: String,
+    /// Tuiles orthophoto IGN BD ORTHO (France). Vide = désactivé.
+    pub ign_ortho: String,
+    /// Tuiles satellite mondiales (repli hors France). Vide = désactivé.
+    pub world_ortho: String,
 }
 
 impl Default for Endpoints {
@@ -35,8 +42,16 @@ impl Default for Endpoints {
             terrarium: "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
                 .into(),
             open_elevation: "https://api.open-elevation.com/api/v1/lookup".into(),
+            ign_elevation: "https://data.geopf.fr/wms-r".into(),
+            ign_ortho: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}".into(),
+            world_ortho: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}".into(),
         }
     }
+}
+
+/// Vrai si le point est dans l'emprise approximative de la France métropolitaine (Corse incluse).
+pub fn in_france_metro(p: LatLon) -> bool {
+    (41.2..=51.2).contains(&p.lat) && (-5.3..=9.7).contains(&p.lon)
 }
 
 impl Config {

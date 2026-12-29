@@ -97,6 +97,9 @@ impl Fixture {
             raster: format!("{url}/raster/{{z}}/{{x}}/{{y}}.png"),
             terrarium: format!("{url}/terrarium/{{z}}/{{x}}/{{y}}.png"),
             open_elevation: format!("{url}/lookup"),
+            ign_elevation: String::new(),
+            ign_ortho: String::new(),
+            world_ortho: String::new(),
         };
         Self(cfg)
     }
@@ -243,12 +246,15 @@ fn full_area_download_parses_osm_after_mirror_failover_then_serves_from_cache() 
     assert!((p.projection().to_local(track.geometry[1])[1] - 500.0).abs() < 0.1, "découpe");
     assert!(matches!(
         find(f, 12).kind,
-        FeatureKind::Building { height: 6.0, roof: RoofKind::Hipped }
+        FeatureKind::Building { height: 6.0, roof: RoofKind::Hipped, .. }
     ));
     assert_eq!(find(f, 12).geometry.len(), 4);
     assert_eq!(find(f, 1).kind, FeatureKind::Tree);
     assert!((area(find(f, 20)) - 50_000.0).abs() < 100.0, "{}", area(find(f, 20)));
-    assert!(f.iter().all(|x| x.osm_id != 13), "une clôture légère n'est pas un mur");
+    assert!(
+        matches!(find(f, 13).kind, FeatureKind::Fence { .. }),
+        "une clôture légère doit être classée Fence, pas Wall"
+    );
     assert!(p.attributions.iter().any(|a| a.contains("OpenStreetMap")));
     assert!(p.attributions.iter().any(|a| a.contains("EU-DEM")));
 
@@ -442,6 +448,64 @@ fn live_endpoints_respond() {
         data.features.as_ref().unwrap().len(),
         data.warnings
     );
+
+    fn scopeguard(path: &std::path::Path) -> impl Drop {
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        Clean(path.to_owned())
+    }
+}
+
+#[test]
+#[ignore]
+fn live_ign_and_imagery_france() {
+    let dir = std::env::temp_dir().join(format!("geo_osm-ign-{}", std::process::id()));
+    let cfg = Config::new(&dir);
+    let _cleanup = scopeguard(&dir);
+
+    // Le Monêtier-les-Bains (Hautes-Alpes) : village réel + route + relief alpin + BD ORTHO.
+    let a = LatLon::new(44.9762, 6.5065);
+    let b = LatLon::new(44.9742, 6.5105);
+    let route = snap_route(&cfg, &[], &[a, b]).unwrap_or_else(|_| vec![a, b]);
+    let mut p = TrackProject::new("monetier-test", a);
+    p.points = route.into_iter().map(SplinePoint::new).collect();
+
+    let data = download_area(&cfg, &p, &|_| {}).expect("download_area France");
+    println!(
+        "relief={:?} cell={:?} attr={:?} imagery={:?} features={:?} warnings={:?}",
+        data.terrain.is_some(),
+        data.terrain.as_ref().map(|t| t.cell),
+        data.terrain_attribution,
+        data.imagery.as_ref().map(|i| (i.dimensions, i.jpeg.len())),
+        data.features.as_ref().map(|f| f.len()),
+        data.warnings
+    );
+
+    let terrain = data.terrain.as_ref().expect("relief IGN présent");
+    assert!(terrain.cell <= 3.0, "pas attendu <= 3 m, obtenu {}", terrain.cell);
+    assert!(
+        data.terrain_attribution.as_deref().is_some_and(|s| s.contains("IGN")),
+        "attribution IGN attendue: {:?}",
+        data.terrain_attribution
+    );
+    let img = data.imagery.as_ref().expect("orthophoto présente");
+    assert!(img.is_consistent() && img.jpeg.len() > 10_000, "JPEG trop petit: {}", img.jpeg.len());
+    assert!(
+        data.imagery_attribution.as_deref().is_some_and(|s| s.contains("BD ORTHO")),
+        "attribution BD ORTHO attendue: {:?}",
+        data.imagery_attribution
+    );
+    assert!(data.features.as_ref().is_some_and(|f| f.len() > 20), "OSM trop pauvre");
+
+    data.apply(&mut p);
+    if let Ok(out) = std::env::var("SRW_DUMP_PROJECT") {
+        p.save(&out, track_core::ProjectFormat::Binary).expect("sauvegarde projet live");
+        println!("projet live écrit dans {out}");
+    }
 
     fn scopeguard(path: &std::path::Path) -> impl Drop {
         struct Clean(PathBuf);

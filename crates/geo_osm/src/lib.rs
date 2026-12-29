@@ -8,12 +8,13 @@ mod config;
 pub mod elevation;
 mod geom;
 mod http;
+pub mod imagery;
 pub mod overpass;
 pub mod snap;
 pub mod tiles;
 
 pub use area::{AreaData, Progress, Stage, download_area};
-pub use config::{Config, Endpoints};
+pub use config::{Config, Endpoints, in_france_metro};
 pub use geom::Rect;
 pub use snap::snap_route;
 pub use tiles::TileSource;

@@ -32,8 +32,38 @@ impl TileSource {
             return Err(GeoError::Invalid("tuile hors limites"));
         }
         let url = tile_url(&self.cfg.endpoints.raster, z, x, y);
-        let entry =
-            cache::Entry { category: "tiles", key: &url, ttl: cache::DAY * 14, check: check_image };
+        self.fetch_url("tiles", &url, cache::DAY * 14)
+    }
+
+    /// Tuile aérienne/satellite (IGN BD ORTHO en France, repli Esri World Imagery).
+    pub fn fetch_satellite(&self, z: u8, x: u32, y: u32) -> Result<Vec<u8>, GeoError> {
+        if z > MAX_ZOOM || x >= 1 << z || y >= 1 << z {
+            return Err(GeoError::Invalid("tuile hors limites"));
+        }
+        let center = tile_center(z, x, y);
+        let ign = crate::in_france_metro(center) && !self.cfg.endpoints.ign_ortho.is_empty();
+        if ign {
+            let url = tile_url(&self.cfg.endpoints.ign_ortho, z, x, y);
+            if let Ok(bytes) = self.fetch_url("ortho", &url, cache::DAY * 90)
+                && bytes.len() > 800
+            {
+                return Ok(bytes);
+            }
+        }
+        if self.cfg.endpoints.world_ortho.is_empty() {
+            return Err(GeoError::Invalid("source satellite non configurée"));
+        }
+        let url = tile_url(&self.cfg.endpoints.world_ortho, z, x, y);
+        self.fetch_url("ortho", &url, cache::DAY * 90)
+    }
+
+    fn fetch_url(
+        &self,
+        category: &'static str,
+        url: &str,
+        ttl: std::time::Duration,
+    ) -> Result<Vec<u8>, GeoError> {
+        let entry = cache::Entry { category, key: url, ttl, check: check_image };
         cache::get_or_fetch(&self.cfg, entry, || {
             let mut active = self
                 .freed
@@ -43,12 +73,21 @@ impl TileSource {
                 .unwrap_or_else(PoisonError::into_inner);
             *active += 1;
             drop(active);
-            let result = http::get(&self.cfg, &url, 20);
+            let result = http::get(&self.cfg, url, 20);
             *self.active.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
             self.freed.notify_one();
             result
         })
     }
+}
+
+/// Centre géographique approximatif d'une tuile Web Mercator.
+pub fn tile_center(z: u8, x: u32, y: u32) -> LatLon {
+    let n = (1u64 << z) as f64;
+    let lon = (x as f64 + 0.5) / n * 360.0 - 180.0;
+    let lat =
+        (std::f64::consts::PI * (1.0 - 2.0 * (y as f64 + 0.5) / n)).sinh().atan().to_degrees();
+    LatLon::new(lat, lon)
 }
 
 pub(crate) fn tile_url(template: &str, z: u8, x: u32, y: u32) -> String {

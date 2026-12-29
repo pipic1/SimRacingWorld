@@ -1,10 +1,11 @@
-use crate::{Config, GeoError, OSM_ATTRIBUTION, Rect, elevation, overpass};
-use track_core::{MapFeature, Panorama, TerrainGrid, TrackProject};
+use crate::{Config, GeoError, OSM_ATTRIBUTION, Rect, elevation, imagery, overpass};
+use track_core::{AerialImagery, MapFeature, Panorama, TerrainGrid, TrackProject};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Elevation,
     Panorama,
+    Imagery,
     Osm,
 }
 
@@ -20,6 +21,7 @@ impl Progress {
         match self.stage {
             Stage::Elevation => "Téléchargement du relief",
             Stage::Panorama => "Téléchargement des sommets à l'horizon",
+            Stage::Imagery => "Téléchargement de l'imagerie aérienne",
             Stage::Osm => "Téléchargement des données OpenStreetMap",
         }
     }
@@ -31,6 +33,8 @@ pub struct AreaData {
     pub terrain: Option<TerrainGrid>,
     pub terrain_attribution: Option<String>,
     pub panorama: Option<Panorama>,
+    pub imagery: Option<AerialImagery>,
+    pub imagery_attribution: Option<String>,
     pub features: Option<Vec<MapFeature>>,
     pub warnings: Vec<String>,
 }
@@ -40,11 +44,20 @@ impl AreaData {
     pub fn apply(self, project: &mut TrackProject) {
         let mut attributions = Vec::new();
         if let Some(terrain) = self.terrain {
+            // Un relief haute résolution (IGN 1–2 m) n'a pas besoin d'un lissage de 30 m.
+            if terrain.cell <= 3.0 && project.elevation.smoothing_m >= 29.0 {
+                project.elevation.smoothing_m = 12.0;
+            }
             project.terrain = Some(terrain);
             // Centré sur le relief : l'ancien ne correspond plus au nouveau.
             project.panorama = self.panorama;
             project.attributions.retain(|a| !a.starts_with("Relief"));
             attributions.extend(self.terrain_attribution);
+        }
+        if let Some(imagery) = self.imagery {
+            project.imagery = Some(imagery);
+            project.attributions.retain(|a| !a.starts_with("Imagerie"));
+            attributions.extend(self.imagery_attribution);
         }
         if let Some(features) = self.features {
             project.features = features;
@@ -58,7 +71,8 @@ impl AreaData {
     }
 }
 
-/// Relief et éléments OSM autour du tracé. N'échoue que si rien n'a pu être obtenu.
+/// Relief, imagerie aérienne et éléments OSM autour du tracé. N'échoue que si rien
+/// n'a pu être obtenu.
 pub fn download_area(
     cfg: &Config,
     project: &TrackProject,
@@ -70,7 +84,7 @@ pub fn download_area(
 
     let step = |stage, fraction| progress(Progress { stage, fraction });
     step(Stage::Elevation, 0.0);
-    let cell = elevation::cell_for(&area);
+    let cell = elevation::cell_for_origin(project.origin, &area);
     let terrain = elevation::fetch_terrain(cfg, project.origin, &area, cell, &|f| {
         step(Stage::Elevation, 0.2 * f)
     });
@@ -82,7 +96,7 @@ pub fn download_area(
             if t.warning.is_none() {
                 step(Stage::Panorama, 0.2);
                 let far = elevation::fetch_panorama(cfg, project.origin, &area, &|f| {
-                    step(Stage::Panorama, 0.2 + 0.5 * f)
+                    step(Stage::Panorama, 0.2 + 0.35 * f)
                 });
                 match far {
                     Ok(p) => data.panorama = Some(p),
@@ -100,7 +114,18 @@ pub fn download_area(
         }
     };
 
-    step(Stage::Osm, 0.7);
+    if !cfg.endpoints.ign_ortho.is_empty() || !cfg.endpoints.world_ortho.is_empty() {
+        step(Stage::Imagery, 0.55);
+        match imagery::fetch_imagery(cfg, project, &|f| step(Stage::Imagery, 0.55 + 0.2 * f)) {
+            Ok(img) => {
+                data.imagery = Some(img.image);
+                data.imagery_attribution = Some(img.attribution.to_owned());
+            }
+            Err(e) => data.warnings.push(format!("Imagerie aérienne indisponible : {e}")),
+        }
+    }
+
+    step(Stage::Osm, 0.75);
     match overpass::fetch_features(cfg, project) {
         Ok(features) => data.features = Some(features),
         Err(e) if failure.is_some() => return Err(e),

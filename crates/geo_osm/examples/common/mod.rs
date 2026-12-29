@@ -157,7 +157,16 @@ impl Painter<'_> {
         };
         let h = len * 0.5;
         let ring = [corner(-h, 0.0), corner(h, 0.0), corner(h, depth), corner(-h, depth)];
-        self.add(FeatureKind::Building { height, roof }, &ring);
+        self.add(
+            FeatureKind::Building {
+                height,
+                roof,
+                kind: BuildingKind::default(),
+                wall_color: None,
+                roof_color: None,
+            },
+            &ring,
+        );
     }
 
     pub fn prop(&mut self, kind: PropKind, d: f32, lateral: f32, scale: f32) {

@@ -8,7 +8,8 @@ use crate::{
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use track_core::{
-    FeatureKind, LatLon, LeafKind, MapFeature, Projection, RoofKind, SurfaceType, TrackProject,
+    BuildingKind, FeatureKind, LatLon, LeafKind, MapFeature, Projection, RoofKind, SurfaceType,
+    TrackProject,
 };
 
 /// Marge autour du tracé, en mètres.
@@ -26,11 +27,16 @@ way[\"highway\"~\"^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassi
 way[\"building\"];\
 relation[\"type\"=\"multipolygon\"][\"building\"];\
 way[\"barrier\"~\"^(hedge|wall|retaining_wall|fence)$\"];\
-way[\"landuse\"~\"^(forest|farmland|orchard|vineyard|meadow|grass|reservoir)$\"];\
-relation[\"type\"=\"multipolygon\"][\"landuse\"~\"^(forest|farmland|orchard|vineyard|meadow|grass|reservoir)$\"];\
+way[\"landuse\"~\"^(forest|farmland|orchard|vineyard|meadow|grass|reservoir|residential|commercial|industrial|retail)$\"];\
+relation[\"type\"=\"multipolygon\"][\"landuse\"~\"^(forest|farmland|orchard|vineyard|meadow|grass|reservoir|residential|commercial|industrial|retail)$\"];\
+way[\"amenity\"=\"parking\"];\
+relation[\"type\"=\"multipolygon\"][\"amenity\"=\"parking\"];\
 way[\"natural\"~\"^(wood|water|grassland|tree_row)$\"];\
 relation[\"type\"=\"multipolygon\"][\"natural\"~\"^(wood|water|grassland)$\"];\
+way[\"railway\"~\"^(rail|light_rail|tram)$\"];\
 node[\"natural\"=\"tree\"];\
+node[\"highway\"~\"^(street_lamp|traffic_signals|stop|give_way|bus_stop|crossing)$\"];\
+node[\"power\"=\"pole\"];\
 way[\"waterway\"~\"^(river|stream|canal|ditch|drain|riverbank)$\"];\
 );out geom qt;",
         se.lat, nw.lon, nw.lat, se.lon
@@ -164,10 +170,26 @@ pub fn parse(
     let mut out = Collector { proj, area, features: Vec::new() };
     for e in &reply.elements {
         if e.kind == "node" {
-            if let (Some(lat), Some(lon)) = (e.lat, e.lon)
-                && e.tags.get("natural").is_some_and(|v| v == "tree")
-            {
-                out.tree(e.id, Vertex::new(&proj, LatLon::new(lat, lon)));
+            if let (Some(lat), Some(lon)) = (e.lat, e.lon) {
+                let v = Vertex::new(&proj, LatLon::new(lat, lon));
+                let hw = e.tags.get("highway").map(String::as_str);
+                let kind = if e.tags.get("natural").is_some_and(|t| t == "tree") {
+                    Some(FeatureKind::Tree)
+                } else if e.tags.get("power").is_some_and(|t| t == "pole") {
+                    Some(FeatureKind::UtilityPole)
+                } else {
+                    match hw {
+                        Some("street_lamp") => Some(FeatureKind::StreetLamp),
+                        Some("traffic_signals") => Some(FeatureKind::TrafficSignal),
+                        Some("stop" | "give_way") => Some(FeatureKind::StopSign),
+                        Some("bus_stop") => Some(FeatureKind::BusStop),
+                        Some("crossing") => Some(FeatureKind::Crossing),
+                        _ => None,
+                    }
+                };
+                if let Some(kind) = kind {
+                    out.point(e.id, kind, v);
+                }
             }
             continue;
         }
@@ -230,10 +252,14 @@ impl Collector<'_> {
         }
     }
 
-    fn tree(&mut self, id: i64, v: Vertex) {
+    fn point(&mut self, id: i64, kind: FeatureKind, v: Vertex) {
         if v.geo.is_valid() && self.area.contains(v.xz) {
-            self.push(id, FeatureKind::Tree, &[v]);
+            self.push(id, kind, &[v]);
         }
+    }
+
+    fn tree(&mut self, id: i64, v: Vertex) {
+        self.point(id, FeatureKind::Tree, v);
     }
 
     fn line(&mut self, id: i64, kind: FeatureKind, pts: &[Vertex], keep: impl Fn(usize) -> bool) {
@@ -338,13 +364,23 @@ fn classify(tags: &HashMap<String, String>) -> Option<FeatureKind> {
             let height = tag("height").and_then(parse_metres).unwrap_or(1.1);
             return Some(FeatureKind::Wall { height: height.clamp(0.3, 6.0) });
         }
-        // Une clôture agricole ajourée ne doit pas devenir un mur ; opaque, si.
+        // Une clôture opaque devient un mur ; un grillage reste une clôture légère.
         Some("fence") => {
             let solid = matches!(tag("fence_type"), Some("wood" | "concrete" | "panel" | "slate"));
-            let height = tag("height").and_then(parse_metres).unwrap_or(1.6);
-            return solid.then_some(FeatureKind::Wall { height: height.clamp(0.3, 4.0) });
+            let height = tag("height").and_then(parse_metres).unwrap_or(1.6).clamp(0.3, 4.0);
+            return Some(if solid {
+                FeatureKind::Wall { height }
+            } else {
+                FeatureKind::Fence { height }
+            });
         }
         _ => {}
+    }
+    if let Some("rail" | "light_rail" | "tram") = tag("railway") {
+        return Some(FeatureKind::Railway);
+    }
+    if tag("amenity") == Some("parking") && tag("parking") != Some("underground") {
+        return Some(FeatureKind::Parking);
     }
     match tag("waterway") {
         Some("riverbank") => return Some(FeatureKind::Water),
@@ -371,6 +407,9 @@ fn classify(tags: &HashMap<String, String>) -> Option<FeatureKind> {
         }),
         (_, Some("farmland" | "orchard" | "vineyard")) => Some(FeatureKind::Field),
         (Some("grassland"), _) | (_, Some("meadow" | "grass")) => Some(FeatureKind::Meadow),
+        (_, Some("residential" | "commercial" | "industrial" | "retail")) => {
+            Some(FeatureKind::Residential)
+        }
         _ => None,
     }
 }
@@ -433,12 +472,47 @@ fn building(tags: &HashMap<String, String>) -> FeatureKind {
         Some("flat") => RoofKind::Flat,
         Some("hipped" | "half-hipped" | "pyramidal" | "mansard" | "dome") => RoofKind::Hipped,
         Some(_) => RoofKind::Gabled,
-        None if matches!(class, "industrial" | "warehouse" | "garages" | "carport") => {
+        None if matches!(class, "industrial" | "warehouse" | "garages" | "carport" | "retail") => {
             RoofKind::Flat
         }
         None => RoofKind::Gabled,
     };
-    FeatureKind::Building { height: height.unwrap_or(default).clamp(2.2, 120.0), roof }
+    let kind = match class {
+        "apartments" | "dormitory" | "residential" | "hotel" => BuildingKind::Apartments,
+        "commercial" | "retail" | "supermarket" | "office" => BuildingKind::Commercial,
+        "industrial" | "warehouse" | "manufacture" | "barn" | "hangar" | "service" => {
+            BuildingKind::Industrial
+        }
+        "church" | "cathedral" | "chapel" => BuildingKind::Church,
+        "garage" | "garages" | "carport" | "shed" | "hut" => BuildingKind::Garage,
+        _ if tags.contains_key("shop") => BuildingKind::Commercial,
+        _ => BuildingKind::House,
+    };
+    let wall_color = tags.get("building:colour").and_then(|c| parse_osm_color(c)).or_else(|| {
+        match tags.get("building:material").map(String::as_str) {
+            Some("brick") => Some([168, 92, 68]),
+            Some("wood") => Some([138, 102, 72]),
+            Some("metal") => Some([168, 174, 180]),
+            _ => None,
+        }
+    });
+    let roof_color =
+        tags.get("roof:colour").and_then(|c| parse_osm_color(c)).or_else(|| {
+            match tags.get("roof:material").map(String::as_str) {
+                Some("slate") => Some([72, 78, 88]),
+                Some("metal") => Some([120, 128, 136]),
+                Some("copper") => Some([108, 148, 132]),
+                Some("roof_tiles") => Some([158, 92, 66]),
+                _ => None,
+            }
+        });
+    FeatureKind::Building {
+        height: height.unwrap_or(default).clamp(2.2, 120.0),
+        roof,
+        kind,
+        wall_color,
+        roof_color,
+    }
 }
 
 /// Sans indication, un petit bâtiment est une dépendance et un très grand a un toit plat.
@@ -447,16 +521,62 @@ fn refine_building(
     tags: &HashMap<String, String>,
     ring: &[Vertex],
 ) -> FeatureKind {
-    let FeatureKind::Building { mut height, mut roof } = kind else { return kind };
+    let FeatureKind::Building { mut height, mut roof, kind: mut bkind, wall_color, roof_color } =
+        kind
+    else {
+        return kind;
+    };
     let area = geom::signed_area(ring).abs();
     let has = |k: &str| tags.contains_key(k);
     if area < 35.0 && !has("height") && !has("building:levels") {
         height = height.min(2.8);
+        if bkind == BuildingKind::House {
+            bkind = BuildingKind::Garage;
+        }
     }
     if area > 900.0 && !has("roof:shape") {
         roof = RoofKind::Flat;
+        if bkind == BuildingKind::House {
+            bkind = BuildingKind::Industrial;
+        }
     }
-    FeatureKind::Building { height, roof }
+    FeatureKind::Building { height, roof, kind: bkind, wall_color, roof_color }
+}
+
+/// Couleur OSM (`#rrggbb`, `#rgb` ou nom CSS courant) en sRGB `[r, g, b]`.
+fn parse_osm_color(raw: &str) -> Option<[u8; 3]> {
+    let s = raw.trim().to_ascii_lowercase();
+    if let Some(hex) = s.strip_prefix('#') {
+        return match hex.len() {
+            6 => Some([
+                u8::from_str_radix(&hex[0..2], 16).ok()?,
+                u8::from_str_radix(&hex[2..4], 16).ok()?,
+                u8::from_str_radix(&hex[4..6], 16).ok()?,
+            ]),
+            3 => {
+                let d = |i| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|v| v * 17);
+                Some([d(0)?, d(1)?, d(2)?])
+            }
+            _ => None,
+        };
+    }
+    Some(match s.as_str() {
+        "white" => [240, 238, 232],
+        "ivory" | "cream" => [236, 228, 206],
+        "beige" | "sand" => [218, 202, 172],
+        "tan" | "ochre" => [198, 162, 118],
+        "yellow" => [226, 206, 128],
+        "orange" | "terracotta" => [196, 118, 76],
+        "red" | "brick" => [166, 78, 62],
+        "brown" => [124, 92, 68],
+        "lightgrey" | "lightgray" => [196, 198, 200],
+        "grey" | "gray" => [146, 148, 152],
+        "darkgrey" | "darkgray" | "slate" => [88, 94, 102],
+        "black" => [48, 50, 54],
+        "blue" => [86, 118, 156],
+        "green" => [88, 128, 92],
+        _ => return None,
+    })
 }
 
 /// « 5 », « 5.5 m », « 5,5 », « 18' », « 18 ft ».
@@ -487,13 +607,20 @@ fn cap(features: Vec<MapFeature>, project: &TrackProject) -> Vec<MapFeature> {
         };
         f.geometry.iter().map(|g| near(proj.to_local(*g))).fold(f32::INFINITY, f32::min)
     };
-    const FAMILIES: usize = 5;
+    const FAMILIES: usize = 7;
     let family = |k: &FeatureKind| match k {
         FeatureKind::Road { .. } => (0, 4_000),
         FeatureKind::Building { .. } => (1, 6_000),
         FeatureKind::Tree => (2, 15_000),
-        FeatureKind::Hedge | FeatureKind::Wall { .. } => (3, 4_000),
-        _ => (4, 4_000),
+        FeatureKind::Hedge | FeatureKind::Wall { .. } | FeatureKind::Fence { .. } => (3, 4_000),
+        FeatureKind::Parking | FeatureKind::Residential => (4, 2_000),
+        FeatureKind::StreetLamp
+        | FeatureKind::TrafficSignal
+        | FeatureKind::StopSign
+        | FeatureKind::BusStop
+        | FeatureKind::Crossing
+        | FeatureKind::UtilityPole => (5, 4_000),
+        _ => (6, 4_000),
     };
     let mut groups: [Vec<MapFeature>; FAMILIES] = Default::default();
     for f in features {
@@ -508,4 +635,53 @@ fn cap(features: Vec<MapFeature>, project: &TrackProject) -> Vec<MapFeature> {
         }
     }
     groups.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_building_kinds_and_osm_colors() {
+        assert_eq!(parse_osm_color("#c8b4a0"), Some([200, 180, 160]));
+        assert_eq!(parse_osm_color("#fff"), Some([255, 255, 255]));
+        assert_eq!(parse_osm_color("Terracotta"), Some([196, 118, 76]));
+        assert_eq!(parse_osm_color("inconnue"), None);
+
+        let tags: HashMap<String, String> = [
+            ("building", "commercial"),
+            ("building:colour", "#d0c8b0"),
+            ("roof:colour", "slate"),
+            ("roof:shape", "flat"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let kind = classify(&tags).unwrap();
+        assert!(matches!(
+            kind,
+            FeatureKind::Building {
+                roof: RoofKind::Flat,
+                kind: BuildingKind::Commercial,
+                wall_color: Some([208, 200, 176]),
+                roof_color: Some([88, 94, 102]),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn classifies_urban_features_and_fences() {
+        let map = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
+        };
+        assert_eq!(classify(&map(&[("amenity", "parking")])), Some(FeatureKind::Parking));
+        assert_eq!(classify(&map(&[("landuse", "residential")])), Some(FeatureKind::Residential));
+        assert_eq!(classify(&map(&[("railway", "rail")])), Some(FeatureKind::Railway));
+        assert!(matches!(classify(&map(&[("barrier", "fence")])), Some(FeatureKind::Fence { .. })));
+        assert!(matches!(
+            classify(&map(&[("barrier", "fence"), ("fence_type", "wood")])),
+            Some(FeatureKind::Wall { .. })
+        ));
+    }
 }

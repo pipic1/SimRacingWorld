@@ -34,6 +34,16 @@ pub fn map(p: &TrackProject, line: &Centerline) -> RgbImage {
             FeatureKind::Meadow => [140, 200, 90],
             FeatureKind::Water | FeatureKind::Stream { .. } => [40, 90, 210],
             FeatureKind::Tree => [0, 80, 0],
+            FeatureKind::Parking => [130, 130, 135],
+            FeatureKind::Residential => [210, 195, 180],
+            FeatureKind::Fence { .. } => [120, 120, 120],
+            FeatureKind::Railway => [70, 55, 45],
+            FeatureKind::StreetLamp
+            | FeatureKind::TrafficSignal
+            | FeatureKind::StopSign
+            | FeatureKind::BusStop
+            | FeatureKind::Crossing
+            | FeatureKind::UtilityPole => [230, 190, 40],
         };
         let pts: Vec<_> = f.geometry.iter().map(|g| pixel(proj.to_local(*g))).collect();
         if f.kind.is_area() {
