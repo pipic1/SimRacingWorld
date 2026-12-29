@@ -1,0 +1,198 @@
+//! Poussière et projections sur sol meuble : un seul maillage de facettes, reconstruit à
+//! chaque image, donc un seul appel de rendu.
+
+use crate::Quality;
+use crate::camera::GameCamera;
+use crate::stage::{Stage, Tick};
+use crate::vehicle::Vehicle;
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::light::NotShadowCaster;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use track_core::SurfaceType;
+
+#[derive(Clone, Copy)]
+struct Puff {
+    pos: Vec3,
+    vel: Vec3,
+    age: f32,
+    life: f32,
+    size: f32,
+    color: Vec3,
+    opacity: f32,
+}
+
+#[derive(Resource)]
+pub struct Dust {
+    puffs: Vec<Puff>,
+    capacity: usize,
+    owed: [f32; 4],
+    noise: u32,
+}
+
+#[derive(Component)]
+struct Cloud;
+
+pub struct DustPlugin;
+
+impl Plugin for DustPlugin {
+    fn build(&self, app: &mut App) {
+        let low = *app.world().resource::<Quality>() == Quality::Low;
+        app.insert_resource(Dust {
+            puffs: Vec::new(),
+            capacity: if low { 60 } else { 260 },
+            owed: [0.0; 4],
+            noise: 1,
+        })
+        .add_systems(Startup, spawn)
+        .add_systems(Update, show.in_set(Tick::Show));
+    }
+}
+
+impl Dust {
+    fn random(&mut self) -> f32 {
+        self.noise = self.noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.noise >> 8) as f32 / (1 << 24) as f32
+    }
+
+    pub fn update(&mut self, dt: f32, car: &Vehicle) {
+        self.puffs.retain_mut(|p| {
+            p.age += dt;
+            p.vel *= (-1.8 * dt).exp();
+            p.pos += p.vel * dt;
+            p.age < p.life
+        });
+        for (i, wheel) in car.wheels.iter().enumerate() {
+            let (rate, color, opacity) = match wheel.surface {
+                SurfaceType::Asphalt => (0.0, Vec3::ZERO, 0.0),
+                SurfaceType::Gravel => (1.0, Vec3::new(0.52, 0.48, 0.42), 0.34),
+                SurfaceType::Dirt => (1.1, Vec3::new(0.42, 0.31, 0.21), 0.38),
+                SurfaceType::Grass => (0.25, Vec3::new(0.30, 0.27, 0.17), 0.22),
+            };
+            if !wheel.grounded || rate == 0.0 {
+                continue;
+            }
+            let effort = car.vel.length() * 0.5 + wheel.slip_speed * 2.0;
+            self.owed[i] += (rate * effort * dt).min(3.0);
+            while self.owed[i] >= 1.0 {
+                self.owed[i] -= 1.0;
+                if self.puffs.len() >= self.capacity {
+                    continue;
+                }
+                let spread = Vec3::from([(); 3].map(|_| self.random() - 0.5));
+                let (life, size) = (0.9 + 1.3 * self.random(), 0.25 + 0.25 * self.random());
+                self.puffs.push(Puff {
+                    pos: wheel.contact + Vec3::Y * 0.12 + spread * 0.25,
+                    vel: car.vel * 0.22 + spread * 1.6 + Vec3::Y * 0.9,
+                    age: 0.0,
+                    life,
+                    size,
+                    color,
+                    opacity,
+                });
+            }
+        }
+    }
+}
+
+fn empty_mesh() -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+}
+
+fn spawn(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    // Tache douce : opacité décroissante depuis le centre.
+    let n = 32;
+    let data = (0..n * n)
+        .flat_map(|i| {
+            let d = vec2((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+            let a = (1.0 - d.length()).clamp(0.0, 1.0);
+            [255, 255, 255, (a * a * (3.0 - 2.0 * a) * 255.0) as u8]
+        })
+        .collect();
+    let blob = Image::new(
+        Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    commands.spawn((
+        Cloud,
+        Mesh3d(meshes.add(empty_mesh())),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(blob)),
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 1.0,
+            reflectance: 0.0,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        })),
+        Transform::default(),
+        Visibility::Hidden,
+        NoFrustumCulling,
+        NotShadowCaster,
+    ));
+}
+
+fn show(
+    time: Res<Time>,
+    stage: Res<Stage>,
+    frozen: Res<crate::stage::Frozen>,
+    mut dust: ResMut<Dust>,
+    camera: Single<&Transform, (With<GameCamera>, Without<Cloud>)>,
+    cloud: Single<(&Mesh3d, &mut Transform, &mut Visibility), With<Cloud>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    if !frozen.0 {
+        dust.update(time.delta_secs().min(0.1), &stage.car);
+    }
+    let (mesh, mut transform, mut visible) = cloud.into_inner();
+    if dust.puffs.is_empty() {
+        visible.set_if_neq(Visibility::Hidden);
+        return;
+    }
+    visible.set_if_neq(Visibility::Inherited);
+    // Positions relatives à la voiture : le tri de transparence reste cohérent.
+    let origin = stage.car.pos;
+    transform.translation = origin;
+    let (right, up) = (camera.right(), camera.up());
+    let eye = camera.translation;
+    let mut order: Vec<Puff> = dust.puffs.clone();
+    order.sort_by(|a, b| eye.distance_squared(b.pos).total_cmp(&eye.distance_squared(a.pos)));
+
+    let count = order.len();
+    let mut positions = Vec::with_capacity(4 * count);
+    let mut colors = Vec::with_capacity(4 * count);
+    let mut uvs = Vec::with_capacity(4 * count);
+    for p in &order {
+        let t = p.age / p.life;
+        let size = p.size * (1.0 + 3.2 * t.sqrt());
+        let near = ((eye.distance(p.pos) - 0.8) / 2.0).clamp(0.0, 1.0);
+        let alpha = p.opacity * (1.0 - t).powi(2) * near;
+        for (u, v) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            positions.push(p.pos - origin + right * (u * size) + up * (v * size));
+            uvs.push(vec2(u * 0.5 + 0.5, v * 0.5 + 0.5));
+            colors.push(p.color.extend(alpha).to_array());
+        }
+    }
+    let indices = (0..count as u32)
+        .flat_map(|k| [0, 1, 2, 0, 2, 3].map(|i| 4 * k + i))
+        .collect();
+    let fresh = empty_mesh()
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![Vec3::Y; positions.len()])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(indices));
+    if let Err(e) = meshes.insert(&mesh.0, fresh) {
+        warn!("poussière non affichée : {e}");
+    }
+}

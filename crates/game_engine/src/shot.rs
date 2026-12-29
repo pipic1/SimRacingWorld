@@ -1,0 +1,100 @@
+//! Capture d'image sans interaction, pour vérifier le rendu et pour l'intégration
+//! continue.
+
+use crate::camera::CameraRig;
+use crate::dust::Dust;
+use crate::scene::Settling;
+use crate::stage::{Frozen, Stage, Tick};
+use bevy::prelude::*;
+use bevy::render::view::screenshot::{Capturing, Screenshot, ScreenshotCaptured};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Resource)]
+pub struct Shot {
+    pub path: PathBuf,
+    /// Position de départ le long du tracé ; `None` = ligne de départ.
+    pub at: Option<f32>,
+    /// Durée de pilotage automatique simulée avant l'image.
+    pub time: f32,
+}
+
+/// Images rendues avant la capture : textures envoyées, ombres et végétation stables.
+const WARMUP: u32 = 8;
+
+pub struct ShotPlugin {
+    pub shot: Shot,
+}
+
+impl Plugin for ShotPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(self.shot.clone())
+            .insert_resource(Frozen(true))
+            .add_systems(Update, (prepare.in_set(Tick::Drive), capture.after(Tick::Show)));
+    }
+}
+
+/// Simule d'un trait : sur un rendu logiciel, chaque image coûte plusieurs secondes.
+fn prepare(
+    shot: Res<Shot>,
+    mut done: Local<bool>,
+    mut stage: ResMut<Stage>,
+    mut rig: ResMut<CameraRig>,
+    mut dust: ResMut<Dust>,
+) {
+    if std::mem::replace(&mut *done, true) {
+        return;
+    }
+    if let Some(at) = shot.at {
+        stage.place(at);
+    }
+    let dt = 1.0 / 60.0;
+    // Une demi-seconde au minimum : la suspension prend son assiette.
+    for i in 0..((shot.time * 60.0) as usize).max(30) {
+        let controls = if (i as f32) < shot.time * 60.0 {
+            stage.autopilot(dt)
+        } else {
+            crate::vehicle::Controls { handbrake: true, ..default() }
+        };
+        stage.advance(dt, controls);
+        rig.update(dt, &stage);
+        dust.update(dt, &stage.car);
+    }
+}
+
+fn capture(
+    mut commands: Commands,
+    shot: Res<Shot>,
+    stage: Option<Res<Stage>>,
+    settling: Res<Settling>,
+    capturing: Query<(), With<Capturing>>,
+    mut frames: Local<u32>,
+) {
+    if stage.is_none() || settling.0 || !capturing.is_empty() {
+        return;
+    }
+    *frames += 1;
+    if *frames != WARMUP {
+        return;
+    }
+    let path = shot.path.clone();
+    commands.spawn(Screenshot::primary_window()).observe(
+        move |captured: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+            let saved = captured
+                .image
+                .clone()
+                .try_into_dynamic()
+                .map_err(|e| e.to_string())
+                .and_then(|image| image.to_rgb8().save(&path).map_err(|e| e.to_string()));
+            exit.write(match saved {
+                Ok(()) => {
+                    info!("image enregistrée : {}", path.display());
+                    AppExit::Success
+                }
+                Err(e) => {
+                    error!("image non enregistrée : {e}");
+                    AppExit::error()
+                }
+            });
+        },
+    );
+}

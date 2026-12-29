@@ -1,0 +1,647 @@
+//! Voiture visible : compacte de rallye originale, entièrement modélisée ici.
+//!
+//! La coque est un lissage de sections transversales le long de la voiture ; la livrée,
+//! les lignes de portes et de capot sont peintes dans une texture projetée de côté
+//! (moitié haute) et de dessus (moitié basse).
+
+use crate::Quality;
+use crate::camera::CameraRig;
+use crate::shape::{Shape, sample};
+use crate::stage::{Stage, Tick};
+use crate::vehicle::{AXLE_FRONT, AXLE_REAR, WHEEL_RADIUS, wheel_mount};
+use bevy::asset::RenderAssetUsages;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+#[derive(Component)]
+struct CarBody;
+
+/// Moyeu : suit la suspension et le braquage.
+#[derive(Component)]
+struct Hub(usize);
+
+/// Partie tournante d'une roue.
+#[derive(Component)]
+struct Spinner(usize);
+
+/// Bras et amortisseur, étirés entre la caisse et le moyeu.
+#[derive(Component)]
+struct Strut {
+    wheel: usize,
+    /// Extrémité côté caisse.
+    anchor: Vec3,
+    /// Extrémité côté moyeu, par rapport au centre de la roue.
+    tip: Vec3,
+}
+
+#[derive(Resource)]
+struct Lamps {
+    brake: Handle<StandardMaterial>,
+    head: Handle<StandardMaterial>,
+}
+
+pub struct CarPlugin;
+
+impl Plugin for CarPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, spawn).add_systems(Update, animate.in_set(Tick::Show));
+    }
+}
+
+/// Avant et arrière de la caisse.
+const NOSE: f32 = -1.98;
+const TAIL: f32 = 1.96;
+const ARCH: f32 = 0.415;
+
+/// Hauteur du capot, de la ceinture de caisse puis du hayon.
+const DECK: [(f32, f32); 9] = [
+    (NOSE, 0.05),
+    (-1.93, 0.17),
+    (-1.80, 0.245),
+    (-1.40, 0.31),
+    (-0.78, 0.40),
+    (0.40, 0.43),
+    (1.55, 0.47),
+    (1.88, 0.44),
+    (TAIL, 0.34),
+];
+const HALF_WIDTH: [(f32, f32); 9] = [
+    (NOSE, 0.60),
+    (-1.92, 0.74),
+    (-1.75, 0.83),
+    (-1.24, 0.885),
+    (-0.60, 0.865),
+    (0.50, 0.87),
+    (1.30, 0.895),
+    (1.80, 0.83),
+    (TAIL, 0.72),
+];
+const FLOOR: [(f32, f32); 6] =
+    [(NOSE, -0.19), (-1.80, -0.25), (-1.0, -0.27), (1.1, -0.27), (1.75, -0.20), (TAIL, -0.10)];
+/// Profil du pavillon : pare-brise, toit, lunette.
+const ROOF: [(f32, f32); 9] = [
+    (-0.92, 0.385),
+    (-0.55, 0.62),
+    (-0.18, 0.835),
+    (0.05, 0.895),
+    (0.45, 0.925),
+    (0.95, 0.905),
+    (1.28, 0.845),
+    (1.60, 0.655),
+    (1.86, 0.44),
+];
+
+fn axle_z(z: f32) -> f32 {
+    if z < 0.0 { -AXLE_FRONT } else { AXLE_REAR }
+}
+
+/// Centre des roues au repos, dans le repère de la caisse.
+const HUB_Y: f32 = -0.17;
+
+fn spawn(
+    mut commands: Commands,
+    quality: Res<Quality>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let paint = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(livery())),
+        perceptual_roughness: 0.38,
+        reflectance: 0.5,
+        clearcoat: if *quality > Quality::Low { 0.8 } else { 0.0 },
+        clearcoat_perceptual_roughness: 0.12,
+        ..default()
+    });
+    let mut plain = |color: Color, roughness: f32, metallic: f32| {
+        materials.add(StandardMaterial {
+            base_color: color,
+            perceptual_roughness: roughness,
+            metallic,
+            ..default()
+        })
+    };
+    let glass = plain(Color::srgb(0.05, 0.065, 0.075), 0.08, 0.0);
+    let black = plain(Color::srgb(0.045, 0.045, 0.05), 0.65, 0.0);
+    let rubber = plain(Color::srgb(0.06, 0.06, 0.062), 0.92, 0.0);
+    let rim = plain(Color::srgb(0.86, 0.86, 0.84), 0.35, 0.1);
+    let steel = plain(Color::srgb(0.55, 0.55, 0.57), 0.35, 0.9);
+    let accent = plain(Color::srgb(0.93, 0.40, 0.07), 0.45, 0.0);
+    let mut lamp = |color: Color| {
+        materials.add(StandardMaterial {
+            base_color: color,
+            perceptual_roughness: 0.15,
+            emissive_exposure_weight: 1.0,
+            ..default()
+        })
+    };
+    let brake = lamp(Color::srgb(0.45, 0.02, 0.02));
+    let head = lamp(Color::srgb(0.92, 0.93, 0.95));
+    commands.insert_resource(Lamps { brake: brake.clone(), head: head.clone() });
+
+    let body = commands.spawn((CarBody, Transform::default(), Visibility::Hidden)).id();
+    let cabin = cabin();
+    let parts = [
+        (hull(), paint.clone()),
+        (cabin.0, paint.clone()),
+        (cabin.1, glass),
+        (trim(), black.clone()),
+        (wing(), black.clone()),
+        (accents(), accent),
+        (headlights(), head),
+        (taillights(), brake),
+        (exhaust(), steel.clone()),
+    ];
+    for (mesh, material) in parts {
+        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), ChildOf(body)));
+    }
+
+    let (tyre, wheel_rim, disc) = wheel();
+    let (tyre, wheel_rim, disc) = (meshes.add(tyre), meshes.add(wheel_rim), meshes.add(disc));
+    let mut unit = Shape::default();
+    unit.rod(Vec3::ZERO, Vec3::X, 1.0);
+    let unit = meshes.add(unit.build());
+    for i in 0..4 {
+        let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let hub = commands
+            .spawn((Hub(i), Transform::default(), Visibility::default(), ChildOf(body)))
+            .id();
+        // Le voile de la jante regarde l'extérieur.
+        let outward = Transform::from_scale(Vec3::ONE)
+            .with_rotation(Quat::from_rotation_y(if side < 0.0 { std::f32::consts::PI } else { 0.0 }));
+        let spinner =
+            commands.spawn((Spinner(i), Transform::default(), Visibility::default(), ChildOf(hub))).id();
+        let flip = commands.spawn((outward, Visibility::default(), ChildOf(spinner))).id();
+        for (mesh, material) in [(&tyre, &rubber), (&wheel_rim, &rim), (&disc, &steel)] {
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                ChildOf(flip),
+            ));
+        }
+        let m = wheel_mount(i);
+        let struts = [
+            (vec3(m.x - side * 0.22, 0.32, m.z), vec3(-side * 0.17, 0.05, 0.0), 0.035, &steel),
+            (vec3(side * 0.34, -0.19, m.z - 0.12), vec3(-side * 0.10, -0.08, 0.0), 0.022, &black),
+            (vec3(side * 0.34, -0.19, m.z + 0.14), vec3(-side * 0.10, -0.08, 0.0), 0.022, &black),
+        ];
+        for (anchor, tip, radius, material) in struts {
+            commands.spawn((
+                Strut { wheel: i, anchor, tip },
+                Transform::from_scale(vec3(1.0, radius, radius)),
+                Mesh3d(unit.clone()),
+                MeshMaterial3d(material.clone()),
+                ChildOf(body),
+            ));
+        }
+    }
+}
+
+type Moving<'w, 's, T> = Query<'w, 's, (&'static T, &'static mut Transform)>;
+
+fn animate(
+    stage: Res<Stage>,
+    rig: Res<CameraRig>,
+    lamps: Res<Lamps>,
+    body: Single<(&mut Transform, &mut Visibility), With<CarBody>>,
+    mut wheels: ParamSet<(
+        Query<(&Hub, &mut Transform), Without<CarBody>>,
+        Query<(&Spinner, &mut Transform), Without<CarBody>>,
+        Query<(&Strut, &mut Transform), Without<CarBody>>,
+    )>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut braking: Local<Option<bool>>,
+) {
+    let car = &stage.car;
+    let (mut transform, mut visible) = body.into_inner();
+    *transform = Transform { translation: car.visual_pos(), rotation: car.rot, scale: Vec3::ONE };
+    visible.set_if_neq(if rig.is_onboard() { Visibility::Hidden } else { Visibility::Inherited });
+
+    let hub = |i: usize| wheel_mount(i) - Vec3::Y * car.wheels[i].length;
+    for (Hub(i), mut t) in &mut wheels.p0() {
+        t.translation = hub(*i);
+        t.rotation = if *i < 2 { Quat::from_rotation_y(-car.steer_angle) } else { Quat::IDENTITY };
+    }
+    for (Spinner(i), mut t) in &mut wheels.p1() {
+        t.rotation = Quat::from_rotation_x(-car.wheels[*i].angle);
+    }
+    for (strut, mut t) in &mut wheels.p2() {
+        let d = hub(strut.wheel) + strut.tip - strut.anchor;
+        t.translation = strut.anchor;
+        t.rotation = Quat::from_rotation_arc(Vec3::X, d.normalize_or(Vec3::X));
+        t.scale.x = d.length();
+    }
+
+    let on = stage.controls.brake > 0.05 && car.gear > 0;
+    if *braking != Some(on) {
+        *braking = Some(on);
+        if let Some(mut m) = materials.get_mut(&lamps.brake) {
+            m.emissive = LinearRgba::rgb(if on { 9.0 } else { 0.5 }, 0.03, 0.02);
+        }
+        if let Some(mut m) = materials.get_mut(&lamps.head) {
+            m.emissive = LinearRgba::rgb(1.6, 1.6, 1.45);
+        }
+    }
+}
+
+/// Projection latérale (moitié haute) ou zénithale (moitié basse) de la livrée.
+fn side_uv(p: Vec3) -> Vec2 {
+    vec2((p.z + 2.1) / 4.2, 0.5 * (1.0 - (p.y + 0.35) / 1.4))
+}
+
+fn top_uv(p: Vec3) -> Vec2 {
+    vec2((p.z + 2.1) / 4.2, 0.5 + 0.5 * (p.x + 1.0) / 2.0)
+}
+
+fn stations(from: f32, to: f32, n: usize) -> Vec<f32> {
+    (0..=n).map(|i| from + (to - from) * i as f32 / n as f32).collect()
+}
+
+/// Coque inférieure : flancs avec passages de roue, capot, faces avant et arrière.
+fn hull() -> Mesh {
+    let zs = stations(NOSE, TAIL, 110);
+    // Galbe du flanc droit, du bas de caisse à l'épaule : (hauteur, largeur) relatives.
+    let flank = [(0.0, 0.93), (0.12, 0.975), (0.35, 0.995), (0.62, 1.0), (0.85, 0.972), (1.0, 0.90)];
+    let rows = 26;
+    let side: Vec<Vec<Vec3>> = zs
+        .iter()
+        .map(|&z| {
+            let (w, low, top) = (sample(&HALF_WIDTH, z), sample(&FLOOR, z), sample(&DECK, z) - 0.035);
+            (0..=rows)
+                .map(|j| {
+                    let v = j as f32 / rows as f32;
+                    let mut p = vec3(w * sample(&flank, v), low + (top - low) * v, z);
+                    // Élargisseur au-dessus des roues, puis bord calé sur l'arche.
+                    let center = vec2(axle_z(z), HUB_Y);
+                    let d = vec2(p.z, p.y) - center;
+                    let r = d.length();
+                    let bulge = (1.0 - ((r - ARCH) / 0.16).clamp(0.0, 1.0)).powi(2);
+                    p.x += 0.045 * bulge;
+                    if r < ARCH {
+                        let e = center + d.normalize_or(Vec2::Y) * ARCH;
+                        (p.z, p.y) = (e.x, e.y);
+                    }
+                    p
+                })
+                .collect()
+        })
+        .collect();
+    let inside = |i: usize, j: usize| {
+        let z = 0.5 * (zs[i] + zs[i + 1]);
+        let (low, top) = (sample(&FLOOR, z), sample(&DECK, z) - 0.035);
+        let y = low + (top - low) * (j as f32 + 0.5) / rows as f32;
+        vec2(z - axle_z(z), y - HUB_Y).length() < ARCH - 0.012
+    };
+    let mut shape = Shape::default();
+    shape.grid(&side, side_uv, |i, j| !inside(i, j));
+
+    // Capot et haut de caisse, raccordés à l'épaule.
+    let deck: Vec<Vec<Vec3>> = zs
+        .iter()
+        .zip(&side)
+        .map(|(&z, flank)| {
+            let edge = flank[rows];
+            let top = sample(&DECK, z);
+            (0..=10)
+                .map(|j| {
+                    let v = j as f32 / 10.0;
+                    let x = edge.x * (1.0 - v);
+                    let rise = (1.0 - (1.0 - v).powi(4)).max(0.0);
+                    // Léger bombé, et arêtes de capot vers les ailes.
+                    let crease = 0.012 * (1.0 - ((x - 0.55) / 0.10).abs()).max(0.0);
+                    vec3(x, edge.y + (top - edge.y) * rise + 0.018 * v + crease, z)
+                })
+                .collect()
+        })
+        .collect();
+    shape.grid(&deck, top_uv, |_, _| true);
+
+    // Faces avant et arrière, bombées.
+    for (end, bulge) in [(0, -0.05), (zs.len() - 1, 0.04)] {
+        let mut outline = side[end].clone();
+        outline.extend(deck[end].iter().skip(1));
+        let mut cap: Vec<Vec<Vec3>> = (0..=5)
+            .map(|k| {
+                let t = k as f32 / 5.0;
+                outline
+                    .iter()
+                    .map(|p| vec3(p.x * (1.0 - t), p.y, p.z + bulge * (1.0 - (1.0 - t).powi(2))))
+                    .collect()
+            })
+            .collect();
+        if end == 0 {
+            cap.reverse();
+        }
+        shape.grid(&cap, |p| vec2(side_uv(p).x, 0.02 + 0.3 * side_uv(p).y), |_, _| true);
+    }
+    shape.mirror();
+    shape.build()
+}
+
+/// Pavillon : `(tôle, vitrages)`.
+fn cabin() -> (Mesh, Mesh) {
+    // Stations calées sur les montants pour que les vitres aient des bords francs.
+    let marks = [-0.92, -0.86, -0.24, -0.16, 0.36, 0.46, 1.05, 1.16, 1.36, 1.44, 1.78, 1.86];
+    let mut zs = vec![marks[0]];
+    let mut zone = Vec::new();
+    for (k, w) in marks.windows(2).enumerate() {
+        let n = ((w[1] - w[0]) / 0.045).ceil() as usize;
+        zs.extend(stations(w[0], w[1], n).into_iter().skip(1));
+        zone.extend(std::iter::repeat_n(k, n));
+    }
+    // Hauteurs relatives du flanc ; les bornes 2 et 6 cernent les vitres latérales.
+    let heights = [0.0, 0.06, 0.14, 0.35, 0.56, 0.74, 0.86, 0.95, 1.0];
+    let section: Vec<Vec<Vec3>> = zs
+        .iter()
+        .map(|&z| {
+            let base = sample(&DECK, z) - 0.03;
+            let top = sample(&ROOF, z).max(base + 0.01);
+            let full = ((top - base) / 0.50).clamp(0.0, 1.0);
+            let belt = sample(&HALF_WIDTH, z) * 0.885;
+            let roof = belt - 0.17 * full;
+            let mut ring: Vec<Vec3> = heights
+                .iter()
+                .map(|&v| {
+                    let inset = (belt - roof) * v.powf(1.25) + 0.05 * full * v.powi(8);
+                    vec3(belt - inset, base + (top - 0.02 - base) * v, z)
+                })
+                .collect();
+            let edge = ring[heights.len() - 1];
+            for v in [0.10, 0.22, 0.45, 0.7, 1.0f32] {
+                let rise = 0.02 + 0.022 * full;
+                ring.push(vec3(edge.x * (1.0 - v), edge.y + rise * (1.0 - (1.0 - v).powi(3)), z));
+            }
+            ring
+        })
+        .collect();
+    let is_glass = |i: usize, j: usize| {
+        let side_window = matches!(zone[i], 3 | 5) && (2..6).contains(&j);
+        let quarter = zone[i] == 7 && (2..5).contains(&j);
+        let screen = matches!(zone[i], 1 | 9) && j >= 9;
+        side_window || quarter || screen
+    };
+    let make = |glass: bool| {
+        let mut shape = Shape::default();
+        let uv = |p: Vec3| {
+            if p.y > sample(&ROOF, p.z) - 0.06 || p.z < -0.2 { top_uv(p) } else { side_uv(p) }
+        };
+        shape.grid(&section, uv, |i, j| is_glass(i, j) == glass);
+        shape.mirror();
+        shape.build()
+    };
+    (make(false), make(true))
+}
+
+/// Pièces noires : calandre, bouclier, passages de roue, bas de caisse, rétroviseurs,
+/// bavettes, prise d'air de toit, plancher.
+fn trim() -> Mesh {
+    let mut s = Shape::default();
+    let at = Transform::from_xyz;
+    s.block(at(0.0, -0.075, -1.985), vec3(0.46, 0.055, 0.05));
+    s.block(at(0.0, 0.055, -1.985), vec3(0.30, 0.028, 0.05));
+    s.block(at(0.0, -0.225, -1.93), vec3(0.72, 0.018, 0.14));
+    s.block(at(0.0, -0.10, 1.95), vec3(0.62, 0.075, 0.045));
+    s.block(at(0.0, -0.23, 0.0), vec3(0.62, 0.03, 1.70));
+    for side in [-1.0f32, 1.0] {
+        s.block(at(side * 0.845, -0.255, 0.03), vec3(0.035, 0.03, 0.80));
+        s.block(at(side * 0.955, 0.475, -0.40), vec3(0.075, 0.05, 0.035));
+        s.block(at(side * 0.86, 0.44, -0.40), vec3(0.05, 0.012, 0.018));
+        for z in [-AXLE_FRONT, AXLE_REAR] {
+            // Puits de roue.
+            let rotation = if side < 0.0 { Quat::from_rotation_y(std::f32::consts::PI) } else { Quat::IDENTITY };
+            let well = Transform { translation: vec3(side * 0.48, HUB_Y, z), rotation, scale: Vec3::ONE };
+            s.lathe(well, &[(0.40, ARCH + 0.01), (0.0, ARCH + 0.01), (0.0, 0.0)], 28);
+            s.block(at(side * 0.80, -0.27, z + 0.44), vec3(0.11, 0.13, 0.008));
+        }
+    }
+    s.block(
+        Transform::from_xyz(0.0, 0.965, 0.10).with_rotation(Quat::from_rotation_x(0.10)),
+        vec3(0.15, 0.035, 0.16),
+    );
+    s.build()
+}
+
+fn wing() -> Mesh {
+    let mut s = Shape::default();
+    for side in [-1.0f32, 1.0] {
+        s.block(Transform::from_xyz(side * 0.72, 0.90, 1.70), vec3(0.012, 0.13, 0.20));
+        s.block(
+            Transform::from_xyz(side * 0.40, 0.84, 1.58).with_rotation(Quat::from_rotation_x(0.5)),
+            vec3(0.014, 0.13, 0.07),
+        );
+    }
+    let blade = |y: f32, z: f32, pitch: f32, chord: f32| {
+        (Transform::from_xyz(0.0, y, z).with_rotation(Quat::from_rotation_x(pitch)), vec3(0.71, 0.011, chord))
+    };
+    for (t, h) in [blade(0.955, 1.68, 0.16, 0.15), blade(1.015, 1.86, 0.42, 0.06)] {
+        s.block(t, h);
+    }
+    s.build()
+}
+
+fn accents() -> Mesh {
+    let mut s = Shape::default();
+    for side in [-1.0f32, 1.0] {
+        s.block(Transform::from_xyz(side * 0.955, 0.475, -0.438), vec3(0.077, 0.052, 0.004));
+        // Crochets de remorquage.
+        s.block(Transform::from_xyz(side * 0.50, -0.17, -2.03), vec3(0.018, 0.03, 0.03));
+    }
+    s.block(Transform::from_xyz(0.0, 1.028, 1.915), vec3(0.71, 0.013, 0.008));
+    s.build()
+}
+
+/// Optiques affleurantes, découpées dans la surface de la coque.
+fn headlights() -> Mesh {
+    patch(-1.955, -1.72, 0.40, 0.74, 0.012)
+}
+
+fn patch(from: f32, to: f32, inner: f32, outer: f32, lift: f32) -> Mesh {
+    let mut shape = Shape::default();
+    let points: Vec<Vec<Vec3>> = stations(from, to, 10)
+        .into_iter()
+        .map(|z| {
+            let w = sample(&HALF_WIDTH, z) * 0.90;
+            let (edge, top) = (sample(&DECK, z) - 0.035, sample(&DECK, z));
+            (0..=8)
+                .map(|j| {
+                    let t = j as f32 / 8.0;
+                    let x = (outer + (inner - outer) * t).min(w);
+                    let v = 1.0 - x / w;
+                    vec3(x, edge + (top - edge) * (1.0 - (1.0 - v).powi(4)) + 0.018 * v + lift, z - lift)
+                })
+                .collect()
+        })
+        .collect();
+    shape.grid(&points, |_| Vec2::ZERO, |_, _| true);
+    shape.mirror();
+    shape.build()
+}
+
+fn taillights() -> Mesh {
+    let mut s = Shape::default();
+    for side in [-1.0f32, 1.0] {
+        let turn = Quat::from_rotation_y(side * 0.35);
+        s.block(
+            Transform::from_xyz(side * 0.63, 0.21, 1.955).with_rotation(turn),
+            vec3(0.10, 0.075, 0.035),
+        );
+    }
+    s.build()
+}
+
+fn exhaust() -> Mesh {
+    let mut s = Shape::default();
+    let at = Transform::from_xyz(0.34, -0.17, 1.86)
+        .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2));
+    s.lathe(at, &[(0.0, 0.0), (0.0, 0.05), (0.19, 0.05), (0.19, 0.040), (0.05, 0.040)], 18);
+    s.build()
+}
+
+/// Roue vue de droite : `(pneu, jante, disque)`, l'extérieur vers +X.
+fn wheel() -> (Mesh, Mesh, Mesh) {
+    let r = WHEEL_RADIUS;
+    let id = Transform::default();
+    let mut tyre = Shape::default();
+    tyre.lathe(
+        id,
+        &[
+            (-0.10, 0.215),
+            (-0.112, 0.25),
+            (-0.106, r - 0.022),
+            (-0.085, r - 0.004),
+            (-0.03, r),
+            (0.03, r),
+            (0.085, r - 0.004),
+            (0.106, r - 0.022),
+            (0.112, 0.25),
+            (0.10, 0.215),
+        ],
+        40,
+    );
+    // Pavés de la bande de roulement.
+    for k in 0..40 {
+        let a = k as f32 / 40.0 * std::f32::consts::TAU;
+        let turn = Quat::from_rotation_x(a);
+        let x = if k % 2 == 0 { 0.055 } else { -0.055 };
+        let t = Transform::from_translation(turn * vec3(x, r, 0.0)).with_rotation(turn);
+        tyre.block(t, vec3(0.042, 0.006, 0.016));
+    }
+    let mut rim = Shape::default();
+    rim.lathe(
+        id,
+        &[(-0.10, 0.20), (-0.10, 0.217), (0.10, 0.217), (0.104, 0.208), (0.098, 0.196), (-0.08, 0.186)],
+        36,
+    );
+    for k in 0..8 {
+        let turn = Quat::from_rotation_x(k as f32 / 8.0 * std::f32::consts::TAU);
+        let t = Transform::from_translation(turn * vec3(0.066, 0.115, 0.0))
+            .with_rotation(turn * Quat::from_rotation_z(-0.10));
+        rim.block(t, vec3(0.012, 0.088, 0.019));
+    }
+    rim.lathe(id, &[(0.0, 0.055), (0.072, 0.055), (0.082, 0.04), (0.082, 0.0)], 20);
+    let mut disc = Shape::default();
+    disc.lathe(id, &[(-0.01, 0.0), (-0.01, 0.155), (0.012, 0.155), (0.012, 0.0)], 32);
+    (tyre.build(), rim.build(), disc.build())
+}
+
+const LIVERY_W: u32 = 1024;
+const LIVERY_H: u32 = 1024;
+
+/// Livrée fictive : blanc cassé, bas bleu pétrole, bandes orange obliques, numéro 28.
+fn livery() -> Image {
+    let white = Vec3::new(0.90, 0.90, 0.87);
+    let petrol = Vec3::new(0.035, 0.19, 0.26);
+    let orange = Vec3::new(0.93, 0.40, 0.07);
+    let seam = Vec3::new(0.02, 0.02, 0.025);
+    let mut data = Vec::with_capacity((LIVERY_W * LIVERY_H * 4) as usize);
+    // Trait d'épaisseur `w` (m), adouci sur un texel.
+    let line = |d: f32, w: f32| (1.0 - (d.abs() - w) / 0.004).clamp(0.0, 1.0);
+    let step = |d: f32| (d / 0.004 + 0.5).clamp(0.0, 1.0);
+    for py in 0..LIVERY_H {
+        let v = (py as f32 + 0.5) / LIVERY_H as f32;
+        for px in 0..LIVERY_W {
+            let z = (px as f32 + 0.5) / LIVERY_W as f32 * 4.2 - 2.1;
+            let mut c;
+            if v < 0.5 {
+                let y = (1.0 - v * 2.0) * 1.4 - 0.35;
+                // La vague de couleur monte vers l'arrière.
+                let wave = 0.02 + 0.30 * ((z + 1.0) / 2.6).clamp(0.0, 1.0).powi(2);
+                c = white.lerp(petrol, step(wave - y));
+                c = c.lerp(orange, line(y - wave - 0.035, 0.018));
+                let slash = z + 0.55 * y;
+                for s in [-1.02, -0.93] {
+                    c = c.lerp(orange, line(slash - s, 0.022) * step(y - wave));
+                }
+                let door = (-0.27..0.42).contains(&y);
+                if door {
+                    for s in [-0.60, 0.42, 1.02] {
+                        let bow = 0.03 * (y - 0.1);
+                        c = c.lerp(seam, line(z - s + bow, 0.0035));
+                    }
+                }
+                if (-0.60..1.02).contains(&z) {
+                    c = c.lerp(seam, line(y + 0.235, 0.0035));
+                }
+                c = c.lerp(seam, line(z - 0.33, 0.055) * line(y - 0.33, 0.012));
+                // Plaque de portière.
+                let (cz, cy) = (-0.10, 0.13);
+                let plate = ((z - cz).abs() - 0.25).max((y - cy).abs() - 0.15);
+                c = c.lerp(Vec3::ONE * 0.95, step(-plate));
+                c = c.lerp(seam, line(plate, 0.004));
+                c = c.lerp(seam, step(number(((z - cz) / 0.25, (y - cy) / 0.15))));
+            } else {
+                let x = (v * 2.0 - 1.0) * 2.0 - 1.0;
+                c = white;
+                let bands = (x.abs() - 0.17).abs();
+                c = c.lerp(petrol, line(bands, 0.075));
+                c = c.lerp(orange, line(bands - 0.095, 0.010));
+                // Contour du capot et du hayon.
+                if z < -0.82 {
+                    let hood = (x.abs() - 0.66).max(-1.76 - z);
+                    c = c.lerp(seam, line(hood, 0.0035));
+                    for side in [-1.0f32, 1.0] {
+                        let vent = ((x - side * 0.36).abs() - 0.07).max((z + 1.18).abs() - 0.10);
+                        let slat = ((z + 1.18) * 90.0).sin();
+                        c = c.lerp(seam, step(-vent) * if slat > -0.3 { 1.0 } else { 0.35 });
+                    }
+                }
+            }
+            let srgb = (c * 255.0).round();
+            data.extend([srgb.x as u8, srgb.y as u8, srgb.z as u8, 255]);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d { width: LIVERY_W, height: LIVERY_H, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = bevy::image::ImageSampler::linear();
+    image
+}
+
+/// Distance signée (positive à l'intérieur) au nombre 28, repère de −1 à 1.
+fn number((x, y): (f32, f32)) -> f32 {
+    const SEGMENTS: [[(f32, f32); 2]; 7] = [
+        [(-1.0, 1.0), (1.0, 1.0)],
+        [(1.0, 1.0), (1.0, 0.0)],
+        [(1.0, 0.0), (1.0, -1.0)],
+        [(-1.0, -1.0), (1.0, -1.0)],
+        [(-1.0, -1.0), (-1.0, 0.0)],
+        [(-1.0, 0.0), (-1.0, 1.0)],
+        [(-1.0, 0.0), (1.0, 0.0)],
+    ];
+    let digit = |x: f32, on: &[usize]| {
+        // Chiffres légèrement inclinés, dans un gabarit de 0,16 × 0,11 m.
+        let p = vec2((x - 0.12 * y) * 0.25, y * 0.15);
+        on.iter()
+            .map(|&k| {
+                let [a, b] = SEGMENTS[k].map(|(u, v)| vec2(u * 0.05, v * 0.09));
+                let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+                0.017 - p.distance(a + (b - a) * t)
+            })
+            .fold(f32::MIN, f32::max)
+    };
+    digit(x + 0.38, &[0, 1, 6, 4, 3]).max(digit(x - 0.38, &[0, 1, 2, 3, 4, 5, 6]))
+}
