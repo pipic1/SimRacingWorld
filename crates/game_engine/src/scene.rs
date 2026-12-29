@@ -290,6 +290,8 @@ fn material(id: MaterialId, set: TextureSet, images: &mut Assets<Image>) -> Stan
         // Lumière qui traverse les feuilles à contre-jour.
         m.diffuse_transmission = 0.35;
         m.reflectance = 0.25;
+        // Compense l'ombre propre d'un feuillage réduit à quelques facettes.
+        m.base_color = Color::linear_rgb(1.35, 1.35, 1.35);
     }
     if id == MaterialId::Water {
         m.reflectance = 0.6;

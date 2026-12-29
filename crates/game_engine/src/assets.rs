@@ -74,15 +74,11 @@ pub fn textures(source: PbrTextures, cutout: bool, normal: bool, anisotropy: u16
     }
 }
 
-/// Images du panorama ; `skip` premiers niveaux écartés pour les petites machines.
-pub fn backdrop(source: &Backdrop, skip: u32, normal: bool) -> (Image, Option<Image>) {
+/// Images du panorama : l'azimut se raccorde, le rayon est borné.
+pub fn backdrop(source: &Backdrop, normal: bool) -> (Image, Option<Image>) {
     let make = |data: &[u8], kind: Mip, format: TextureFormat| {
-        let [w, h] = source.texture_size;
-        let skip = skip.min(w.min(h).ilog2());
-        let mut mips = mip_chain(data.to_vec(), [w, h], kind);
-        let dropped: u32 = (0..skip).map(|k| (w >> k) * (h >> k) * 4).sum();
-        mips.drain(..dropped as usize);
-        let mut image = image([w >> skip, h >> skip], mips, format, 8);
+        let size = source.texture_size;
+        let mut image = image(size, mip_chain(data.to_vec(), size, kind), format, 8);
         if let ImageSampler::Descriptor(d) = &mut image.sampler {
             d.address_mode_v = ImageAddressMode::ClampToEdge;
         }

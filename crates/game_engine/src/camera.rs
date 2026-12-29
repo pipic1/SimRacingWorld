@@ -118,9 +118,9 @@ impl CameraRig {
                 let current = self.transform.forward();
                 let current = Vec3::new(current.x, 0.0, current.z).normalize_or(flat);
                 let dir = current.lerp(flat, blend(5.5)).normalize_or(flat);
-                let back = 5.9 + 0.022 * speed;
+                let back = 6.1 + 0.022 * speed;
                 let slope = fwd.y.clamp(-0.4, 0.4);
-                let mut eye = pos - dir * back + Vec3::Y * (1.95 - 0.75 * slope * back);
+                let mut eye = pos - dir * back + Vec3::Y * (1.70 - 0.75 * slope * back);
                 let lag = blend(12.0);
                 eye.y = self.transform.translation.y + (eye.y - self.transform.translation.y) * lag;
                 // Marge au-dessus du sol sur tout le trajet caméra-voiture.

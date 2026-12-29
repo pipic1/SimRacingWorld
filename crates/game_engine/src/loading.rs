@@ -176,9 +176,16 @@ fn build(
     texture_seed: &mut Option<u64>,
 ) -> Result<Built, String> {
     let begin = Instant::now();
+    let options = world_gen::Options {
+        backdrop_texture: match quality {
+            Quality::Low => [2048, 512],
+            Quality::Medium => [4096, 1024],
+            Quality::High => world_gen::Options::default().backdrop_texture,
+        },
+    };
     // La génération traite des données externes : une panique ne doit pas tuer la
     // surveillance du fichier.
-    let mut world = std::panic::catch_unwind(|| world_gen::generate(&project))
+    let mut world = std::panic::catch_unwind(|| world_gen::generate_with(&project, &options))
         .map_err(|_| "échec interne de la génération".to_owned())?
         .map_err(|e| e.to_string())?;
     let generated = begin.elapsed();
@@ -301,12 +308,7 @@ fn horizon(source: &Backdrop, eye: Vec3, air: &Air, quality: Quality) -> Horizon
             (mesh, aabb, origin)
         })
         .collect();
-    let skip = match quality {
-        Quality::Low => 2,
-        Quality::Medium => 1,
-        Quality::High => 0,
-    };
-    let (albedo, normal) = assets::backdrop(source, skip, detailed);
+    let (albedo, normal) = assets::backdrop(source, detailed);
     Horizon { sectors, albedo, normal, airlight: airlight(source, eye, air) }
 }
 

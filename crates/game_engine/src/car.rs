@@ -81,7 +81,10 @@ const HALF_WIDTH: [(f32, f32); 9] = [
     (TAIL, 0.72),
 ];
 const FLOOR: [(f32, f32); 6] =
-    [(NOSE, -0.19), (-1.80, -0.25), (-1.0, -0.27), (1.1, -0.27), (1.75, -0.20), (TAIL, -0.10)];
+    [(NOSE, -0.19), (-1.80, -0.25), (-1.0, -0.27), (1.1, -0.27), (1.62, -0.18), (TAIL, -0.04)];
+/// Galbe du flanc, du bas de caisse à l'épaule : (hauteur, largeur) relatives.
+const FLANK: [(f32, f32); 6] =
+    [(0.0, 0.93), (0.12, 0.975), (0.35, 0.995), (0.62, 1.0), (0.85, 0.972), (1.0, 0.90)];
 /// Profil du pavillon : pare-brise, toit, lunette.
 const ROOF: [(f32, f32); 9] = [
     (-0.92, 0.385),
@@ -117,6 +120,11 @@ fn spawn(
         clearcoat_perceptual_roughness: 0.12,
         ..default()
     });
+    let plate = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(plate_image())),
+        perceptual_roughness: 0.5,
+        ..default()
+    });
     let mut plain = |color: Color, roughness: f32, metallic: f32| {
         materials.add(StandardMaterial {
             base_color: color,
@@ -126,7 +134,7 @@ fn spawn(
         })
     };
     let glass = plain(Color::srgb(0.05, 0.065, 0.075), 0.08, 0.0);
-    let black = plain(Color::srgb(0.10, 0.10, 0.11), 0.6, 0.0);
+    let black = plain(Color::srgb(0.055, 0.057, 0.065), 0.75, 0.0);
     let rubber = plain(Color::srgb(0.06, 0.06, 0.062), 0.92, 0.0);
     let rim = plain(Color::srgb(0.86, 0.86, 0.84), 0.35, 0.1);
     let steel = plain(Color::srgb(0.55, 0.55, 0.57), 0.35, 0.9);
@@ -147,6 +155,7 @@ fn spawn(
     let cabin = cabin();
     let parts = [
         (hull(), paint.clone()),
+        (plates(), plate),
         (cabin.0, paint.clone()),
         (cabin.1, glass),
         (trim(), black.clone()),
@@ -296,8 +305,6 @@ fn stations(from: f32, to: f32, n: usize) -> Vec<f32> {
 /// Coque inférieure : flancs avec passages de roue, capot, faces avant et arrière.
 fn hull() -> Mesh {
     let zs = stations(NOSE, TAIL, 110);
-    // Galbe du flanc droit, du bas de caisse à l'épaule : (hauteur, largeur) relatives.
-    let flank = [(0.0, 0.93), (0.12, 0.975), (0.35, 0.995), (0.62, 1.0), (0.85, 0.972), (1.0, 0.90)];
     let rows = 26;
     let side: Vec<Vec<Vec3>> = zs
         .iter()
@@ -306,7 +313,7 @@ fn hull() -> Mesh {
             (0..=rows)
                 .map(|j| {
                     let v = j as f32 / rows as f32;
-                    let mut p = vec3(w * sample(&flank, v), low + (top - low) * v, z);
+                    let mut p = vec3(w * sample(&FLANK, v), low + (top - low) * v, z);
                     // Élargisseur au-dessus des roues, puis bord calé sur l'arche.
                     let center = vec2(axle_z(z), HUB_Y);
                     let d = vec2(p.z, p.y) - center;
@@ -374,6 +381,29 @@ fn hull() -> Mesh {
     shape.build()
 }
 
+/// Plaques de portière : une par côté, pour que le numéro se lise des deux.
+fn plates() -> Mesh {
+    let mut s = Shape::default();
+    for side in [-1.0f32, 1.0] {
+        let points: Vec<Vec<Vec3>> = (0..=8)
+            .map(|i| {
+                (0..=6)
+                    .map(|j| {
+                        let along = side * (i as f32 / 8.0 - 0.5) * 0.52;
+                        let (z, y) = (-0.10 + along, -0.02 + j as f32 / 6.0 * 0.30);
+                        let (low, top) = (sample(&FLOOR, z), sample(&DECK, z) - 0.035);
+                        let x = sample(&HALF_WIDTH, z) * sample(&FLANK, (y - low) / (top - low));
+                        vec3(side * (x + 0.003), y, z)
+                    })
+                    .collect()
+            })
+            .collect();
+        let uv = |p: Vec3| vec2(0.5 - side * (p.z + 0.10) / 0.52, 1.0 - (p.y + 0.02) / 0.30);
+        s.grid(&points, uv, |_, _| true);
+    }
+    s.build()
+}
+
 /// Pavillon : `(tôle, vitrages)`.
 fn cabin() -> (Mesh, Mesh) {
     // Stations calées sur les montants pour que les vitres aient des bords francs.
@@ -435,7 +465,7 @@ fn trim() -> Mesh {
     s.block(at(0.0, -0.075, -1.985), vec3(0.46, 0.055, 0.05));
     s.block(at(0.0, 0.055, -1.985), vec3(0.30, 0.028, 0.05));
     s.block(at(0.0, -0.20, -1.90), vec3(0.72, 0.018, 0.14));
-    s.block(at(0.0, -0.075, 1.95), vec3(0.60, 0.05, 0.045));
+    s.block(at(0.0, -0.02, 1.95), vec3(0.60, 0.045, 0.045));
     s.block(at(0.0, -0.23, 0.0), vec3(0.62, 0.03, 1.70));
     for side in [-1.0f32, 1.0] {
         s.block(at(side * 0.845, -0.255, 0.03), vec3(0.035, 0.03, 0.80));
@@ -447,7 +477,7 @@ fn trim() -> Mesh {
             let well = Transform { translation: vec3(side * 0.48, HUB_Y, z), rotation, scale: Vec3::ONE };
             let profile = [(0.40, ARCH + 0.01), (0.0, ARCH + 0.01), (0.0, 0.0)];
             s.arc(well, &profile, 24, -1.75..1.75);
-            s.block(at(side * 0.80, -0.24, z + 0.42), vec3(0.085, 0.075, 0.008));
+            s.block(at(side * 0.80, -0.21, z + 0.41), vec3(0.085, 0.055, 0.008));
         }
     }
     s.block(
@@ -540,7 +570,7 @@ fn taillights() -> Mesh {
 
 fn exhaust() -> Mesh {
     let mut s = Shape::default();
-    let at = Transform::from_xyz(0.34, -0.17, 1.86)
+    let at = Transform::from_xyz(0.34, -0.12, 1.82)
         .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2));
     s.lathe(at, &[(0.0, 0.0), (0.0, 0.05), (0.19, 0.05), (0.19, 0.040), (0.05, 0.040)], 18);
     s.build()
@@ -615,9 +645,9 @@ fn shade() -> Image {
 const LIVERY_W: u32 = 1024;
 const LIVERY_H: u32 = 1024;
 
-/// Livrée fictive : blanc cassé, bas bleu pétrole, bandes orange obliques, numéro 28.
+/// Livrée fictive : blanc cassé, bas bleu pétrole, bandes orange obliques.
 fn livery() -> Image {
-    let white = Vec3::new(0.80, 0.80, 0.78);
+    let white = Vec3::new(0.74, 0.74, 0.725);
     let petrol = Vec3::new(0.035, 0.19, 0.26);
     let orange = Vec3::new(0.93, 0.40, 0.07);
     let seam = Vec3::new(0.02, 0.02, 0.025);
@@ -651,12 +681,6 @@ fn livery() -> Image {
                     c = c.lerp(seam, line(y + 0.235, 0.0035));
                 }
                 c = c.lerp(seam, line(z - 0.33, 0.055) * line(y - 0.33, 0.012));
-                // Plaque de portière.
-                let (cz, cy) = (-0.10, 0.13);
-                let plate = ((z - cz).abs() - 0.25).max((y - cy).abs() - 0.15);
-                c = c.lerp(Vec3::ONE * 0.95, step(-plate));
-                c = c.lerp(seam, line(plate, 0.004));
-                c = c.lerp(seam, step(number(((z - cz) / 0.25, (y - cy) / 0.15))));
             } else {
                 let x = (v * 2.0 - 1.0) * 2.0 - 1.0;
                 c = white;
@@ -687,6 +711,28 @@ fn livery() -> Image {
     );
     image.sampler = bevy::image::ImageSampler::linear();
     image
+}
+
+fn plate_image() -> Image {
+    let (w, h) = (260u32, 150u32);
+    let data = (0..w * h)
+        .flat_map(|i| {
+            // Repère centré, 0,26 × 0,15 m de demi-taille.
+            let x = ((i % w) as f32 + 0.5) / w as f32 * 2.0 - 1.0;
+            let y = 1.0 - ((i / w) as f32 + 0.5) / h as f32 * 2.0;
+            let edge = ((1.0 - x.abs()) * 0.26).min((1.0 - y.abs()) * 0.15) - 0.007;
+            let ink = (number((x, y)).max(-edge) / 0.002 + 0.5).clamp(0.0, 1.0);
+            let c = ((0.86 - 0.80 * ink) * 255.0) as u8;
+            [c, c, c, 255]
+        })
+        .collect();
+    Image::new(
+        Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
 }
 
 /// Distance signée (positive à l'intérieur) au nombre 28, repère de −1 à 1.
