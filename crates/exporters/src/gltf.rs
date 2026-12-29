@@ -61,10 +61,21 @@ fn write(
             used.insert(m.material);
         }
     }
-    let archetypes: BTreeSet<usize> = selection.batches.iter().map(|(b, _)| b.archetype).collect();
-    for &a in &archetypes {
+    // Modèles utilisés : (archétype, niveau de détail).
+    let mut models = BTreeSet::new();
+    for pick in &selection.picks {
+        let a = pick.batch.archetype;
+        let last = world.archetypes[a].lods.len() - 1;
+        if !pick.near.is_empty() {
+            models.insert((a, opts.lod.min(last)));
+        }
+        if !pick.far.is_empty() {
+            models.insert((a, last));
+        }
+    }
+    for &(a, lod) in &models {
         let arch = &world.archetypes[a];
-        for (material, mesh) in &arch.lods[opts.lod.min(arch.lods.len() - 1)].parts {
+        for (material, mesh) in &arch.lods[lod].parts {
             if common::check(&arch.name, mesh)? {
                 used.insert(*material);
             }
@@ -94,40 +105,49 @@ fn write(
         roots.push(b.add_node(json!({ "name": "world", "children": group })));
     }
 
-    let mut arch_mesh = BTreeMap::new();
-    for a in archetypes {
+    let mut model_mesh = BTreeMap::new();
+    for (a, lod) in models {
         let arch = &world.archetypes[a];
-        let parts = &arch.lods[opts.lod.min(arch.lods.len() - 1)].parts;
-        let parts = parts.iter().filter(|(_, m)| !m.indices.is_empty());
+        let parts = arch.lods[lod].parts.iter().filter(|(_, m)| !m.indices.is_empty());
         if parts.clone().next().is_some() {
-            arch_mesh.insert(a, b.add_mesh(&arch.name, parts.clone().map(|(id, m)| (*id, m))));
+            let name = format!("{}_lod{lod}", arch.name);
+            model_mesh.insert((a, lod), b.add_mesh(&name, parts.clone().map(|(id, m)| (*id, m))));
             report.meshes += 1;
             report.vertices += parts.clone().map(|(_, m)| m.positions.len()).sum::<usize>();
             report.triangles += parts.map(|(_, m)| m.indices.len() / 3).sum::<usize>();
         }
     }
     let mut chunks = Vec::new();
-    for (i, (batch, instances)) in selection.batches.iter().enumerate() {
-        let Some(&mesh) = arch_mesh.get(&batch.archetype) else { continue };
-        let arch = &world.archetypes[batch.archetype].name;
-        let children: Vec<usize> = instances
+    for (i, pick) in selection.picks.iter().enumerate() {
+        let a = pick.batch.archetype;
+        let arch = &world.archetypes[a];
+        let last = arch.lods.len() - 1;
+        let all = pick
+            .near
             .iter()
-            .enumerate()
-            .map(|(k, inst)| {
-                let (s, c) = (inst.yaw * 0.5).sin_cos();
-                b.add_node(json!({
-                    "name": format!("{arch}_{i}_{k}"),
-                    "mesh": mesh,
-                    // Relatif à la case : garde la précision et des nombres courts.
-                    "translation": rounded(sub(inst.pos, batch.center)),
-                    "rotation": [0.0, s, 0.0, c],
-                    "scale": [inst.scale, inst.scale, inst.scale],
-                }))
-            })
-            .collect();
+            .map(|n| (n, opts.lod.min(last)))
+            .chain(pick.far.iter().map(|n| (n, last)));
+        let mut children = Vec::new();
+        for (k, (inst, lod)) in all.enumerate() {
+            let Some(&mesh) = model_mesh.get(&(a, lod)) else { continue };
+            let (s, c) = (inst.yaw * 0.5).sin_cos();
+            children.push(b.add_node(json!({
+                "name": format!("{}_{i}_{k}", arch.name),
+                "mesh": mesh,
+                // Relatif à la case : garde la précision et des nombres courts.
+                "translation": rounded(sub(inst.pos, pick.batch.center)),
+                "rotation": [0.0, s, 0.0, c],
+                "scale": [inst.scale, inst.scale, inst.scale],
+            })));
+        }
+        if children.is_empty() {
+            continue;
+        }
         report.instances += children.len();
         chunks.push(b.add_node(json!({
-            "name": format!("{arch}_{i}"), "translation": batch.center, "children": children,
+            "name": format!("{}_{i}", arch.name),
+            "translation": pick.batch.center,
+            "children": children,
         })));
     }
     if !chunks.is_empty() {
@@ -148,13 +168,7 @@ fn write(
     .collect();
     roots.push(b.add_node(json!({ "name": "markers", "children": markers })));
 
-    if selection.dropped > 0 {
-        report.warnings.push(format!(
-            "{} instances écartées par le plafond de {}",
-            selection.dropped,
-            opts.max_instances.unwrap_or_default()
-        ));
-    }
+    report.warnings.extend(selection.warning());
     let bytes = b.finish(name, attributions, &roots)?;
     common::write_atomic(path, &bytes)?;
     report.bytes = bytes.len() as u64;
@@ -387,7 +401,7 @@ mod tests {
         assert!(doc.as_json().asset.copyright.as_ref().unwrap().contains("OpenStreetMap"));
         assert_eq!(images.len(), 3 * doc.materials().count());
         assert_eq!(doc.nodes().filter(|n| n.mesh().is_some()).count(), world.meshes.len() + 60);
-        assert_eq!(doc.meshes().count(), world.meshes.len() + 1);
+        assert_eq!(doc.meshes().count(), world.meshes.len() + 2);
         assert_eq!(report.instances, 60);
 
         for v in doc.accessors() {
@@ -413,13 +427,11 @@ mod tests {
         // Une instance retrouve sa position monde à travers la hiérarchie.
         let tree = &world.batches[0].instances[0];
         let chunk = doc.nodes().find(|n| n.name() == Some("tree_0")).unwrap();
-        let (c, p) = (
-            chunk.transform().decomposed().0,
-            chunk.children().next().unwrap().transform().decomposed().0,
-        );
-        for k in 0..3 {
-            assert!((c[k] + p[k] - tree.pos[k]).abs() < 2e-3);
-        }
+        let c = chunk.transform().decomposed().0;
+        assert!(chunk.children().any(|n| {
+            let p = n.transform().decomposed().0;
+            (0..3).all(|k| (c[k] + p[k] - tree.pos[k]).abs() < 2e-3)
+        }));
     }
 
     #[test]

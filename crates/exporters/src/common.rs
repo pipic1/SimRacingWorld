@@ -2,6 +2,7 @@
 
 use crate::{ExportError, ExportOptions};
 use image::{ExtendedColorType, ImageEncoder, codecs::png};
+use rayon::prelude::*;
 use std::{fs, path::Path};
 use world_gen::{Archetype, Instance, InstanceBatch, MaterialId, MeshData, World, textures};
 
@@ -39,54 +40,98 @@ pub fn is_vegetation(a: &Archetype) -> bool {
     a.lods.iter().flat_map(|l| &l.parts).any(|(m, _)| m.is_foliage() || *m == MaterialId::Bark)
 }
 
+/// Au-delà de cette distance à l'axe, seul le modèle le plus grossier est utilisé.
+const DETAIL_RANGE: f32 = 60.0;
+/// Portée de la recherche de l'axe : plus loin, l'ordre exact n'a plus d'importance.
+const SEARCH_RANGE: f32 = 250.0;
+
+pub struct Pick<'a> {
+    pub batch: &'a InstanceBatch,
+    /// À portée de vue du pilote : modèle détaillé.
+    pub near: Vec<Instance>,
+    pub far: Vec<Instance>,
+}
+
 pub struct Selection<'a> {
-    pub batches: Vec<(&'a InstanceBatch, Vec<Instance>)>,
+    pub picks: Vec<Pick<'a>>,
     /// Instances écartées par le plafond.
     pub dropped: usize,
 }
 
 /// Applique le plafond d'instances. Le budget est partagé entre archétypes : les
-/// modèles rares (panneaux, bottes de paille) sont gardés, les plus nombreux éclaircis.
+/// modèles rares (panneaux, haies) sont gardés ; des plus nombreux ne restent que
+/// les exemplaires les plus proches de la route.
 pub fn select_instances<'a>(world: &'a World, opts: &ExportOptions) -> Selection<'a> {
-    let batches: Vec<_> = world
+    let batches: Vec<(&InstanceBatch, Vec<f32>)> = world
         .batches
-        .iter()
+        .par_iter()
         .filter(|b| {
             world.archetypes.get(b.archetype).is_some_and(|a| {
                 !a.lods.is_empty() && (opts.include_vegetation || !is_vegetation(a))
             })
         })
+        .map(|b| {
+            let gap = |i: &Instance| {
+                world
+                    .line
+                    .nearest(i.pos[0], i.pos[2], SEARCH_RANGE)
+                    .map_or(f32::INFINITY, |n| n.gap)
+            };
+            (b, b.instances.iter().map(gap).collect())
+        })
         .collect();
-    let mut counts = vec![0usize; world.archetypes.len()];
-    for b in &batches {
-        counts[b.archetype] += b.instances.len();
+
+    let mut gaps = vec![Vec::new(); world.archetypes.len()];
+    for (b, g) in &batches {
+        gaps[b.archetype].extend_from_slice(g);
     }
-    let mut quota = counts.clone();
-    if let Some(cap) = opts.max_instances {
-        let mut order: Vec<usize> = (0..counts.len()).filter(|&i| counts[i] > 0).collect();
-        order.sort_by_key(|&i| counts[i]);
-        let mut left = cap;
-        for (k, &i) in order.iter().enumerate() {
-            quota[i] = counts[i].min(left / (order.len() - k));
-            left -= quota[i];
+    let total: usize = gaps.iter().map(Vec::len).sum();
+    let mut order: Vec<usize> = (0..gaps.len()).filter(|&i| !gaps[i].is_empty()).collect();
+    order.sort_by_key(|&i| gaps[i].len());
+    let mut left = opts.max_instances.unwrap_or(total);
+    // Distance limite par archétype, et nombre d'ex æquo encore admis à cette distance.
+    let mut limits = vec![(f32::INFINITY, 0usize); gaps.len()];
+    for (k, &i) in order.iter().enumerate() {
+        let g = &mut gaps[i];
+        let quota = g.len().min(left / (order.len() - k));
+        left -= quota;
+        limits[i] = if quota == 0 {
+            (f32::NEG_INFINITY, 0)
+        } else {
+            g.sort_by(f32::total_cmp);
+            let limit = g[quota - 1];
+            (limit, quota - g.partition_point(|&d| d < limit))
+        };
+    }
+
+    let mut kept = 0;
+    let mut picks = Vec::new();
+    for (batch, g) in batches {
+        let (limit, ties) = &mut limits[batch.archetype];
+        let mut pick = Pick { batch, near: Vec::new(), far: Vec::new() };
+        for (inst, d) in batch.instances.iter().zip(g) {
+            if d > *limit || (d == *limit && *ties == 0) {
+                continue;
+            }
+            if d == *limit {
+                *ties -= 1;
+            }
+            kept += 1;
+            if d <= DETAIL_RANGE { &mut pick.near } else { &mut pick.far }.push(*inst);
+        }
+        if !(pick.near.is_empty() && pick.far.is_empty()) {
+            picks.push(pick);
         }
     }
-    let mut seen = vec![0usize; counts.len()];
-    let batches = batches
-        .into_iter()
-        .map(|b| {
-            let (n, q) = (counts[b.archetype], quota[b.archetype]);
-            let kept = b.instances.iter().filter(|_| {
-                let i = seen[b.archetype];
-                seen[b.archetype] += 1;
-                (i + 1) * q / n != i * q / n
-            });
-            (b, kept.copied().collect::<Vec<_>>())
+    Selection { picks, dropped: total - kept }
+}
+
+impl Selection<'_> {
+    pub fn warning(&self) -> Option<String> {
+        (self.dropped > 0).then(|| {
+            format!("{} instances éloignées de la route écartées par le plafond", self.dropped)
         })
-        .filter(|(_, kept)| !kept.is_empty())
-        .collect();
-    let dropped = counts.iter().sum::<usize>() - quota.iter().sum::<usize>();
-    Selection { batches, dropped }
+    }
 }
 
 pub struct PngSet {
