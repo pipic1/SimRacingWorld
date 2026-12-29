@@ -7,7 +7,7 @@ use crate::landscape::Climate;
 use crate::map::MapData;
 use crate::noise::{Rng, mix};
 use crate::path::Node;
-use crate::props::{CARS, FANS, FLOWERS, WIRE_HOOKS};
+use crate::props::{CARS, CRAGS, FANS, FLOWERS, WIRE_HOOKS};
 use crate::roadside::{bends, heading};
 use crate::site::Site;
 use crate::terrain::LandCover;
@@ -163,20 +163,24 @@ impl Scenery<'_, '_> {
         rng: &mut Rng,
     ) -> usize {
         let mut placed = 0;
-        let mut k = 0;
+        let (mut k, mut who) = (0, 0);
         while placed < count && k < count {
             k += 1;
-            let node = &nodes[((rng.unit() * nodes.len() as f32) as usize).min(nodes.len() - 1)];
-            let group = 1 + (rng.unit() * 3.6) as usize;
-            let back = offset + 2.6 * rng.unit().powf(1.6);
+            // Répartition régulière le long de la rubalise, presque tous au premier rang.
+            let t = (k as f32 - rng.unit()) / count as f32 * 2.0 % 1.0;
+            let node = &nodes[((t * nodes.len() as f32) as usize).min(nodes.len() - 1)];
+            let group = 1 + (rng.unit() * 2.8) as usize;
+            let back = offset + 2.4 * rng.unit().powi(5);
             for g in 0..group {
-                let l = side * (self.edge(node) + back + rng.range(0.0, 0.5));
+                let l = side * (self.edge(node) + back + rng.range(0.0, 0.22));
                 let along = (g as f32 - group as f32 * 0.5) * 0.62 + rng.range(-0.1, 0.1);
                 let p = plus(self.beside(node, l), node.forward, along);
                 let turn = rng.range(-0.45, 0.45);
                 let d = inward(node, side);
                 let look = [d[0] + node.forward[0] * turn, d[1] + node.forward[1] * turn];
-                let model = FANS[(rng.unit() * FANS.len() as f32) as usize % FANS.len()];
+                // Jamais deux fois de suite le même personnage.
+                who = (who + 1 + (rng.unit() * (FANS.len() - 1) as f32) as usize) % FANS.len();
+                let model = FANS[who];
                 let child = rng.unit() < 0.12 && model != "fan_h";
                 let scale = if child { rng.range(0.62, 0.78) } else { rng.range(0.94, 1.06) };
                 // Les chaises pliantes restent au premier rang, sur du plat.
@@ -372,8 +376,8 @@ impl Scenery<'_, '_> {
             if rail.len() < 3 {
                 continue;
             }
-            let count = 7 + (rng.unit() * 9.0) as usize;
-            self.crowd(span, side, 4.7, count, &mut rng);
+            let count = 12 + (rng.unit() * 10.0) as usize;
+            self.crowd(span, side, 4.35, count, &mut rng);
             for w in rail.windows(2).filter(|w| dist2(w[0], w[1]) < 5.0) {
                 // Clairière : aucun arbre au milieu du public.
                 let d = inward(
@@ -429,6 +433,7 @@ impl Scenery<'_, '_> {
         self.village(map);
         self.pastures(&map.cover);
         self.landmarks(&map.cover);
+        self.outcrops();
         self.wildflowers(&map.cover);
     }
 
@@ -799,6 +804,45 @@ impl Scenery<'_, '_> {
             }
         }
         any
+    }
+
+    /// Barres rocheuses fracturées, à demi enfouies dans les talus amont.
+    fn outcrops(&mut self) {
+        let relief = self.site.relief;
+        let nodes = &relief.main.nodes;
+        let mut rng = Rng::new(mix(relief.project.seed ^ 0x0C7A));
+        for side in [-1.0f32, 1.0] {
+            let mut next = 40.0 * rng.unit();
+            for node in nodes {
+                if node.dist < next {
+                    continue;
+                }
+                next = node.dist + 4.0;
+                let edge = self.edge(node);
+                let bank = self.beside(node, side * (edge + 5.0));
+                let rise = self.site.ground.terrain(bank[0], bank[1]).map_or(0.0, |g| g.height)
+                    - node.pos[1];
+                if rise < 1.3 {
+                    continue;
+                }
+                let count = 1 + (rng.unit() * 3.4) as usize;
+                let mut any = false;
+                for k in 0..count {
+                    let scale = rng.range(0.65, 1.25) * if rise > 2.5 { 1.2 } else { 0.9 };
+                    let p = self.beside(node, side * (edge + 1.7 * scale + rng.range(1.0, 4.5)));
+                    let p = plus(p, node.forward, (k as f32 - 0.5 * count as f32) * 3.1 * scale);
+                    let Some((y, _)) = self.free(p, 1.6 * scale + 0.6, 0.35) else { continue };
+                    let model = CRAGS[(rng.unit() * 3.0) as usize % 3];
+                    let yaw = heading(inward(node, side)) + rng.range(-0.4, 0.4);
+                    self.push(model, p, y - 0.25 * scale, yaw, scale);
+                    self.site.block(p, p, 1.35 * scale);
+                    any = true;
+                }
+                if any {
+                    next = node.dist + 20.0 + 100.0 * rng.unit().powi(2);
+                }
+            }
+        }
     }
 
     /// Taches de fleurs d'une même espèce sur les talus et dans les prés.

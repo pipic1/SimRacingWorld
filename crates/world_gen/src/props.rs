@@ -281,9 +281,12 @@ fn person(o: &Outfit, detail: usize) -> Parts {
     };
     for (s, (elbow, hand)) in [1.0f32, -1.0].into_iter().zip(arms) {
         let at = |p: V3| [p[0] * s, up(p[1]), p[2]];
-        let shoulder = at([0.175, 1.395, 0.0]);
+        let shoulder = at([0.172, 1.385, 0.0]);
         let (elbow, hand) = (at(elbow), at(hand));
-        limb(&mut m, &[(shoulder, 0.060), (elbow, 0.046), (hand, 0.036)], n, o.top);
+        limb(&mut m, &[(shoulder, 0.058), (elbow, 0.046), (hand, 0.036)], n, o.top);
+        if detail == 0 {
+            ball(&mut m, shoulder, [0.063, 0.068, 0.066], n, 3, [0.0, 1.0], o.top);
+        }
         let d = normalize(sub(hand, elbow));
         let tip = add(hand, scale(d, 0.10));
         if detail == 0 {
@@ -735,6 +738,7 @@ pub const FANS: [&str; 12] = [
     "fan_k", "fan_l",
 ];
 pub const CARS: [&str; 4] = ["car_red", "car_grey", "car_blue", "car_white"];
+pub const CRAGS: [&str; 3] = ["crag_a", "crag_b", "crag_c"];
 pub const FLOWERS: [&str; 3] = ["flowers_yellow", "flowers_purple", "flowers_white"];
 
 pub fn library() -> Vec<Model> {
@@ -770,7 +774,7 @@ pub fn library() -> Vec<Model> {
         fan(Pose::Film, [0.32, 0.05, 0.20], dark, 0, blond, (Long, blond), None),
         fan(Pose::Clap, [0.03, 0.26, 0.28], khaki, 3, black, (Hair, black), None),
         fan(Pose::Seated, [0.62, 0.50, 0.25], jean, 0, [0.35; 3], (Cap, [0.65, 0.62, 0.5]), None),
-        fan(Pose::Cheer, [0.03, 0.10, 0.42], jean, 0, brown, (Long, brown), None),
+        fan(Pose::Crossed, [0.03, 0.10, 0.42], jean, 0, brown, (Long, brown), None),
         fan(
             Pose::Relaxed,
             [0.62, 0.60, 0.55],
@@ -804,8 +808,13 @@ pub fn library() -> Vec<Model> {
         // Jamais d'obstacle : le public se tient derrière une rubalise.
         out.push(model(name, lods, None, 1.0));
     };
-    for (name, o) in FANS.iter().zip(&outfits) {
-        crowd(name, o);
+    for (k, (name, mut o)) in FANS.iter().zip(outfits).enumerate() {
+        // Bénévoles en gilet orange mêlés au public.
+        o.vest = matches!(k, 4 | 10 | 11);
+        // Teintes portées, moins vives que des couleurs de peinture.
+        let gray = (o.top[0] + o.top[1] + o.top[2]) / 3.0;
+        o.top = o.top.map(|c| 0.62 * lerp(gray, c, 0.8));
+        crowd(name, &o);
     }
     let mut o =
         fan(Pose::Flag, [0.05, 0.06, 0.09], dark, 0, brown, (Cap, [0.95, 0.35, 0.03]), None);
@@ -851,6 +860,15 @@ pub fn library() -> Vec<Model> {
     let far = vehicle_far([0.97, 1.22, 2.58], 1.25, [-1.5, 2.55], white);
     out.push(model("service_van", vec![(80.0, glb(van)), (450.0, far)], Some((1.05, 2.4)), 0.0));
     for (name, bytes, reach, body, soft) in [
+        (
+            "crag_a",
+            include_bytes!("../assets/models/crag_a.glb").as_slice(),
+            420.0,
+            Some((1.3, 1.6)),
+            0.0,
+        ),
+        ("crag_b", include_bytes!("../assets/models/crag_b.glb"), 420.0, Some((1.2, 2.0)), 0.0),
+        ("crag_c", include_bytes!("../assets/models/crag_c.glb"), 420.0, Some((1.3, 1.1)), 0.0),
         (
             "service_awning",
             include_bytes!("../assets/models/service_awning.glb").as_slice(),
@@ -933,6 +951,14 @@ pub fn library() -> Vec<Model> {
     }
     for model in &mut out {
         for lod in &mut model.archetype.lods {
+            // Roche fraîchement cassée, plus claire que la patine du terrain.
+            for (_, mesh) in lod.parts.iter_mut().filter(|p| p.0 == MaterialId::Rock) {
+                if model.archetype.name.starts_with("crag") {
+                    mesh.colors
+                        .iter_mut()
+                        .for_each(|c| *c = [c[0] * 1.8, c[1] * 1.75, c[2] * 1.7, 1.0]);
+                }
+            }
             lod.parts = plain(std::mem::take(&mut lod.parts));
         }
     }

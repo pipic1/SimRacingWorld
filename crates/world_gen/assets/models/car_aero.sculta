@@ -7,25 +7,27 @@ _sc = loft([
   (-0.10, [(-0.18, 0.92), (0.18, 0.92), (0.15, 1.045), (-0.15, 1.045)]),
   (0.38, [(-0.12, 0.92), (0.12, 0.92), (0.10, 0.955), (-0.10, 0.955)]),
 ]) | rot(90, 0, 0)
-scoop = _sc | mat("white_paint+scoop", color=(0.88, 0.88, 0.86))
+scoop = _sc | mat("white_paint+scoop", color=(0.055, 0.058, 0.066))
 scoop_in = box(0.27, 0.012, 0.070, at=(0, 0.302, 0.985)) | mat("rubber+hole", color=(0.05, 0.05, 0.055))
 
 # Rampe de quatre phares sur le capot
 _px = [-0.33, -0.115, 0.115, 0.33]
 _pod = [cone(0.055, 0.103, 0.15, segs=18) | rot(-90, 0, 0) | move(x, 1.80 - 0.10*abs(x), 0.375) for x in _px]
-pod = union(_pod + [box(0.78, 0.10, 0.10, at=(0, 1.72, 0.36)) , box(0.60, 0.10, 0.12, at=(0, 1.70, 0.29))]) | mat("white_paint+pod", color=(0.035, 0.20, 0.26))
+pod = union(_pod + [box(0.78, 0.10, 0.10, at=(0, 1.72, 0.36)) , box(0.60, 0.10, 0.12, at=(0, 1.70, 0.29))]) | mat("white_paint+pod", color=(0.055, 0.058, 0.066))
 rings = union([torus(0.098, 0.011, segs=18, rings=6) | rot(90, 0, 0) | move(x, 1.876 - 0.10*abs(x), 0.375) for x in _px]) | mat("metal+ring", color=(0.75, 0.75, 0.77))
 lens = union([ellipsoid(0.094, 0.022, 0.094, segs=16) | move(x, 1.872 - 0.10*abs(x), 0.375) for x in _px]) | mat("water+lens", color=(0.92, 0.94, 0.97))
 
 # Aileron : deux plans profiles, joues et cols
-def blade(z, y, c, t, a) = extrude2d([(0.5*c, 0), (0.30*c, 0.5*t), (-0.1*c, 0.42*t), (-0.5*c, 0.02), (-0.5*c, 0), (-0.1*c, -0.35*t), (0.30*c, -0.42*t)], -0.71, 0.71, plane="yz") | rot(a, 0, 0) | move(0, y, z)
-wing = union([blade(0.955, -1.68, 0.31, 0.050, -9), blade(1.030, -1.865, 0.15, 0.028, -24)]) | mat("white_paint+wing", color=(0.05, 0.055, 0.06))
-_plate = fillet2d([(-1.50, 0.865, 0.03), (-1.50, 0.99, 0.05), (-1.80, 1.085, 0.03), (-1.96, 1.085, 0.03), (-1.93, 0.88, 0.05)], segs=2)
-plates = union([extrude2d(_plate, s*0.72 - 0.010, s*0.72 + 0.010, plane="yz") for s in [-1, 1]]) | mat("white_paint+plate", color=(0.035, 0.20, 0.26))
-necks = union([extrude2d([(-1.44, 0.72), (-1.60, 0.60), (-1.74, 0.95), (-1.60, 0.96)], s*0.42 - 0.011, s*0.42 + 0.011, plane="yz") for s in [-1, 1]]) | mat("rubber+neck", color=(0.22, 0.22, 0.23))
+def blade(z, y, c, t, a) = extrude2d([(0.5*c, 0), (0.30*c, 0.5*t), (-0.1*c, 0.42*t), (-0.5*c, 0.02), (-0.5*c, 0), (-0.1*c, -0.35*t), (0.30*c, -0.42*t)], -0.75, 0.75, plane="yz") | rot(a, 0, 0) | move(0, y, z)
+wing = union([blade(0.905, -1.70, 0.34, 0.045, -8), blade(1.120, -1.86, 0.36, 0.055, -14), box(1.50, 0.016, 0.045, at=(0, -2.035, 1.175))]) | mat("white_paint+wing", color=(0.055, 0.058, 0.066))
+_plate = fillet2d([(-1.44, 0.80, 0.05), (-1.62, 1.16, 0.10), (-1.80, 1.215, 0.04), (-2.06, 1.225, 0.05), (-2.07, 1.02, 0.05), (-1.90, 0.80, 0.08)], segs=3)
+plates = union([extrude2d(_plate, s*0.755 - 0.014, s*0.755 + 0.014, plane="yz") for s in [-1, 1]]) | mat("white_paint+plate", color=(0.055, 0.058, 0.066))
+tips = union([box(0.034, 0.30, 0.022, at=(s*0.755, -1.92, 1.222)) for s in [-1, 1]]) | mat("white_paint+tip", color=(0.93, 0.40, 0.07))
+struts = union([box(0.014, 0.17, 0.20, at=(x, -1.80, 1.01)) for x in [-0.30, 0.30]]) | mat("rubber+neck", color=(0.12, 0.12, 0.13))
+necks = union([extrude2d([(-1.44, 0.72), (-1.60, 0.60), (-1.74, 0.95), (-1.60, 0.96)], s*0.42 - 0.011, s*0.42 + 0.011, plane="yz") for s in [-1, 1]]) | mat("rubber+neck", color=(0.12, 0.12, 0.13))
 
 # Bavettes souples derriere les quatre roues
-flaps = union([box(0.25, 0.012, 0.24, at=(s*0.81, y, -0.265)) | rot(0, 0, 0) for s in [-1, 1] for y in [0.80, -1.72]]) | mat("rubber+flap", color=(0.80, 0.30, 0.05))
+flaps = union([box(0.25, 0.012, 0.24, at=(s*0.81, y, -0.265)) | rot(0, 0, 0) for s in [-1, 1] for y in [0.80, -1.72]]) | mat("rubber+flap", color=(0.11, 0.11, 0.12))
 aerial = tube([(0, -0.72, 0.93), (0, -0.80, 1.20), (0, -0.92, 1.42)], r=0.004, segs=6) | mat("rubber+aerial", color=(0.1, 0.1, 0.1))
 
 # Retroviseurs profiles et bequets
@@ -33,6 +35,14 @@ _m = [loft([
   (-0.45, [(s*0.950-0.055, 0.445), (s*0.950+0.055, 0.445), (s*0.950+0.055, 0.510), (s*0.950-0.055, 0.510)]),
   (-0.33, [(s*0.955-0.080, 0.425), (s*0.955+0.080, 0.425), (s*0.955+0.080, 0.525), (s*0.955-0.080, 0.525)]),
 ]) | rot(90, 0, 0) for s in [-1, 1]]
-mirrors = union(_m) | mat("white_paint+mirror", color=(0.93, 0.40, 0.07))
+mirrors = union(_m) | mat("white_paint+mirror", color=(0.055, 0.058, 0.066))
 stalks = union([box(0.10, 0.035, 0.022, at=(s*0.86, 0.38, 0.445)) for s in [-1, 1]]) | mat("rubber+stalk", color=(0.2, 0.2, 0.21))
 glass_m = union([box(0.135, 0.004, 0.078, at=(s*0.955, 0.328, 0.475)) for s in [-1, 1]]) | mat("metal+mirror", color=(0.8, 0.85, 0.9))
+
+# Ouies de capot et d'ailes, bouclier arriere ajoure et diffuseur
+vents = union([box(0.20, 0.018, 0.020, at=(s*0.34, 1.32 - 0.055*i, 0.342 + 0.012*i)) | rot(0, 0, 0) for s in [-1, 1] for i in range(4)]) | mat("rubber+vent", color=(0.10, 0.10, 0.11))
+bumper = extrude2d(fillet2d([(-1.90, -0.20, 0.03), (-2.05, -0.12, 0.04), (-2.06, 0.05, 0.03), (-1.94, 0.07, 0.02)], segs=2), -0.66, 0.66, plane="yz") | mat("white_paint+bumper", color=(0.055, 0.058, 0.066))
+mesh_r = union([box(0.34, 0.012, 0.10, at=(s*0.36, -2.062, -0.045)) for s in [-1, 1]]) | mat("rubber+mesh", color=(0.05, 0.05, 0.055))
+fins = union([box(0.012, 0.26, 0.09, at=(0.17*(i-2), -1.92, -0.235)) for i in range(5)] + [box(0.92, 0.26, 0.012, at=(0, -1.92, -0.195))]) | mat("rubber+fin", color=(0.09, 0.09, 0.10))
+skirts = union([box(0.05, 1.62, 0.075, at=(s*0.885, 0, -0.245)) for s in [-1, 1]]) | mat("white_paint+skirt", color=(0.055, 0.058, 0.066))
+hook = torus(0.030, 0.008, segs=12, rings=6) | rot(0, 90, 0) | move(-0.45, -2.09, -0.09) | mat("red_paint+hook", color=(0.85, 0.05, 0.04))

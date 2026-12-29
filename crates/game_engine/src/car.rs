@@ -2,7 +2,8 @@
 //!
 //! La coque est un lissage de sections transversales le long de la voiture ; la livrée,
 //! les lignes de portes et de capot sont peintes dans une texture projetée de côté
-//! (moitié haute) et de dessus (moitié basse).
+//! (moitié haute) et de dessus (moitié basse). Roues, appendices et habitacle viennent
+//! de modèles Sculta (`world_gen/assets/models/car_*.sculta`) dont seule la couleur sert.
 
 use crate::Quality;
 use crate::camera::CameraRig;
@@ -12,7 +13,9 @@ use crate::vehicle::{AXLE_FRONT, AXLE_REAR, WHEEL_RADIUS, wheel_mount};
 use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat};
+use track_core::SurfaceType;
+use world_gen::MaterialId;
 
 #[derive(Component)]
 struct CarBody;
@@ -41,6 +44,19 @@ struct GroundShade;
 #[derive(Component)]
 struct Headlight;
 
+/// Boue collée aux tôles : opacité selon la distance parcourue hors bitume.
+#[derive(Resource)]
+struct Mud {
+    coat: Handle<StandardMaterial>,
+    /// Angle des roues déjà pris en compte et quantité de boue, de 0 à 1.
+    angle: f32,
+    amount: f32,
+    shown: f32,
+}
+
+/// Distance sur piste donnant une voiture entièrement crottée (m).
+const MUD_DISTANCE: f32 = 5000.0;
+
 #[derive(Resource)]
 struct Lamps {
     brake: Handle<StandardMaterial>,
@@ -49,14 +65,43 @@ struct Lamps {
 
 /// Enveloppe de la voiture pour le fantôme du meilleur temps.
 pub fn ghost_mesh() -> Mesh {
-    hull()
+    hull(true)
+}
+
+macro_rules! parts {
+    ($name:literal) => {
+        kit(include_bytes!(concat!("../../world_gen/assets/models/", $name, ".glb")))
+    };
+}
+
+/// Pièces d'un modèle embarqué, une par matière, teintées par sommet.
+fn kit(bytes: &[u8]) -> Vec<(MaterialId, Mesh)> {
+    let parts = world_gen::glb::load(bytes).expect("modèle de voiture invalide");
+    parts.iter().map(|(m, data)| (*m, crate::assets::mesh(data, false).0)).collect()
+}
+
+/// Matières des pièces rapportées ; la couleur vient des sommets.
+struct Finish {
+    paint: Handle<StandardMaterial>,
+    metal: Handle<StandardMaterial>,
+    matte: Handle<StandardMaterial>,
+}
+
+impl Finish {
+    fn of(&self, id: MaterialId) -> Handle<StandardMaterial> {
+        match id {
+            MaterialId::Metal => self.metal.clone(),
+            MaterialId::Rubber => self.matte.clone(),
+            _ => self.paint.clone(),
+        }
+    }
 }
 
 pub struct CarPlugin;
 
 impl Plugin for CarPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn).add_systems(Update, animate.in_set(Tick::Show));
+        app.add_systems(Startup, spawn).add_systems(Update, (animate, soil).in_set(Tick::Show));
     }
 }
 
@@ -113,6 +158,10 @@ fn axle_z(z: f32) -> f32 {
 /// Centre des roues au repos, dans le repère de la caisse.
 const HUB_Y: f32 = -0.17;
 
+fn solid(color: Color, roughness: f32, metallic: f32) -> StandardMaterial {
+    StandardMaterial { base_color: color, perceptual_roughness: roughness, metallic, ..default() }
+}
+
 fn spawn(
     mut commands: Commands,
     quality: Res<Quality>,
@@ -133,20 +182,43 @@ fn spawn(
         perceptual_roughness: 0.5,
         ..default()
     });
-    let mut plain = |color: Color, roughness: f32, metallic: f32| {
+    // Reflets mesurés : le ciel ne doit pas éclaircir les pièces noires.
+    let mut tinted = |roughness: f32, metallic: f32, reflectance: f32| {
         materials.add(StandardMaterial {
-            base_color: color,
             perceptual_roughness: roughness,
             metallic,
+            reflectance,
             ..default()
         })
     };
-    let glass = plain(Color::srgb(0.05, 0.065, 0.075), 0.08, 0.0);
-    let black = plain(Color::srgb(0.055, 0.057, 0.065), 0.75, 0.0);
-    let rubber = plain(Color::srgb(0.06, 0.06, 0.062), 0.92, 0.0);
-    let rim = plain(Color::srgb(0.86, 0.86, 0.84), 0.35, 0.1);
-    let steel = plain(Color::srgb(0.55, 0.55, 0.57), 0.35, 0.9);
-    let accent = plain(Color::srgb(0.93, 0.40, 0.07), 0.45, 0.0);
+    let finish = Finish {
+        paint: tinted(0.4, 0.0, 0.3),
+        metal: tinted(0.32, 0.9, 0.5),
+        matte: tinted(0.9, 0.0, 0.1),
+    };
+    let rubber = materials.add(solid(Color::srgb(0.06, 0.06, 0.062), 0.92, 0.0));
+    // Bleuté et peu réfléchissant : l'herbe ensoleillée ne doit pas le faire virer au brun.
+    let mut trim_paint = |cull| {
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(0.045, 0.05, 0.062),
+            perceptual_roughness: 0.6,
+            reflectance: 0.2,
+            cull_mode: Some(cull),
+            ..default()
+        })
+    };
+    let black = trim_paint(Face::Back);
+    // Envers des tôles, vu à travers les vitres et les passages de roue.
+    let lining = trim_paint(Face::Front);
+    let glass = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.035, 0.05, 0.06, 0.42),
+        perceptual_roughness: 0.06,
+        reflectance: 0.6,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
+    let steel = materials.add(solid(Color::srgb(0.55, 0.55, 0.57), 0.35, 0.9));
+    let accent = materials.add(solid(Color::srgb(0.93, 0.40, 0.07), 0.45, 0.0));
     let mut lamp = |color: Color| {
         materials.add(StandardMaterial {
             base_color: color,
@@ -162,19 +234,41 @@ fn spawn(
     let body = commands.spawn((CarBody, Transform::default(), Visibility::Hidden)).id();
     let cabin = cabin();
     let parts = [
-        (hull(), paint.clone()),
         (plates(), plate),
-        (cabin.0, paint.clone()),
-        (cabin.1, glass),
         (trim(), black.clone()),
-        (wing(), black.clone()),
         (accents(), accent),
         (sockets(), black.clone()),
-        (headlights(), head),
+        (headlights(), head.clone()),
         (taillights(), brake),
         (exhaust(), steel.clone()),
     ];
     for (mesh, material) in parts {
+        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), ChildOf(body)));
+    }
+    let coat = materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.0),
+        base_color_texture: Some(images.add(mud_image())),
+        perceptual_roughness: 0.95,
+        reflectance: 0.15,
+        alpha_mode: AlphaMode::Blend,
+        depth_bias: 4.0,
+        ..default()
+    });
+    commands.insert_resource(Mud { coat: coat.clone(), angle: 0.0, amount: 0.0, shown: 0.0 });
+    for mesh in [hull(false), cabin.0] {
+        let mesh = meshes.add(mesh);
+        for material in [&paint, &lining, &coat] {
+            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), ChildOf(body)));
+        }
+    }
+    commands.spawn((
+        Mesh3d(meshes.add(cabin.1)),
+        MeshMaterial3d(glass),
+        NotShadowCaster,
+        ChildOf(body),
+    ));
+    for (id, mesh) in parts!("car_aero").into_iter().chain(parts!("car_cockpit")) {
+        let material = if id == MaterialId::Water { head.clone() } else { finish.of(id) };
         commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), ChildOf(body)));
     }
     for side in [-1.0f32, 1.0] {
@@ -213,8 +307,14 @@ fn spawn(
         NotShadowCaster,
     ));
 
-    let (tyre, wheel_rim, disc) = wheel();
-    let (tyre, wheel_rim, disc) = (meshes.add(tyre), meshes.add(wheel_rim), meshes.add(disc));
+    let mut store = |kit: Vec<(MaterialId, Mesh)>| -> Vec<_> {
+        kit.into_iter().map(|(id, mesh)| (meshes.add(mesh), finish.of(id))).collect()
+    };
+    let turning: Vec<_> = [parts!("car_tyre"), parts!("car_rim"), parts!("car_disc")]
+        .into_iter()
+        .flat_map(&mut store)
+        .collect();
+    let caliper = store(parts!("car_caliper"));
     let mut unit = Shape::default();
     unit.rod(Vec3::ZERO, Vec3::X, 1.0);
     let unit = meshes.add(unit.build());
@@ -234,8 +334,14 @@ fn spawn(
             .spawn((Spinner(i), Transform::default(), Visibility::default(), ChildOf(hub)))
             .id();
         let flip = commands.spawn((outward, Visibility::default(), ChildOf(spinner))).id();
-        for (mesh, material) in [(&tyre, &rubber), (&wheel_rim, &rim), (&disc, &steel)] {
-            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), ChildOf(flip)));
+        for (group, parent) in [(&turning, flip), (&caliper, hub)] {
+            for (mesh, material) in group {
+                commands.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    ChildOf(parent),
+                ));
+            }
         }
         let m = wheel_mount(i);
         let struts = [
@@ -252,6 +358,28 @@ fn spawn(
                 ChildOf(body),
             ));
         }
+    }
+}
+
+/// Le pinceau suit les roues : terre et gravier salissent, l'herbe mouillée un peu.
+fn soil(stage: Res<Stage>, mut mud: ResMut<Mud>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    let wheel = &stage.car.wheels[3];
+    let run = (wheel.angle - mud.angle).abs() * WHEEL_RADIUS;
+    mud.angle = wheel.angle;
+    let rate = match wheel.surface {
+        SurfaceType::Gravel | SurfaceType::Dirt => 1.0,
+        SurfaceType::Grass => 0.4,
+        _ => 0.0,
+    };
+    // Une remise à zéro des roues n'est pas une distance parcourue.
+    if run < 2000.0 {
+        mud.amount += (1.0 - mud.amount) * (run * rate * 2.5 / MUD_DISTANCE).min(1.0);
+    }
+    if (mud.amount - mud.shown).abs() > 0.01
+        && let Some(mut m) = materials.get_mut(&mud.coat)
+    {
+        mud.shown = mud.amount;
+        m.base_color = Color::srgba(1.0, 1.0, 1.0, mud.amount);
     }
 }
 
@@ -338,7 +466,8 @@ fn stations(from: f32, to: f32, n: usize) -> Vec<f32> {
 }
 
 /// Coque inférieure : flancs avec passages de roue, capot, faces avant et arrière.
-fn hull() -> Mesh {
+/// Sans `closed`, le dessus est ouvert sous l'habitacle vitré.
+fn hull(closed: bool) -> Mesh {
     let zs = stations(NOSE, TAIL, 110);
     let rows = 26;
     let side: Vec<Vec<Vec3>> = zs
@@ -354,8 +483,8 @@ fn hull() -> Mesh {
                     let center = vec2(axle_z(z), HUB_Y);
                     let d = vec2(p.z, p.y) - center;
                     let r = d.length();
-                    let bulge = (1.0 - ((r - ARCH) / 0.16).clamp(0.0, 1.0)).powi(2);
-                    p.x += 0.045 * bulge;
+                    let bulge = 1.0 - ((r - ARCH - 0.05) / 0.17).clamp(0.0, 1.0);
+                    p.x += 0.085 * bulge * bulge * (3.0 - 2.0 * bulge);
                     if r < ARCH {
                         let e = center + d.normalize_or(Vec2::Y) * ARCH;
                         (p.z, p.y) = (e.x, e.y);
@@ -393,7 +522,9 @@ fn hull() -> Mesh {
                 .collect()
         })
         .collect();
-    shape.grid(&deck, top_uv, |_, _| true);
+    shape.grid(&deck, top_uv, |i, j| {
+        closed || j < 2 || !(-0.72..1.72).contains(&(0.5 * (zs[i] + zs[i + 1])))
+    });
 
     // Faces avant et arrière, bombées.
     for (end, bulge) in [(0, -0.05), (zs.len() - 1, 0.04)] {
@@ -411,7 +542,7 @@ fn hull() -> Mesh {
         if end == 0 {
             cap.reverse();
         }
-        shape.grid(&cap, |p| vec2(side_uv(p).x, 0.02 + 0.3 * side_uv(p).y), |_, _| true);
+        shape.grid(&cap, side_uv, |_, _| true);
     }
     shape.mirror();
     shape.build()
@@ -494,8 +625,7 @@ fn cabin() -> (Mesh, Mesh) {
     (make(false), make(true))
 }
 
-/// Pièces noires : calandre, bouclier, passages de roue, bas de caisse, rétroviseurs,
-/// bavettes, prise d'air de toit, plancher.
+/// Pièces noires : calandre, bouclier, passages de roue, bas de caisse, plancher.
 fn trim() -> Mesh {
     let mut s = Shape::default();
     let at = Transform::from_xyz;
@@ -506,8 +636,6 @@ fn trim() -> Mesh {
     s.block(at(0.0, -0.23, 0.0), vec3(0.62, 0.03, 1.70));
     for side in [-1.0f32, 1.0] {
         s.block(at(side * 0.845, -0.255, 0.03), vec3(0.035, 0.03, 0.80));
-        s.block(at(side * 0.955, 0.475, -0.40), vec3(0.075, 0.05, 0.035));
-        s.block(at(side * 0.86, 0.44, -0.40), vec3(0.05, 0.012, 0.018));
         for z in [-AXLE_FRONT, AXLE_REAR] {
             // Puits de roue.
             let rotation = if side < 0.0 {
@@ -519,33 +647,7 @@ fn trim() -> Mesh {
                 Transform { translation: vec3(side * 0.48, HUB_Y, z), rotation, scale: Vec3::ONE };
             let profile = [(0.40, ARCH + 0.01), (0.0, ARCH + 0.01), (0.0, 0.0)];
             s.arc(well, &profile, 24, -1.75..1.75);
-            s.block(at(side * 0.80, -0.21, z + 0.41), vec3(0.085, 0.055, 0.008));
         }
-    }
-    s.block(
-        Transform::from_xyz(0.0, 0.965, 0.10).with_rotation(Quat::from_rotation_x(0.10)),
-        vec3(0.15, 0.035, 0.16),
-    );
-    s.build()
-}
-
-fn wing() -> Mesh {
-    let mut s = Shape::default();
-    for side in [-1.0f32, 1.0] {
-        s.block(Transform::from_xyz(side * 0.72, 0.945, 1.71), vec3(0.012, 0.10, 0.155));
-        s.block(
-            Transform::from_xyz(side * 0.40, 0.84, 1.58).with_rotation(Quat::from_rotation_x(0.5)),
-            vec3(0.014, 0.13, 0.07),
-        );
-    }
-    let blade = |y: f32, z: f32, pitch: f32, chord: f32| {
-        (
-            Transform::from_xyz(0.0, y, z).with_rotation(Quat::from_rotation_x(pitch)),
-            vec3(0.71, 0.011, chord),
-        )
-    };
-    for (t, h) in [blade(0.955, 1.68, 0.16, 0.15), blade(1.015, 1.86, 0.42, 0.06)] {
-        s.block(t, h);
     }
     s.build()
 }
@@ -553,11 +655,9 @@ fn wing() -> Mesh {
 fn accents() -> Mesh {
     let mut s = Shape::default();
     for side in [-1.0f32, 1.0] {
-        s.block(Transform::from_xyz(side * 0.955, 0.475, -0.438), vec3(0.077, 0.052, 0.004));
         // Crochets de remorquage.
         s.block(Transform::from_xyz(side * 0.50, -0.17, -2.03), vec3(0.018, 0.03, 0.03));
     }
-    s.block(Transform::from_xyz(0.0, 1.028, 1.915), vec3(0.71, 0.013, 0.008));
     s.build()
 }
 
@@ -608,12 +708,16 @@ fn patch(from: f32, to: f32, inner: f32, outer: f32, lift: f32) -> Mesh {
 fn taillights() -> Mesh {
     let mut s = Shape::default();
     for side in [-1.0f32, 1.0] {
-        let turn = Quat::from_rotation_y(side * 0.35);
-        s.block(
-            Transform::from_xyz(side * 0.63, 0.21, 1.955).with_rotation(turn),
-            vec3(0.10, 0.075, 0.035),
-        );
+        // Feux effilés qui remontent vers l'aile, reliés par un bandeau.
+        for (x, y, z, turn, half) in [
+            (0.44, 0.215, 1.985, 0.10, vec3(0.13, 0.020, 0.018)),
+            (0.635, 0.232, 1.945, 0.42, vec3(0.085, 0.036, 0.022)),
+        ] {
+            let rotation = Quat::from_rotation_y(side * turn) * Quat::from_rotation_z(side * 0.10);
+            s.block(Transform::from_xyz(side * x, y, z).with_rotation(rotation), half);
+        }
     }
+    s.block(Transform::from_xyz(0.0, 0.200, 2.000), vec3(0.32, 0.007, 0.012));
     s.build()
 }
 
@@ -623,60 +727,6 @@ fn exhaust() -> Mesh {
         .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2));
     s.lathe(at, &[(0.0, 0.0), (0.0, 0.05), (0.19, 0.05), (0.19, 0.040), (0.05, 0.040)], 18);
     s.build()
-}
-
-/// Roue vue de droite : `(pneu, jante, disque)`, l'extérieur vers +X.
-fn wheel() -> (Mesh, Mesh, Mesh) {
-    let r = WHEEL_RADIUS;
-    let id = Transform::default();
-    let mut tyre = Shape::default();
-    tyre.lathe(
-        id,
-        &[
-            (-0.10, 0.215),
-            (-0.112, 0.25),
-            (-0.106, r - 0.022),
-            (-0.085, r - 0.004),
-            (-0.03, r),
-            (0.03, r),
-            (0.085, r - 0.004),
-            (0.106, r - 0.022),
-            (0.112, 0.25),
-            (0.10, 0.215),
-        ],
-        40,
-    );
-    // Pavés de la bande de roulement.
-    for k in 0..40 {
-        let a = k as f32 / 40.0 * std::f32::consts::TAU;
-        let turn = Quat::from_rotation_x(a);
-        let x = if k % 2 == 0 { 0.055 } else { -0.055 };
-        let t = Transform::from_translation(turn * vec3(x, r, 0.0)).with_rotation(turn);
-        tyre.block(t, vec3(0.042, 0.006, 0.016));
-    }
-    let mut rim = Shape::default();
-    rim.lathe(
-        id,
-        &[
-            (-0.10, 0.20),
-            (-0.10, 0.217),
-            (0.10, 0.217),
-            (0.104, 0.208),
-            (0.098, 0.196),
-            (-0.08, 0.186),
-        ],
-        36,
-    );
-    for k in 0..8 {
-        let turn = Quat::from_rotation_x(k as f32 / 8.0 * std::f32::consts::TAU);
-        let t = Transform::from_translation(turn * vec3(0.066, 0.115, 0.0))
-            .with_rotation(turn * Quat::from_rotation_z(-0.10));
-        rim.block(t, vec3(0.012, 0.088, 0.019));
-    }
-    rim.lathe(id, &[(0.0, 0.055), (0.072, 0.055), (0.082, 0.04), (0.082, 0.0)], 20);
-    let mut disc = Shape::default();
-    disc.lathe(id, &[(-0.01, 0.0), (-0.01, 0.155), (0.012, 0.155), (0.012, 0.0)], 32);
-    (tyre.build(), rim.build(), disc.build())
 }
 
 fn shade() -> Image {
@@ -698,12 +748,63 @@ fn shade() -> Image {
     )
 }
 
+/// Projections de terre, plus denses en bas et derrière les roues ; même dépliage que
+/// la livrée.
+fn mud_image() -> Image {
+    let n = 512u32;
+    let value = |x: f32, y: f32| {
+        let (i, j) = (x.floor(), y.floor());
+        let (u, v) = (x - i, y - j);
+        let (u, v) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v));
+        let at = |a: f32, b: f32| ((a * 127.1 + b * 311.7).sin() * 43_758.547).rem_euclid(1.0);
+        let row = |b: f32| at(i, b) * (1.0 - u) + at(i + 1.0, b) * u;
+        row(j) * (1.0 - v) + row(j + 1.0) * v
+    };
+    let noise = |x: f32, y: f32| {
+        (0..4).map(|o| value(x * 2f32.powi(o), y * 2f32.powi(o)) * 0.5f32.powi(o + 1)).sum::<f32>()
+    };
+    let mut data = Vec::with_capacity((n * n * 4) as usize);
+    for i in 0..n * n {
+        let (u, v) = (((i % n) as f32 + 0.5) / n as f32, ((i / n) as f32 + 0.5) / n as f32);
+        let z = u * 4.2 - 2.1;
+        let (y, film) = if v < 0.5 {
+            ((1.0 - v * 2.0) * 1.4 - 0.35, 0.16)
+        } else {
+            // Dessus : voile de poussière, plus épais à l'arrière.
+            (0.55, 0.14 + 0.08 * (z / 2.0).max(0.0))
+        };
+        // Gerbes soulevées par chaque roue, étirées vers l'arrière.
+        let spray = [-AXLE_FRONT, AXLE_REAR]
+            .map(|a| (1.0 - ((z - a - 0.35) / 0.75).abs()).max(0.0))
+            .into_iter()
+            .fold(0.0, f32::max);
+        let splash = noise(z * 9.0, y * 16.0);
+        let level = 0.10 + 0.38 * spray + 0.75 * (splash - 0.45);
+        let low = ((level - y) / 0.16).clamp(0.0, 1.0);
+        let drops =
+            ((noise(z * 26.0 + 40.0, y * 30.0) - 0.60 + 0.12 * (0.6 - y)) / 0.05).clamp(0.0, 1.0);
+        let grain = noise(z * 60.0, y * 60.0 + v * 9.0);
+        let a = (film * (0.6 + grain)).max(low * (0.72 + 0.3 * grain)).max(drops * 0.75).min(0.95);
+        let tone = 0.75 + 0.5 * grain;
+        data.extend([118.0, 92.0, 66.0].map(|c: f32| (c * tone).min(255.0) as u8));
+        data.push((a * 255.0) as u8);
+    }
+    Image::new(
+        Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
 const LIVERY_W: u32 = 1024;
 const LIVERY_H: u32 = 1024;
 
-/// Livrée fictive : blanc cassé, bas bleu pétrole, bandes orange obliques.
+/// Livrée fictive : gris argent, bas et poupe noirs, filets orange et bleu pétrole.
 fn livery() -> Image {
-    let white = Vec3::new(0.74, 0.74, 0.725);
+    let silver = Vec3::new(0.50, 0.515, 0.535);
+    let black = Vec3::new(0.055, 0.058, 0.066);
     let petrol = Vec3::new(0.035, 0.19, 0.26);
     let orange = Vec3::new(0.93, 0.40, 0.07);
     let seam = Vec3::new(0.02, 0.02, 0.025);
@@ -719,13 +820,10 @@ fn livery() -> Image {
             if v < 0.5 {
                 let y = (1.0 - v * 2.0) * 1.4 - 0.35;
                 // La vague de couleur monte vers l'arrière.
-                let wave = 0.02 + 0.30 * ((z + 1.0) / 2.6).clamp(0.0, 1.0).powi(2);
-                c = white.lerp(petrol, step(wave - y));
-                c = c.lerp(orange, line(y - wave - 0.035, 0.018));
-                let slash = z + 0.55 * y;
-                for s in [-1.02, -0.93] {
-                    c = c.lerp(orange, line(slash - s, 0.022) * step(y - wave));
-                }
+                let wave = -0.08 + 0.52 * ((z + 0.4) / 2.2).clamp(0.0, 1.0).powi(2);
+                c = silver.lerp(petrol, step(wave + 0.075 - y));
+                c = c.lerp(black, step(wave - y));
+                c = c.lerp(orange, line(y - wave - 0.012, 0.010));
                 let door = (-0.27..0.42).contains(&y);
                 if door {
                     for s in [-0.60, 0.42, 1.02] {
@@ -739,9 +837,9 @@ fn livery() -> Image {
                 c = c.lerp(seam, line(z - 0.33, 0.055) * line(y - 0.33, 0.012));
             } else {
                 let x = (v * 2.0 - 1.0) * 2.0 - 1.0;
-                c = white;
+                c = silver;
                 let bands = (x.abs() - 0.17).abs();
-                c = c.lerp(petrol, line(bands, 0.075));
+                c = c.lerp(black, line(bands, 0.075));
                 c = c.lerp(orange, line(bands - 0.095, 0.010));
                 // Contour du capot et du hayon.
                 if z < -0.82 {
