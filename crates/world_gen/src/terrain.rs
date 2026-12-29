@@ -5,6 +5,7 @@ use crate::geom::{
     MeshBank, Polygon, V2, V3, Vertex, chunk_of, dist2, lerp, normalize, smoothstep,
 };
 use crate::ground::{GridVertex, Leaf, TILE, edge_vertex, leaf_at, leaf_table};
+use crate::landscape::{Climate, GRASS, GRAVEL, ROCK, SNOW};
 use crate::noise::fbm;
 use crate::path::Path;
 use crate::relief::{Buffers, Relief};
@@ -113,6 +114,8 @@ pub fn build(relief: &Relief, cover: &LandCover) -> Vec<Leaf> {
     let edge =
         relief.main.nodes.iter().map(|n| n.half).fold(0.0, f32::max) + relief.main.section.extra();
     let chunks: Vec<_> = relief.chunks.iter().map(|(k, d)| (*k, *d)).collect();
+    let line = relief.main.outline(24.0);
+    let reach = crate::flora::reach(line.len());
     let mut leaves: Vec<Leaf> = chunks
         .par_iter()
         .flat_map_iter(|&((cx, cz), dist)| {
@@ -133,13 +136,23 @@ pub fn build(relief: &Relief, cover: &LandCover) -> Vec<Leaf> {
             } else {
                 squares.push((min, CHUNK_SIZE));
             }
-            let fields = nearby(&cover.fields, min, 30.0);
+            let soil = Soil {
+                climate: Climate::new(relief.project),
+                fields: nearby(&cover.fields, min, 30.0),
+                forests: nearby(&cover.forests, min, 30.0),
+                line: line
+                    .iter()
+                    .copied()
+                    .filter(|p| rect_dist(min, CHUNK_SIZE, *p) < reach + 60.0)
+                    .collect(),
+                reach,
+            };
             let mut buf = Buffers::default();
             squares
                 .into_iter()
                 .map(|(min, size)| {
                     let n = if dist > 1000.0 { 4 } else { 8 };
-                    leaf(relief, &fields, min, size / n as f32, n, &mut buf)
+                    leaf(relief, &soil, min, size / n as f32, n, &mut buf)
                 })
                 .collect::<Vec<_>>()
         })
@@ -148,14 +161,17 @@ pub fn build(relief: &Relief, cover: &LandCover) -> Vec<Leaf> {
     leaves
 }
 
-fn leaf(
-    relief: &Relief,
-    fields: &[&Polygon],
-    min: V2,
-    cell: f32,
-    n: usize,
-    buf: &mut Buffers,
-) -> Leaf {
+/// Ce qui décide du sol d'une case.
+struct Soil<'a> {
+    climate: Climate,
+    fields: Vec<&'a Polygon>,
+    forests: Vec<&'a Polygon>,
+    /// Points de la spéciale proches et portée des arbres posés.
+    line: Vec<V2>,
+    reach: f32,
+}
+
+fn leaf(relief: &Relief, soil: &Soil, min: V2, cell: f32, n: usize, buf: &mut Buffers) -> Leaf {
     let m = n + 3;
     let grid: Vec<_> = (0..m * m)
         .map(|k| {
@@ -175,13 +191,37 @@ fn leaf(
             let p = [min[0] + (i - 1) as f32 * cell, min[1] + (j - 1) as f32 * cell];
             let s = &grid[k];
             let clear = s.outside.min(s.outside_road) - 1.8;
-            let slope = normal[0].hypot(normal[2]) / normal[1].max(0.05);
+            let g = [-normal[0] / normal[1].max(0.05), -normal[2] / normal[1].max(0.05)];
             let rough = fbm(relief.project.seed ^ 23, p[0] / 9.0, p[1] / 9.0, 0, 3);
+            let h = s.smooth;
+            let hollow = if soil.climate.is_high(h) {
+                let around = [[-60.0, 0.0], [60.0, 0.0], [0.0, -60.0], [0.0, 60.0]]
+                    .map(|d| relief.natural(p[0] + d[0], p[1] + d[1]));
+                ((around.iter().sum::<f32>() * 0.25 - relief.natural(p[0], p[1])) / 21.0)
+                    .clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            let c = soil.climate.cover(p, h, g, hollow, cell);
+            let bank = g[0].hypot(g[1]) - 0.78 + 0.3 * rough;
+            let edge = clear * 0.3;
+            let mapped = smoothstep(-6.0, 4.0, depth(&soil.forests, p));
+            let away = soil.line.iter().map(|q| dist2(p, *q)).fold(f32::MAX, f32::min);
+            let far = smoothstep(soil.reach - 170.0, soil.reach - 20.0, away);
+            let land = [
+                if soil.fields.is_empty() { -24.0 } else { depth(&soil.fields, p).min(clear) },
+                (c.snow - 0.5).min(edge),
+                bank.max(c.rock - 0.5).min(edge),
+                (c.scree - 0.55 + 0.12 * rough).min(edge),
+            ];
+            let open = smoothstep(0.0, 6.0, clear);
             verts.push(GridVertex {
                 h: s.height,
                 n: normal,
-                field: if fields.is_empty() { -24.0 } else { depth(fields, p).min(clear) },
-                rock: (slope - 0.78 + 0.3 * rough).min(clear * 0.5),
+                land,
+                forest: 0.7 * c.forest * (1.0 - far) * open,
+                canopy: c.forest.max(mapped) * far,
+                bare: 0.8 * c.scree.max(0.8 * c.rock) * open,
             });
         }
     }
@@ -226,53 +266,67 @@ fn stitch(leaves: &mut [Leaf]) {
     }
 }
 
-pub const LAND: [(MaterialId, SurfaceType); 3] = [
-    (MaterialId::Grass, SurfaceType::Grass),
+/// Sols, du plus prioritaire au plus général.
+pub const LAND: [(MaterialId, SurfaceType); 5] = [
     (MaterialId::Field, SurfaceType::Dirt),
+    (MaterialId::Snow, SurfaceType::Grass),
     (MaterialId::Rock, SurfaceType::Dirt),
+    (MaterialId::Gravel, SurfaceType::Gravel),
+    (MaterialId::Grass, SurfaceType::Grass),
 ];
 
 /// Teinte de l'herbe : variations larges, sécheresse, sous-bois.
 pub struct Tint<'a> {
-    pub seed: u64,
-    pub dryness: f32,
+    relief: &'a Relief<'a>,
+    climate: Climate,
     forests: Vec<&'a Polygon>,
     meadows: Vec<&'a Polygon>,
 }
 
 impl<'a> Tint<'a> {
-    pub fn new(relief: &Relief, cover: &'a LandCover, min: V2) -> Self {
+    pub fn new(relief: &'a Relief, cover: &'a LandCover, min: V2) -> Self {
         Self {
-            seed: relief.project.seed,
-            dryness: relief.project.biome.dryness,
+            relief,
+            climate: Climate::new(relief.project),
             forests: nearby(&cover.forests, min, 10.0),
             meadows: nearby(&cover.meadows, min, 10.0),
         }
     }
 
     /// Sans restriction à une case.
-    pub fn everywhere(relief: &Relief, cover: &'a LandCover) -> Self {
+    pub fn everywhere(relief: &'a Relief, cover: &'a LandCover) -> Self {
         Self {
-            seed: relief.project.seed,
-            dryness: relief.project.biome.dryness,
+            relief,
+            climate: Climate::new(relief.project),
             forests: cover.forests.iter().collect(),
             meadows: cover.meadows.iter().collect(),
         }
     }
 
     pub fn grass(&self, p: V2) -> V3 {
-        let broad = fbm(self.seed ^ 5, p[0] / 70.0, p[1] / 70.0, 0, 4);
-        let fine = fbm(self.seed ^ 6, p[0] / 6.0, p[1] / 6.0, 0, 2);
-        let dry = (self.dryness + 0.35 * broad + 0.1 * fine).clamp(0.0, 1.0);
-        let light = 0.95 + 0.12 * fine + 0.12 * broad;
-        let mut c = [lerp(0.84, 1.9, dry), lerp(1.0, 1.28, dry), lerp(0.9, 1.15, dry)];
+        let mut c = self.climate.grass_tint(p, self.relief.natural(p[0], p[1]), 1.0);
         if depth(&self.meadows, p) > 0.0 {
             c = [c[0] * 1.08, c[1] * 1.1, c[2] * 0.95];
         }
-        let shade = smoothstep(-6.0, 4.0, depth(&self.forests, p));
-        let forest = [0.72, 0.56, 0.5];
-        std::array::from_fn(|k| c[k] * light * lerp(1.0, forest[k], shade))
+        shaded(c, smoothstep(-6.0, 4.0, depth(&self.forests, p)))
     }
+
+    /// Teinte d'un sommet pour chaque sol, à la manière du fond lointain.
+    fn land(&self, p: V3, v: &GridVertex, cell: f32) -> [V3; LAND.len()] {
+        let q = [p[0], p[2]];
+        let over = |c: V3, avg: V3| -> V3 { std::array::from_fn(|k| c[k] / avg[k]) };
+        let mix = |a: V3, b: V3, t: f32| -> V3 { std::array::from_fn(|k| lerp(a[k], b[k], t)) };
+        let tone = self.climate.tones(q, p[1], cell);
+        let grass = shaded(self.grass(q), v.forest);
+        let grass = mix(grass, over(tone.scree, GRASS), v.bare);
+        let grass = mix(grass, over(tone.trees, GRASS), v.canopy);
+        [[1.0; 3], over(tone.snow, SNOW), over(tone.rock, ROCK), over(tone.scree, GRAVEL), grass]
+    }
+}
+
+fn shaded(c: V3, forest: f32) -> V3 {
+    let shade = [0.72, 0.56, 0.5];
+    std::array::from_fn(|k| c[k] * lerp(1.0, shade[k], forest))
 }
 
 pub fn mesh(relief: &Relief, cover: &LandCover, leaves: &[Leaf], bank: &mut MeshBank) {
@@ -298,40 +352,29 @@ pub fn mesh(relief: &Relief, cover: &LandCover, leaves: &[Leaf], bank: &mut Mesh
 }
 
 fn mesh_leaf(leaf: &Leaf, chunk: (i32, i32), tint: &Tint, bank: &mut MeshBank) {
-    let grass: Vec<V3> = (0..leaf.verts.len())
-        .map(|k| {
-            let p = leaf.pos(k);
-            tint.grass([p[0], p[2]])
-        })
-        .collect();
+    let tints: Vec<_> =
+        (0..leaf.verts.len()).map(|k| tint.land(leaf.pos(k), &leaf.verts[k], leaf.cell)).collect();
     let vertex = |k: usize, land: usize| {
         let p = leaf.pos(k);
         let tile = LAND[land].0.tile_size();
-        let c = if land == 0 { grass[k] } else { [1.0; 3] };
-        Vertex { p, n: leaf.verts[k].n, uv: [p[0] / tile, p[2] / tile], c }
+        Vertex { p, n: leaf.verts[k].n, uv: [p[0] / tile, p[2] / tile], c: tints[k][land] }
     };
-    let mut shared = vec![[u32::MAX; 3]; leaf.verts.len()];
+    let mut shared = vec![[u32::MAX; LAND.len()]; leaf.verts.len()];
     for j in 0..leaf.n {
         for i in 0..leaf.n {
             for tri in leaf.triangles(i, j) {
-                let field = tri.map(|k| leaf.verts[k].field);
-                let rock = tri.map(|k| leaf.verts[k].rock);
-                let whole = |v: [f32; 3]| {
-                    if v.iter().all(|x| *x > 0.0) {
-                        Some(true)
-                    } else if v.iter().all(|x| *x <= 0.0) {
-                        Some(false)
-                    } else {
-                        None
+                let field = |l: usize| tri.map(|k| leaf.verts[k].land[l]);
+                // Sols présents sur ce triangle, du plus prioritaire au plus général.
+                let mut pieces: Vec<usize> = Vec::with_capacity(LAND.len());
+                for l in 0..LAND.len() {
+                    if l + 1 == LAND.len() || field(l).iter().any(|v| *v > 0.0) {
+                        pieces.push(l);
+                        if l + 1 == LAND.len() || field(l).iter().all(|v| *v > 0.0) {
+                            break;
+                        }
                     }
-                };
-                let land = match (whole(field), whole(rock)) {
-                    (Some(true), _) => Some(1),
-                    (Some(false), Some(true)) => Some(2),
-                    (Some(false), Some(false)) => Some(0),
-                    _ => None,
-                };
-                if let Some(land) = land {
+                }
+                if let [land] = pieces[..] {
                     let (mat, surface) = LAND[land];
                     let mesh = bank.mesh("terrain", mat, PhysicsClass::Ground(surface), chunk);
                     for k in tri {
@@ -343,15 +386,15 @@ fn mesh_leaf(leaf: &Leaf, chunk: (i32, i32), tint: &Tint, bank: &mut MeshBank) {
                     continue;
                 }
                 // Frontière entre sols : triangle recoupé, plan inchangé.
-                let corners: Vec<[f32; 3]> =
-                    vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-                let rest = clip(&corners, field.map(|v| -v));
-                let pieces = [
-                    (1, clip(&corners, field)),
-                    (2, clip(&rest, rock)),
-                    (0, clip(&rest, rock.map(|v| -v))),
-                ];
-                for (land, poly) in pieces {
+                let mut rest = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                for land in pieces {
+                    let poly = if land + 1 == LAND.len() {
+                        std::mem::take(&mut rest)
+                    } else {
+                        let part = clip(&rest, field(land));
+                        rest = clip(&rest, field(land).map(|v| -v));
+                        part
+                    };
                     if poly.len() < 3 {
                         continue;
                     }

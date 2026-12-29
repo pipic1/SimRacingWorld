@@ -14,6 +14,20 @@ pub struct Cover {
     pub snow: f32,
 }
 
+/// Couleurs linéaires moyennes des textures, pour teinter les sommets en conséquence.
+pub const GRASS: V3 = [0.058, 0.08, 0.021];
+pub const ROCK: V3 = [0.085, 0.08, 0.069];
+pub const SNOW: V3 = [0.8, 0.84, 0.9];
+pub const GRAVEL: V3 = [0.176, 0.163, 0.15];
+
+/// Couleurs linéaires des sols vus de loin.
+pub struct Tones {
+    pub trees: V3,
+    pub scree: V3,
+    pub rock: V3,
+    pub snow: V3,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Climate {
     pub seed: u64,
@@ -53,16 +67,46 @@ impl Climate {
         }
     }
 
+    /// Vrai si roche d'altitude, éboulis ou neige peuvent apparaître.
+    pub fn is_high(&self, h: f32) -> bool {
+        h > (self.snow_line - 900.0).min(1500.0)
+    }
+
     /// Exposition : 1 plein sud, -1 plein nord, atténuée sur le plat.
     fn south(gradient: V2) -> f32 {
         let s = gradient[0].hypot(gradient[1]);
         -gradient[1] / s.max(1e-4) * smoothstep(0.05, 0.4, s)
     }
 
-    /// Limite supérieure des arbres.
+    /// Limite moyenne des arbres.
+    pub fn timber_line(&self) -> f32 {
+        2150.0f32.min(self.snow_line - 300.0)
+    }
+
+    /// Limite supérieure des arbres, selon le versant.
     pub fn tree_line(&self, p: V2, gradient: V2, grain: f32) -> f32 {
-        let base = 2150.0f32.min(self.snow_line - 300.0);
-        base + 90.0 * Self::south(gradient) + 190.0 * noise(self.seed ^ 0x71, p, 1500.0, 5, grain)
+        self.timber_line()
+            + 90.0 * Self::south(gradient)
+            + 190.0 * noise(self.seed ^ 0x71, p, 1500.0, 5, grain)
+    }
+
+    /// Densité de la forêt spontanée, de 0 à 1.
+    pub fn forest(&self, p: V2, h: f32, gradient: V2, grain: f32) -> f32 {
+        let line = self.tree_line(p, gradient, grain);
+        if self.forest_density <= 0.0 || h > line + 110.0 {
+            return 0.0;
+        }
+        let slope = gradient[0].hypot(gradient[1]);
+        // En montagne, les versants sont boisés et les replats défrichés.
+        let hillside = smoothstep(0.24, 0.55, slope)
+            * smoothstep(1000.0, 1500.0, h)
+            * (2.5 * self.forest_density).min(1.0);
+        let broad = noise(self.seed ^ 0x63, p, 1100.0, 4, grain);
+        let grove = noise(self.seed ^ 0x61, p, 95.0, 4, grain);
+        let start = 0.5 - 0.62 * self.forest_density - (0.5 + 0.35 * broad) * hillside;
+        smoothstep(start, start + 0.14, grove)
+            * smoothstep(line + 50.0, line - 110.0, h + 60.0 * grove)
+            * smoothstep(1.5, 1.0, slope)
     }
 
     /// `hollow` : creux du relief (positif dans les couloirs), `grain` : détail utile en mètres.
@@ -72,19 +116,10 @@ impl Climate {
         let line = self.tree_line(p, gradient, grain);
         let rough = noise(self.seed ^ 23, p, 420.0, 7, grain);
 
-        let grove = noise(self.seed ^ 0x61, p, 95.0, 4, grain);
-        let broad = noise(self.seed ^ 0x63, p, 1100.0, 4, grain);
-        // Les versants sont boisés, les replats défrichés.
-        let hillside = smoothstep(0.24, 0.55, slope) * smoothstep(500.0, 1100.0, h);
-        let start = 0.5 - 0.62 * self.forest_density - 0.5 * hillside - 0.35 * broad * hillside;
-        let forest = if self.forest_density <= 0.0 {
-            0.0
-        } else {
-            smoothstep(start, start + 0.14, grove)
-                * smoothstep(line + 50.0, line - 110.0, h + 60.0 * grove)
-                * smoothstep(1.5, 1.0, slope)
-        };
-
+        let forest = self.forest(p, h, gradient, grain);
+        if !self.is_high(h) {
+            return Cover { forest, ..Cover::default() };
+        }
         let high = smoothstep(line - 150.0, line + 350.0, h);
         let rock = smoothstep(0.55, 1.0, slope + 0.3 * rough + 0.16 * high - 0.35 * hollow);
         // Pelouses de plus en plus rares au-dessus de la limite des arbres.
@@ -112,14 +147,31 @@ impl Climate {
         [lerp(0.84, 1.9, dry), lerp(1.0, 1.28, dry), lerp(0.9, 1.15, dry)].map(|v| v * light)
     }
 
+    pub fn tones(&self, p: V2, h: f32, grain: f32) -> Tones {
+        let speckle = noise(self.seed ^ 0x81, p, 160.0, 6, grain);
+        let tone = noise(self.seed ^ 0x82, p, 2300.0, 4, grain);
+        let conifer = smoothstep(700.0, 1500.0, h + 300.0 * tone);
+        let light = 1.0 + 0.45 * speckle;
+        let stone = 0.082 * rock_tone(h);
+        let (loose, solid) =
+            (1.0 + 0.3 * speckle + 0.15 * tone, 0.95 + 0.45 * speckle + 0.3 * tone);
+        Tones {
+            trees: std::array::from_fn(|k| {
+                lerp([0.05, 0.078, 0.022][k], [0.021, 0.036, 0.018][k], conifer) * light
+            }),
+            scree: [1.2, 1.13, 1.02].map(|v| v * stone * loose),
+            rock: [1.0, 0.955, 0.89].map(|v| v * stone * solid),
+            snow: SNOW.map(|v| v * (0.86 + 0.09 * speckle + 0.06 * tone)),
+        }
+    }
+
     /// Couleur linéaire vue de loin.
     pub fn color(&self, c: &Cover, p: V2, h: f32, gradient: V2, grain: f32, far: f32) -> V3 {
         let mix = |a: V3, b: V3, t: f32| -> V3 { std::array::from_fn(|k| lerp(a[k], b[k], t)) };
         let slope = gradient[0].hypot(gradient[1]);
-        let speckle = noise(self.seed ^ 0x81, p, 160.0, 6, grain);
         let tone = noise(self.seed ^ 0x82, p, 2300.0, 4, grain);
         let tint = self.grass_tint(p, h, grain);
-        let mut out = [0.072 * tint[0], 0.104 * tint[1], 0.027 * tint[2]];
+        let mut out = std::array::from_fn(|k| GRASS[k] * tint[k]);
         // Parcelles cultivées des plaines, seulement au loin : de près, seules celles de
         // la carte existent.
         let farmed = smoothstep(0.13, 0.05, slope) * smoothstep(1300.0, 800.0, h) * far;
@@ -136,14 +188,51 @@ impl Climate {
             let hedge = smoothstep(0.0, 0.07, cell.edge());
             out = mix(out, crop.map(|v| v * lerp(0.55, 1.0, hedge)), farmed * 0.85);
         }
-        let conifer = smoothstep(700.0, 1500.0, h + 300.0 * tone);
-        let trees = mix([0.05, 0.078, 0.022], [0.021, 0.036, 0.018], conifer);
-        out = mix(out, trees.map(|v| v * (1.0 + 0.45 * speckle)), c.forest);
-        let stone = 0.082 * rock_tone(h);
-        let scree = [1.2, 1.13, 1.02].map(|v| v * stone * (1.0 + 0.35 * speckle + 0.15 * tone));
-        out = mix(out, scree, c.scree);
-        let face = [1.0, 0.955, 0.89].map(|v| v * stone * (0.95 + 0.6 * speckle + 0.25 * tone));
-        out = mix(out, face, c.rock);
-        mix(out, [0.80, 0.85, 0.92].map(|v| v * (1.0 + 0.05 * speckle)), c.snow)
+        let tones = self.tones(p, h, grain);
+        out = mix(out, tones.trees, c.forest);
+        out = mix(out, tones.scree, c.scree);
+        out = mix(out, tones.rock, c.rock);
+        mix(out, tones.snow, c.snow)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MaterialId, textures};
+
+    #[test]
+    fn palette_matches_the_textures() {
+        for (material, expected) in [
+            (MaterialId::Grass, GRASS),
+            (MaterialId::Rock, ROCK),
+            (MaterialId::Gravel, GRAVEL),
+            (MaterialId::Snow, SNOW),
+        ] {
+            for size in [64, 512] {
+                let t = textures::synthesize(material, size, 1);
+                let n = (t.albedo.len() / 4) as f32;
+                let mean = [0, 1, 2].map(|k| {
+                    let c = t.albedo.iter().skip(k).step_by(4);
+                    c.map(|v| (*v as f32 / 255.0).powf(2.2)).sum::<f32>() / n
+                });
+                let close = mean.iter().zip(expected).all(|(a, b)| (0.85..1.18).contains(&(a / b)));
+                assert!(close, "{material:?} {size} : {mean:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn altitude_orders_the_vegetation() {
+        let c = Climate { seed: 3, snow_line: 2800.0, forest_density: 0.8, dryness: 0.3 };
+        let mean = |h: f32, f: fn(&Cover) -> f32| {
+            let at = |k: i32| [(k % 20) as f32 * 137.0, (k / 20) as f32 * 211.0];
+            (0..400).map(|k| f(&c.cover(at(k), h, [0.0, 0.4], 0.0, 10.0))).sum::<f32>() / 400.0
+        };
+        assert!(mean(1600.0, |c| c.forest) > 0.5);
+        assert!(mean(2600.0, |c| c.forest) < 0.01);
+        assert!(mean(1600.0, |c| c.snow) < 0.01);
+        assert!(mean(3600.0, |c| c.snow) > 0.6);
+        assert!(c.cover([0.0; 2], 3600.0, [2.5, 0.0], 0.0, 10.0).snow < 0.2, "paroi enneigée");
     }
 }

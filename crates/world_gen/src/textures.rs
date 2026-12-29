@@ -135,6 +135,16 @@ impl Canvas {
         }
     }
 
+    /// Ramène la couleur linéaire moyenne à `mean`.
+    fn level(&mut self, mean: V3) {
+        let n = self.px.len() as f32;
+        for k in 0..3 {
+            let now = self.px.iter().map(|p| p.c[k].max(0.0).powf(2.2)).sum::<f32>() / n;
+            let gain = (mean[k] / now.max(1e-4)).powf(1.0 / 2.2);
+            self.px.iter_mut().for_each(|p| p.c[k] *= gain);
+        }
+    }
+
     /// `strength` amplifie les normales sans changer les couleurs.
     fn finish(self, size: u32, tile: f32, strength: f32) -> PbrTextures {
         let n = self.n;
@@ -202,6 +212,7 @@ pub fn synthesize(material: MaterialId, size: u32, seed: u64) -> PbrTextures {
         MaterialId::RedPaint => (paint(size, seed, [0.66, 0.12, 0.09]), 1.0),
         MaterialId::Straw => (straw(size, seed), 0.4),
         MaterialId::Rubber => (rubber(size, seed), 1.0),
+        MaterialId::Snow => (snow(size, seed), 0.6),
     };
     canvas.finish(size, material.tile_size(), strength)
 }
@@ -325,6 +336,8 @@ fn grass(size: u32, seed: u64) -> Canvas {
             true,
         );
     }
+    // Les brins couvrent plus ou moins selon la taille : la moyenne est ramenée à la même.
+    canvas.level(crate::landscape::GRASS);
     canvas
 }
 
@@ -379,6 +392,18 @@ fn rock(size: u32, seed: u64) -> Canvas {
         let h = 0.05 * block.random(2) + 0.018 * facet.random(3) + 0.02 * ridge + 0.004 * grain
             - 0.07 * crack;
         Texel::new(c, h, 0.92)
+    })
+}
+
+/// Neige de printemps tassée : ondulations molles, grain fin.
+fn snow(size: u32, seed: u64) -> Canvas {
+    Canvas::fill(size, |u, v| {
+        let drift = cloud(seed ^ 1, u, v, 3, 3);
+        let ripple = cloud(seed ^ 2, u + 0.06 * drift, v, 14, 3);
+        let grain = cloud(seed ^ 3, u, v, 110, 2);
+        let k = 1.0 + 0.015 * drift + 0.02 * ripple + 0.025 * grain;
+        let h = 0.05 * drift + 0.012 * ripple + 0.002 * grain;
+        Texel::new(shade([0.905, 0.925, 0.955], k), h, 0.7)
     })
 }
 
