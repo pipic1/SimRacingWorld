@@ -118,6 +118,8 @@ fn build(
     let (map, framing) = overview::map(world, 20.0, 1600.0);
     write("data/surfaces.ini".into(), surfaces_ini(world).as_bytes())?;
     write("data/map.ini".into(), map_ini(&map, framing).as_bytes())?;
+    write("data/cameras.ini".into(), cameras_ini(world).as_bytes())?;
+    write("data/lighting.ini".into(), lighting_ini(project).as_bytes())?;
     write("map.png".into(), &png(&map)?)?;
     write("ui/outline.png".into(), &png(&overview::outline(world, [512, 512]))?)?;
     write("ui/preview.png".into(), &png(&overview::preview(world, [355, 200]))?)?;
@@ -537,6 +539,58 @@ fn map_ini(map: &overview::Image, f: overview::Framing) -> String {
     ))
 }
 
+/// Caméras TV de replay réparties régulièrement le long du tracé (`data/cameras.ini`).
+fn cameras_ini(world: &World) -> String {
+    let line = &world.line;
+    let (start_d, finish_d) = (world.start_distance(), world.finish_distance());
+    let active_len = if line.closed { line.length } else { (finish_d - start_d).max(10.0) };
+    let count = ((active_len / 200.0).round() as usize).clamp(3, 32);
+    let mut out = format!("[HEADER]\nVERSION=3\nCAMERA_COUNT={count}\nSET_NAME=TV1\n\n");
+    for k in 0..count {
+        let in_pt = k as f32 / count as f32;
+        let out_pt = (k + 1) as f32 / count as f32;
+        let mid_d = start_d + active_len * (0.5 * (in_pt + out_pt));
+        let s = line.sample_at(mid_d);
+        // Extérieur du virage, sinon alternance gauche / droite.
+        let side = if s.curvature.abs() > 1.0 / 300.0 {
+            -s.curvature.signum()
+        } else if k % 2 == 0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let lateral = side * (s.width * 0.5 + 6.5);
+        let [x, _, z] = s.offset(lateral);
+        let y = world.ground(x, z).height + 3.2;
+        let target = [s.pos[0], s.pos[1] + 0.8, s.pos[2]];
+        let raw = [target[0] - x, target[1] - y, target[2] - z];
+        let len = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt().max(1e-4);
+        let fwd = [raw[0] / len, raw[1] / len, raw[2] / len];
+        let _ = write!(
+            out,
+            "[CAMERA_{k}]\nNAME=CAM_{k}\nPOSITION={x:.2} ,{y:.2} ,{z:.2}\n\
+             FORWARD={:.4} ,{:.4} ,{:.4}\nUP=0 ,1 ,0\nMIN_FOV=18\nMAX_FOV=52\n\
+             IN_POINT={in_pt:.4}\nOUT_POINT={out_pt:.4}\nSHADOW_SPLIT0=1.8\nSHADOW_SPLIT1=20\n\
+             SHADOW_SPLIT2=180\nNEAR_PLANE=0.1\nFAR_PLANE=5000\nMIN_EXPOSURE=0\nMAX_EXPOSURE=10000\n\
+             DOF_FACTOR=10\nDOF_RANGE=10000\nDOF_FOCUS=0\nDOF_MANUAL=0\nSPLINE=\n\
+             SPLINE_ROTATION=0\nFOV_GAMMA=0.3\nSPLINE_ANIMATION_LENGTH=15\nIS_FIXED=0\n\n",
+            fwd[0], fwd[1], fwd[2]
+        );
+    }
+    crlf(&out)
+}
+
+/// Éclairage solaire de la spéciale (`data/lighting.ini`).
+fn lighting_ini(project: &TrackProject) -> String {
+    let (azimuth, altitude) = project.biome.sun.sun_angles_deg();
+    let pitch = altitude.clamp(15.0, 75.0);
+    let heading = azimuth.rem_euclid(360.0);
+    crlf(&format!(
+        "[LIGHTING]\nSUN_PITCH_ANGLE={pitch:.1}\nSUN_HEADING_ANGLE={heading:.1}\n\
+         CLOUD_SPEED=0.200\n"
+    ))
+}
+
 fn ui_track(project: &TrackProject, world: &World) -> serde_json::Value {
     let line = &world.line;
     let st = TrackStats::compute(line);
@@ -740,6 +794,23 @@ mod tests {
 
         let surfaces = fs::read_to_string(root.join("data/surfaces.ini")).unwrap();
         assert_eq!(values(&surfaces, "KEY"), ["ROAD", "GRAVEL", "DIRT", "GRASS"]);
+        let cameras = fs::read_to_string(root.join("data/cameras.ini")).unwrap();
+        let cam_count: usize = values(&cameras, "CAMERA_COUNT")[0].parse().unwrap();
+        assert!(cam_count >= 3);
+        let ins: Vec<f32> =
+            values(&cameras, "IN_POINT").iter().map(|v| v.parse().unwrap()).collect();
+        let outs: Vec<f32> =
+            values(&cameras, "OUT_POINT").iter().map(|v| v.parse().unwrap()).collect();
+        assert_eq!(ins.len(), cam_count);
+        assert_eq!(outs.len(), cam_count);
+        assert!((ins[0] - 0.0).abs() < 1e-4 && (outs[cam_count - 1] - 1.0).abs() < 1e-4);
+        for fwd in values(&cameras, "FORWARD") {
+            let v: Vec<f32> = fwd.split(',').map(|s| s.trim().parse().unwrap()).collect();
+            let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            assert!((norm - 1.0).abs() < 1e-2, "FORWARD non normalisé: {v:?}");
+        }
+        let lighting = fs::read_to_string(root.join("data/lighting.ini")).unwrap();
+        assert!(lighting.contains("SUN_PITCH_ANGLE=") && lighting.contains("SUN_HEADING_ANGLE="));
         let readme = fs::read_to_string(root.join("LISEZMOI.txt")).unwrap();
         assert!(readme.contains("BACKDROP_") && readme.contains("AC_TIME_1"));
         let ui: serde_json::Value =

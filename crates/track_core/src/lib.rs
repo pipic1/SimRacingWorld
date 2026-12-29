@@ -7,6 +7,7 @@
 mod centerline;
 mod demo;
 mod geo;
+pub mod gpx;
 mod io;
 mod model;
 mod panorama;

@@ -72,6 +72,8 @@ pub enum Command {
     },
     Demo,
     Open(PathBuf),
+    /// Importe une trace GPS `.gpx` en nouveau projet éditable.
+    ImportGpx(PathBuf),
     /// Ouvre une copie sans nom : le fichier d'exemple n'est jamais réécrit.
     OpenExample(PathBuf),
     Save,
@@ -106,6 +108,7 @@ pub enum Event {
     Preview(Box<Preview>),
     Tile(TileKey, Pixels),
     Opened { path: PathBuf, example: bool, result: Result<Box<TrackProject>, String> },
+    ImportedGpx { path: PathBuf, result: Result<Box<TrackProject>, String> },
     Saved { path: PathBuf, revision: u64, document: u64, result: Result<(), String> },
     Session(Result<(), String>),
     Autosave(Result<(), String>),
@@ -320,7 +323,14 @@ impl Editor {
                 self.fit_pending = false;
             }
             Command::Demo => self.replace(demo_project(), None),
-            Command::Open(path) => self.open(path, false),
+            Command::Open(path) => {
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gpx")) {
+                    self.import_gpx(path);
+                } else {
+                    self.open(path, false);
+                }
+            }
+            Command::ImportGpx(path) => self.import_gpx(path),
             Command::OpenExample(path) => self.open(path, true),
             Command::Save => {
                 if let Some(path) = self.doc.path.clone() {
@@ -360,6 +370,16 @@ impl Editor {
         std::thread::spawn(move || {
             let result = TrackProject::load(&path).map(Box::new).map_err(|e| e.to_string());
             out.send(Event::Opened { path, example, result });
+        });
+    }
+
+    fn import_gpx(&self, path: PathBuf) {
+        let out = self.out.clone();
+        std::thread::spawn(move || {
+            let result = std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|xml| gpx::import_gpx(&xml).map(Box::new).map_err(|e| e.to_string()));
+            out.send(Event::ImportedGpx { path, result });
         });
     }
 
@@ -530,6 +550,25 @@ impl Editor {
                         self.notify(NoticeKind::Error, format!("« {name} » illisible : {e}"));
                     }
                 },
+                Event::ImportedGpx { path, result } => match result {
+                    Ok(p) => {
+                        let count = p.points.len();
+                        self.replace(*p, None);
+                        self.doc =
+                            Document::new(self.project().clone(), None, false, self.doc.revision());
+                        self.settings.base_map = BaseMap::Osm;
+                        self.notify(
+                            NoticeKind::Info,
+                            format!(
+                                "Trace GPX importée ({count} points) — téléchargez la zone pour le relief et le décor."
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        let name = file_name(&path);
+                        self.notify(NoticeKind::Error, format!("GPX « {name} » refusé : {e}"));
+                    }
+                },
                 Event::Saved { path, revision, document, result } => match result {
                     Ok(()) => {
                         self.notify(NoticeKind::Info, format!("Enregistré : {}", file_name(&path)));
@@ -554,6 +593,7 @@ impl Editor {
                 Event::Autosave(Ok(())) => {}
                 Event::Picked(_, None) => {}
                 Event::Picked(Pick::Open, Some(p)) => self.run(Command::Open(p)),
+                Event::Picked(Pick::ImportGpx, Some(p)) => self.run(Command::ImportGpx(p)),
                 Event::Picked(Pick::Save, Some(p)) => self.run(Command::SaveTo(p)),
                 Event::Picked(Pick::ExportFolder, p) => self.export_folder = p,
                 Event::Task { id, outcome } => {

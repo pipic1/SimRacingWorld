@@ -410,3 +410,46 @@ fn snapping_falls_back_to_osrm() {
     let far = LatLon::new(45.87, 3.9);
     assert!(matches!(snap_route(&fx.0, &[], &[ORIGIN, far]), Err(GeoError::NoRoute)));
 }
+
+#[test]
+#[ignore]
+fn live_endpoints_respond() {
+    let dir = std::env::temp_dir().join(format!("geo_osm-live-{}", std::process::id()));
+    let cfg = Config::new(&dir);
+    let _cleanup = scopeguard(&dir);
+
+    let tile = TileSource::new(&cfg).fetch(13, 4165, 2934).expect("tuile OSM");
+    assert!(tile.len() > 100 && tile.starts_with(b"\x89PNG"), "tuile inattendue: {} o", tile.len());
+    println!("tuile OSM OK ({} o)", tile.len());
+
+    let a = LatLon::new(45.0641, 6.4079);
+    let b = LatLon::new(45.0625, 6.4092);
+    let route = snap_route(&cfg, &[], &[a, b]).expect("OSRM");
+    assert!(route.len() >= 2, "itinéraire vide");
+    println!("OSRM OK ({} points)", route.len());
+
+    let mut p = TrackProject::new("galibier-test", a);
+    p.points = vec![SplinePoint::new(a), SplinePoint::new(b)];
+    let data = download_area(&cfg, &p, &|_| {}).expect("download_area");
+    assert!(data.terrain.is_some(), "relief absent: {:?}", data.warnings);
+    assert!(
+        data.features.as_ref().is_some_and(|f| !f.is_empty()),
+        "OSM absent: {:?}",
+        data.warnings
+    );
+    println!(
+        "download_area OK ({} éléments OSM, avertissements: {:?})",
+        data.features.as_ref().unwrap().len(),
+        data.warnings
+    );
+
+    fn scopeguard(path: &std::path::Path) -> impl Drop {
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        Clean(path.to_owned())
+    }
+}

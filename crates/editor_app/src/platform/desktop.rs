@@ -58,6 +58,9 @@ pub fn browse(pick: Pick, folder: &Path, name: &str) -> Option<PathBuf> {
     let project = |d: rfd::FileDialog| d.add_filter("Projet de spéciale", &["rallyproj"]);
     match pick {
         Pick::Open => project(dialog).set_title("Ouvrir une spéciale").pick_file(),
+        Pick::ImportGpx => {
+            dialog.add_filter("Trace GPS", &["gpx"]).set_title("Importer une trace GPX").pick_file()
+        }
         Pick::Save => {
             project(dialog).set_title("Enregistrer la spéciale").set_file_name(name).save_file()
         }

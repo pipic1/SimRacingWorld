@@ -7,7 +7,7 @@ mod profile;
 mod theme;
 mod widgets;
 
-use crate::platform;
+use crate::platform::{self, Pick};
 use crate::state::*;
 use dialogs::Dialog;
 use eframe::egui::{
@@ -92,6 +92,12 @@ impl App {
                 }
                 if item(ui, icon::FOLDER_OPEN, "Ouvrir…", "Ctrl+O") {
                     dialog = Some(Dialog::open(ed));
+                }
+                if platform::HAS_BROWSER
+                    && item(ui, icon::PATH, "Importer une trace GPX…", "Ctrl+I")
+                {
+                    dialog =
+                        dialogs::guard(ed, Command::Browse(Pick::ImportGpx, String::new()), out);
                 }
                 if item(ui, icon::MOUNTAINS, "Charger la démo", "") {
                     dialog = dialogs::guard(ed, Command::Demo, out);
@@ -225,6 +231,10 @@ impl App {
         }
         if pressed(ctrl(Key::O)) {
             self.dialog = Some(Dialog::open(&self.editor));
+        }
+        if platform::HAS_BROWSER && pressed(ctrl(Key::I)) {
+            self.dialog =
+                dialogs::guard(&self.editor, Command::Browse(Pick::ImportGpx, String::new()), out);
         }
         if pressed(ctrl(Key::E)) {
             self.dialog = Some(Dialog::export());

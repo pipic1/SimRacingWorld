@@ -45,7 +45,14 @@ impl Config {
         Self {
             cache_dir: cache_dir.into(),
             endpoints: Endpoints::default(),
-            user_agent: concat!("SimRacingWorld/", env!("CARGO_PKG_VERSION")).into(),
+            user_agent: concat!(
+                "SimRacingWorld/",
+                env!("CARGO_PKG_VERSION"),
+                " (+",
+                env!("CARGO_PKG_REPOSITORY"),
+                ")",
+            )
+            .into(),
             offline: false,
             retry_delay: Duration::from_secs(3),
         }

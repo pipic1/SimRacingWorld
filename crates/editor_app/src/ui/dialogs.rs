@@ -74,7 +74,11 @@ fn known_projects(ed: &Editor) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(platform::projects_dir()).into_iter().flatten().flatten();
     let mut own: Vec<_> = entries
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("rallyproj")))
+        .filter(|p| {
+            p.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("rallyproj") || e.eq_ignore_ascii_case("gpx")
+            })
+        })
         .filter(|p| !files.contains(p))
         .collect();
     own.sort();
