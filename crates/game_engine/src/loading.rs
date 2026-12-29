@@ -6,6 +6,7 @@
 
 use crate::Quality;
 use crate::assets::{self, TextureSet};
+use crate::ground::{self, Arrays};
 use crate::sky::{self, Air, Sky};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -56,14 +57,18 @@ pub struct Built {
     pub cells: Vec<Cell>,
     /// Absentes si elles n'ont pas changé depuis le monde précédent.
     pub textures: Option<HashMap<MaterialId, TextureSet>>,
+    pub ground_textures: Option<Arrays<Image>>,
+    /// Sol naturel, accotements herbeux compris.
+    pub ground: Vec<(Mesh, Aabb, Vec3)>,
     pub sky: Sky,
     pub horizon: Option<Horizon>,
     pub aerial: Option<Aerial>,
 }
 
-/// Terrain recouvert d'une orthophoto géoréférencée.
+/// Orthophoto géoréférencée, posée sur le sol naturel.
 pub struct Aerial {
-    pub meshes: Vec<(Mesh, Aabb, Vec3)>,
+    pub min: [f32; 2],
+    pub size: [f32; 2],
     pub albedo: Image,
 }
 
@@ -192,6 +197,7 @@ fn build(
             Quality::Low => 1024,
             Quality::Medium | Quality::High => 2048,
         },
+        blended_ground: true,
     };
     // La génération traite des données externes : une panique ne doit pas tuer la
     // surveillance du fichier.
@@ -201,6 +207,8 @@ fn build(
     let generated = begin.elapsed();
     let detailed = quality > Quality::Low;
 
+    let ground =
+        std::mem::take(&mut world.ground_patches).into_par_iter().map(ground::mesh).collect();
     let chunks: Vec<Chunk> = world
         .meshes
         .par_iter()
@@ -273,6 +281,7 @@ fn build(
         .flat_map_iter(|instances| split_cells(&lods_of, reach, instances, detailed))
         .collect();
 
+    let mut ground_textures = None;
     let textures = (*texture_seed != Some(project.seed)).then(|| {
         let size = match quality {
             Quality::Low => 256,
@@ -281,12 +290,20 @@ fn build(
         };
         let anisotropy = if detailed { 8 } else { 1 };
         *texture_seed = Some(project.seed);
+        let synthesize = |id: &MaterialId| world_gen::textures::synthesize(*id, size, project.seed);
+        let soils: Vec<_> = ground::LAYERS.par_iter().map(synthesize).collect();
+        ground_textures = Some(Arrays::new(&soils, detailed));
         MaterialId::ALL
             .par_iter()
             .map(|&id| {
                 // La planche des arbres lointains montre une soixantaine de vues.
-                let size = if id == MaterialId::TreeFar { 2 * size } else { size };
-                let source = world_gen::textures::synthesize(id, size, project.seed);
+                let source = match ground::LAYERS.iter().position(|l| *l == id) {
+                    Some(k) => soils[k].clone(),
+                    None if id == MaterialId::TreeFar => {
+                        world_gen::textures::synthesize(id, 2 * size, project.seed)
+                    }
+                    None => synthesize(&id),
+                };
                 let tiles = match id {
                     MaterialId::TreeFar => 8,
                     id if id.is_foliage() => 2,
@@ -306,16 +323,7 @@ fn build(
     });
     let aerial = world.aerial.take().map(|src| {
         let anisotropy = if detailed { 8 } else { 1 };
-        let meshes = src
-            .meshes
-            .par_iter()
-            .filter(|m| !m.mesh.indices.is_empty())
-            .map(|m| {
-                let (mesh, aabb) = assets::mesh(&m.mesh, detailed);
-                (mesh, aabb, Vec3::from(m.origin))
-            })
-            .collect();
-        Aerial { meshes, albedo: assets::aerial(&src, anisotropy) }
+        Aerial { min: src.min, size: src.size, albedo: assets::aerial(&src, anisotropy) }
     });
     info!(
         "monde prêt en {:.1} s (génération {:.1} s) : {} maillages, {} instances",
@@ -331,6 +339,8 @@ fn build(
         models,
         cells,
         textures,
+        ground_textures,
+        ground,
         sky,
         horizon,
         aerial,

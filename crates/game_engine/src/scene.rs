@@ -4,6 +4,7 @@ use crate::Quality;
 use crate::assets::TextureSet;
 use crate::camera::GameCamera;
 use crate::foliage::{self, FoliageMaterial, Skin};
+use crate::ground::{self, Arrays, GroundMaterial};
 use crate::loading::{Built, Cell, Loader, News};
 use crate::sky::{GLOW_EXPONENT, Sky};
 use crate::stage::{Frozen, Stage, Tick};
@@ -38,6 +39,9 @@ struct Sun;
 struct Materials(HashMap<MaterialId, Skin>);
 
 type Part = (Skin, (Mesh3d, Aabb, VisibilityRange));
+#[derive(Resource, Default)]
+struct GroundTextures(Option<Arrays<Handle<Image>>>);
+
 
 /// Végétation du monde courant.
 #[derive(Resource, Default)]
@@ -73,6 +77,7 @@ impl Plugin for ScenePlugin {
             details: String::new(),
         })
         .init_resource::<Materials>()
+        .init_resource::<GroundTextures>()
         .init_resource::<Flora>()
         .init_resource::<Settling>()
         .add_systems(Startup, spawn_sun)
@@ -116,7 +121,11 @@ fn receive(
     mut images: ResMut<Assets<Image>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
     mut windy: ResMut<Assets<FoliageMaterial>>,
-    quality: Res<Quality>,
+    (mut soils, mut soil_textures, quality): (
+        ResMut<Assets<GroundMaterial>>,
+        ResMut<GroundTextures>,
+        Res<Quality>,
+    ),
 ) {
     let mut built = match loader.poll() {
         None => return,
@@ -150,16 +159,19 @@ fn receive(
             .collect();
     }
 
+    if let Some(t) = built.ground_textures.take() {
+        soil_textures.0 =
+            Some(Arrays { colors: images.add(t.colors), surfaces: images.add(t.surfaces) });
+    }
+
     let root = commands.spawn((WorldRoot, Transform::default(), Visibility::default())).id();
-    let Built { project, world, chunks, models, cells, sky, horizon, aerial, .. } = *built;
-    if let Some(aerial) = aerial {
-        let material = standard.add(StandardMaterial {
-            base_color_texture: Some(images.add(aerial.albedo)),
-            perceptual_roughness: 0.94,
-            reflectance: 0.14,
-            ..default()
-        });
-        for (mesh, aabb, origin) in aerial.meshes {
+    let Built { project, world, chunks, ground, models, cells, sky, horizon, aerial, .. } = *built;
+    if let Some(arrays) = &soil_textures.0 {
+        let photo = aerial.map(|a| (images.add(a.albedo), a.min, a.size));
+        let material = soils.add(ground::material(arrays, photo, *quality > Quality::Low));
+        for (mesh, aabb, origin) in ground {
+            // Le relief est lisse à l'échelle des ombres portées : l'y inscrire doublerait
+            // le coût des cascades pour de l'acné sur les pentes rasantes.
             commands.spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(material.clone()),
@@ -178,8 +190,6 @@ fn receive(
             ChildOf(root),
         ));
         materials.0[&chunk.material].dress(&mut entity);
-        // Le relief est lisse à l'échelle des ombres portées : l'y inscrire doublerait le
-        // coût des cascades pour de l'acné sur les pentes rasantes.
         if chunk.ground {
             entity.insert(NotShadowCaster);
         }

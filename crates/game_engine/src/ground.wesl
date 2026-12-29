@@ -1,0 +1,301 @@
+// Sol naturel : six textures mélangées au pixel selon les parts portées par les sommets,
+// recouvertes par l'orthophoto quand le projet en contient une.
+//
+// Les UV se déduisent de la position monde ; `uv` et `uv_b` transportent les parts de
+// culture, neige, roche et éboulis (ou le profil du bord de route), `color` la teinte de l'herbe et la clarté de la roche.
+
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::view,
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+struct GroundParams {
+    // Coin nord-ouest de la photo, puis inverse de son étendue (m).
+    photo: vec4<f32>,
+    // Présence de la photo ; textures détaillées ; largeur du fondu de bordure (m).
+    options: vec4<f32>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: GroundParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var colors: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var tiled: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var surfaces: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var photo: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var photo_sampler: sampler;
+
+const GRASS: i32 = 0;
+const ROCK: i32 = 1;
+const SCREE: i32 = 2;
+const FIELD: i32 = 3;
+const SNOW: i32 = 4;
+const DIRT: i32 = 5;
+
+struct Layer {
+    color: vec3<f32>,
+    // Relief relatif, pour que les creux se remplissent d'abord.
+    height: f32,
+    // Inclinaison de la normale, en espace monde.
+    tilt: vec3<f32>,
+    rough: f32,
+    occlusion: f32,
+}
+
+// Point observé et ses dérivées, partagés par toutes les lectures.
+struct Spot {
+    p: vec3<f32>,
+    dx: vec3<f32>,
+    dy: vec3<f32>,
+    // 0 près de la caméra, 1 au loin.
+    far: f32,
+    // Bruit qui alterne deux échelles de la même texture.
+    swap: f32,
+    detailed: bool,
+}
+
+fn hash(c: vec2<i32>) -> f32 {
+    var h = (bitcast<u32>(c.x) * 0x9E3779B1u) ^ (bitcast<u32>(c.y) * 0x85EBCA77u);
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12u)) * 0x297A2D39u;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777215.0;
+}
+
+// Bruit de valeur dans [-1, 1].
+fn noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = p - cell;
+    let u = f * f * (3.0 - 2.0 * f);
+    let c = vec2<i32>(cell);
+    let top = mix(hash(c), hash(c + vec2(1, 0)), u.x);
+    let bottom = mix(hash(c + vec2(0, 1)), hash(c + vec2(1, 1)), u.x);
+    return mix(top, bottom, u.y) * 2.0 - 1.0;
+}
+
+fn tap(id: i32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, detailed: bool) -> Layer {
+    var out: Layer;
+    let c = textureSampleGrad(colors, tiled, uv, id, dx, dy);
+    out.color = c.rgb;
+    out.height = c.a;
+    out.rough = 0.95;
+    out.occlusion = 1.0;
+    if detailed {
+        let s = textureSampleGrad(surfaces, tiled, uv, id, dx, dy);
+        out.tilt = vec3(s.xy * 2.0 - 1.0, 0.0);
+        out.rough = s.z;
+        out.occlusion = s.w;
+    }
+    return out;
+}
+
+fn blend(a: Layer, b: Layer, t: f32) -> Layer {
+    var out: Layer;
+    out.color = mix(a.color, b.color, t);
+    out.height = mix(a.height, b.height, t);
+    out.tilt = mix(a.tilt, b.tilt, t);
+    out.rough = mix(a.rough, b.rough, t);
+    out.occlusion = mix(a.occlusion, b.occlusion, t);
+    return out;
+}
+
+// Texture à deux échelles et deux orientations : aucune répétition ne s'aligne.
+fn varied(id: i32, tile: f32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, spot: Spot) -> Layer {
+    let k = 1.0 / tile;
+    if !spot.detailed {
+        return tap(id, p * k, dx * k, dy * k, false);
+    }
+    let near = tap(id, p * k, dx * k, dy * k, true);
+    let r = mat2x2<f32>(0.754, 0.657, -0.657, 0.754) * (k * 0.31);
+    var wide = tap(id, r * p + 0.37, r * dx, r * dy, true);
+    // Retour de la normale dans le repère non tourné ; relief plus doux, car étiré.
+    let t = wide.tilt.xy * vec2(1.0, -1.0);
+    wide.tilt = vec3(vec2(0.754 * t.x + 0.657 * t.y, 0.657 * t.x - 0.754 * t.y), 0.0) * 0.8;
+    return blend(near, wide, mix(0.12 + 0.5 * smoothstep(-0.35, 0.35, spot.swap), 0.85, spot.far));
+}
+
+// Vue de dessus ; l'axe vertical de la texture suit le sud.
+fn flat_layer(id: i32, tile: f32, spot: Spot) -> Layer {
+    var out = varied(id, tile, spot.p.xz, spot.dx.xz, spot.dy.xz, spot);
+    out.tilt = vec3(out.tilt.x, 0.0, -out.tilt.y);
+    return out;
+}
+
+// Projection selon la pente : une paroi n'étire pas sa texture.
+fn cliff_layer(id: i32, tile: f32, spot: Spot, normal: vec3<f32>) -> Layer {
+    var out = flat_layer(id, tile, spot);
+    let w = pow(abs(normal), vec3(4.0));
+    let side = smoothstep(0.35, 0.65, (w.x + w.z) / (w.x + w.y + w.z));
+    if !spot.detailed || side <= 0.0 {
+        return out;
+    }
+    var wall: Layer;
+    if w.x > w.z {
+        let flip = vec2(1.0, -1.0);
+        wall = varied(id, tile, spot.p.zy * flip, spot.dx.zy * flip, spot.dy.zy * flip, spot);
+        wall.tilt = vec3(0.0, wall.tilt.y, wall.tilt.x);
+    } else {
+        let flip = vec2(1.0, -1.0);
+        wall = varied(id, tile, spot.p.xy * flip, spot.dx.xy * flip, spot.dy.xy * flip, spot);
+        wall.tilt = vec3(wall.tilt.x, wall.tilt.y, 0.0);
+    }
+    return blend(out, wall, side);
+}
+
+// Part effective d'un sol : la frontière à 0,5 devient irrégulière et suit le relief.
+fn presence(weight: f32, ragged: f32, height: f32, softness: f32) -> f32 {
+    let free = 4.0 * weight * (1.0 - weight);
+    let w = weight + free * (0.34 * ragged + 0.3 * (height - 0.5));
+    return smoothstep(0.5 - softness, 0.5 + softness, w);
+}
+
+// Bord de route et chaussées meubles, de l'axe vers la prairie : gravier tassé en ornières
+// plus claires, pierres libres au milieu et sur les bords, terre, puis herbe.
+fn roadside(meadow: Layer, spot: Spot, l: f32, half: f32, kind: f32, gravel: f32, ragged: f32) -> Layer {
+    let q = spot.p.xz;
+    let jitter = 0.3 * ragged + 0.16 * noise(q / 0.45);
+    let edge = abs(l) - half + jitter;
+    let bare = max(gravel, 0.1);
+    var earth = flat_layer(DIRT, 3.0, spot);
+    earth.color *= vec3(1.35, 1.25, 1.15);
+    var stones = flat_layer(SCREE, 3.0, spot);
+    stones.color *= vec3(1.08, 0.96, 0.78);
+
+    // Lisière de terre, où l'herbe s'avance par touffes.
+    let soil = blend(earth, stones, smoothstep(0.35, -0.15, edge - bare + 0.3 * (stones.height - 0.5)));
+    var out = blend(meadow, soil, smoothstep(1.15, 0.15, edge - bare + 0.5 * (meadow.height - 0.5)));
+    if kind < 0.5 {
+        return out;
+    }
+    let wander = 0.22 * noise(q / 23.0 + 9.0);
+    let a = abs(l - wander);
+    let main_rut = exp(-pow((a - 0.8) / 0.3, 2.0));
+    let second = 0.55 * exp(-pow((a - 1.95) / 0.38, 2.0)) * smoothstep(2.2, 2.8, half);
+    let rut = max(main_rut, second);
+    if kind > 2.5 {
+        // Chemin d'herbe : seules les ornières sont à nu.
+        return blend(out, blend(meadow, earth, smoothstep(0.35, 0.75, rut + 0.3 * ragged)), smoothstep(0.2, -0.2, edge));
+    }
+    let loose = smoothstep(0.5, 0.0, rut) * smoothstep(-1.1, 0.0, abs(l) - half);
+    let packed = clamp(0.3 + 0.6 * rut - 0.35 * loose + 0.35 * ragged + 0.2 * (kind - 1.0), 0.0, 1.0);
+    var track = blend(stones, earth, smoothstep(0.25, 0.8, packed + 0.35 * (0.5 - stones.height)));
+    track.color *= mix(vec3(1.0), vec3(1.28, 1.22, 1.15), rut) * (1.0 - 0.2 * loose);
+    track.tilt *= mix(1.0, 0.45, rut);
+    track.occlusion *= 1.0 - 0.12 * loose;
+    return blend(out, track, smoothstep(0.3, -0.2, edge));
+}
+
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var pbr = pbr_input_from_standard_material(in, is_front);
+    let normal = normalize(in.world_normal);
+    var spot: Spot;
+    spot.p = in.world_position.xyz;
+    spot.dx = dpdx(spot.p);
+    spot.dy = dpdy(spot.p);
+    let distance = length(view.world_position - spot.p);
+    spot.far = smoothstep(15.0, 110.0, distance);
+    spot.detailed = params.options.y > 0.5;
+    let q = spot.p.xz;
+    let fine = noise(q / 1.7);
+    let medium = noise(q / 7.3 + 11.0);
+    let broad = noise(q / 31.0 + 5.0);
+    let wide = noise(q / 143.0 + 3.0);
+    spot.swap = 0.7 * medium + 0.4 * fine;
+
+    let along_road = in.uv.x < -1.0;
+    let parts = select(vec4(in.uv, in.uv_b), vec4(0.0), along_road);
+    let field = parts.x;
+    let snow = parts.y;
+    let rock = parts.z;
+    let scree = parts.w;
+    let stone = in.color.a;
+    let ragged = 0.45 * fine + 0.4 * medium + 0.3 * broad;
+    let softness = mix(0.13, 0.3, spot.far);
+
+    var ground = flat_layer(GRASS, 3.0, spot);
+    // Prairie : plaques plus sèches, plus rases ou plus grasses.
+    let patchy = 0.5 * broad + 0.3 * medium + 0.35 * wide;
+    ground.color *= in.color.rgb * mix(vec3(0.82, 0.9, 0.8), vec3(1.2, 1.09, 1.12), 0.5 + 0.5 * patchy);
+    if scree > 0.02 {
+        var layer = cliff_layer(SCREE, 3.0, spot, normal);
+        layer.color *= 0.55 * stone * (1.0 + 0.16 * patchy);
+        ground = blend(ground, layer, presence(scree, ragged, layer.height, softness));
+    }
+    if rock > 0.02 {
+        var layer = cliff_layer(ROCK, 4.0, spot, normal);
+        layer.color *= stone * (1.0 + 0.2 * patchy);
+        // Talus de basse altitude : terre à nu entre les blocs.
+        let earthy = smoothstep(1.7, 1.1, stone) * smoothstep(-0.25, 0.2, medium + 0.5 * fine - 0.8 * (layer.height - 0.5));
+        if earthy > 0.01 {
+            var earth = cliff_layer(DIRT, 3.0, spot, normal);
+            earth.color *= vec3(1.15, 1.05, 0.95);
+            layer = blend(layer, earth, earthy);
+        }
+        ground = blend(ground, layer, presence(rock, ragged, layer.height, softness));
+    }
+    if field > 0.02 {
+        let layer = flat_layer(FIELD, 5.0, spot);
+        ground = blend(ground, layer, presence(field, 0.6 * ragged, layer.height, softness));
+    }
+    if snow > 0.02 {
+        // La neige comble les creux : elle tient d'abord là où le sol est bas.
+        let layer = flat_layer(SNOW, 5.0, spot);
+        let below = ground.height;
+        ground = blend(ground, layer, presence(snow, ragged, 1.0 - below, softness));
+    }
+
+    if along_road {
+        ground = roadside(ground, spot, in.uv.x + 40.0, in.uv.y, in.uv_b.x, in.uv_b.y, ragged);
+    }
+
+    if params.options.x > 0.5 {
+        let place = (q - params.photo.xy) * params.photo.zw;
+        let uv = clamp(place, vec2(0.0), vec2(1.0));
+        let seen = textureSample(photo, photo_sampler, uv).rgb;
+        let margin = min(place, 1.0 - place) / params.photo.zw;
+        let inside = min(margin.x, margin.y) + params.options.z * 0.3 * (medium + broad);
+        var cover = smoothstep(0.0, params.options.z, inside);
+        // Le grain procédural module la photo, trop grossière de près. Sous l'herbe de la
+        // photo, celui de l'herbe ; ailleurs, celui des cailloux.
+        let light = luminance(seen);
+        let green = smoothstep(0.0, 0.12, (seen.g - max(seen.r * 0.93, seen.b)) / max(light, 0.01));
+        var grain = flat_layer(SCREE, 3.0, spot);
+        let grass = flat_layer(GRASS, 3.0, spot);
+        let coarse = 1.0 - smoothstep(0.35, 0.65, green + 0.25 * ragged);
+        grain.color /= 0.163;
+        var turf = grass;
+        turf.color /= vec3(0.058, 0.08, 0.021);
+        grain = blend(turf, grain, coarse);
+        let tone = clamp(luminance(grain.color), 0.25, 2.4);
+        let close = 1.0 - smoothstep(25.0, 260.0, distance);
+        // Tout près, un peu de la couleur propre de la texture évite l'aplat.
+        let hue = clamp(grain.color / max(luminance(grain.color), 0.05), vec3(0.6), vec3(1.6));
+        var painted = seen * mix(1.0, tone, mix(0.35, 0.95, close)) * mix(vec3(1.0), hue, 0.35 * close);
+        painted *= 1.0 + 0.1 * patchy;
+        // Bord de route : la photo y montre souvent la chaussée réelle, seul le vert compte.
+        if along_road {
+            cover *= (1.0 - coarse) * smoothstep(0.4, 1.4, abs(in.uv.x + 40.0) - in.uv.y);
+        }
+        // Une photo d'été ne montre pas la neige que le projet demande.
+        cover *= 1.0 - 0.85 * smoothstep(0.4, 0.7, snow);
+        var shown = grain;
+        shown.color = painted;
+        ground = blend(ground, shown, cover);
+    }
+
+    pbr.material.base_color = vec4(ground.color, 1.0);
+    pbr.material.perceptual_roughness = clamp(ground.rough, 0.3, 1.0);
+    pbr.material.metallic = 0.0;
+    pbr.diffuse_occlusion = vec3(ground.occlusion);
+    if spot.detailed {
+        pbr.N = normalize(normal + ground.tilt * (1.0 - 0.5 * spot.far));
+    }
+    var out: FragmentOutput;
+    out.color = apply_pbr_lighting(pbr);
+    out.color = main_pass_post_lighting_processing(pbr, out.color);
+    return out;
+}

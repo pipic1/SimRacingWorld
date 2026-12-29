@@ -256,11 +256,35 @@ pub struct World {
     pub backdrop: Option<Backdrop>,
     /// Sol texturé par orthophoto aérienne réelle, si le projet en contient.
     pub aerial: Option<AerialTerrain>,
+    /// Sol naturel à mélanger au pixel, à la place des maillages « terrain » et
+    /// « aerial » ; vide sans [`crate::Options::blended_ground`].
+    pub ground_patches: Vec<GroundPatch>,
+}
+
+/// Case de sol naturel d'un seul tenant : chaque sommet porte la part de chaque sol, le
+/// moteur les mélange au pixel. Les UV se déduisent de la position monde en plan.
+#[derive(Debug, Clone, Default)]
+pub struct GroundPatch {
+    /// Position monde de l'origine locale.
+    pub origin: [f32; 3],
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    /// Teinte linéaire de l'herbe, puis éclaircissement de la roche.
+    pub tints: Vec<[f32; 4]>,
+    /// Terrain : culture, neige, roche, éboulis, de 0 à 1 ; frontière à 0,5, comme la
+    /// physique. Bord de route si le premier est négatif : écart latéral à l'axe moins
+    /// 40 m, demi-largeur, revêtement (0 enrobé, 1 gravier, 2 terre, 3 herbe) et largeur
+    /// d'accotement gravillonné.
+    pub weights: Vec<[f32; 4]>,
+    pub indices: Vec<u32>,
 }
 
 /// Portion du terrain couverte par une photographie aérienne géoréférencée.
 #[derive(Debug, Clone)]
 pub struct AerialTerrain {
+    /// Emprise au sol : coin nord-ouest et étendue, en mètres.
+    pub min: [f32; 2],
+    pub size: [f32; 2],
     pub meshes: Vec<WorldMesh>,
     pub texture_size: [u32; 2],
     /// RGBA8 sRGB prêt pour le GPU.

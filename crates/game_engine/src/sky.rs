@@ -307,24 +307,47 @@ impl Air {
         c
     }
 
-    /// Couleur et opacité d'une couche de cumulus aplatis.
+    /// Couleur et opacité des nuages : cumulus éclairés par le soleil sous un voile de
+    /// cirrus étirés.
     fn cloud(&self, dir: Vec3) -> (Vec3, f32) {
-        let p = Vec2::new(dir.x, dir.z) / (dir.y + 0.06) * 1.1;
-        let density = |p: Vec2| {
-            let v = fbm(p, self.seed) + 0.28 * (fbm(p * 5.0, self.seed + 5) - 0.5);
-            ((v - (1.0 - self.cloud_cover)) * 3.6).clamp(0.0, 1.0)
-        };
-        let here = density(p);
+        let fade = (dir.y * 9.0).min(1.0);
+        let flat = Vec2::new(dir.x, dir.z);
+        // Cirrus : filaments étirés par le vent, minces et blancs.
+        let q = flat / (dir.y + 0.16);
+        let curl = fbm(q * 0.8, self.seed + 40) - 0.5;
+        let streak = fbm(
+            Vec2::new(q.x * 0.9 + q.y * 0.5 + curl, (q.y * 0.9 - q.x * 0.5) * 4.5 + 2.0 * curl),
+            self.seed + 47,
+        );
+        let veil = ((streak - 0.47) * 2.6).clamp(0.0, 1.0) * 0.38 * fade;
+        let high = self.cloud_light * 1.05;
+
+        let p = flat / (dir.y + 0.06) * 1.1;
+        let warp = Vec2::new(
+            fbm_of(p * 1.7, self.seed + 21, 3) - 0.5,
+            fbm_of(p * 1.7, self.seed + 27, 3) - 0.5,
+        );
+        let threshold = 1.0 - self.cloud_cover;
+        let body = |p: Vec2| (fbm_of(p, self.seed, 4) - threshold) * 3.6;
+        // Bourgeonnements : le bord est rongé, le cœur reste plein.
+        let puff = fbm(p * 5.5 + warp * 2.0, self.seed + 5) - 0.5;
+        let at = p + warp * 0.22;
+        let here = (body(at) + 1.3 * puff).clamp(0.0, 1.0);
         if here <= 0.0 {
-            return (Vec3::ZERO, 0.0);
+            return (high, veil);
         }
-        let toward = Vec2::new(self.sun.x, self.sun.z).normalize_or_zero() * 0.12;
-        let blocked = 0.6 * density(p + toward) + 0.4 * here;
+        // Épaisseur traversée vers le soleil : flancs clairs, dessous gris.
+        let step = Vec2::new(self.sun.x, self.sun.z).normalize_or_zero() * 0.07;
+        let toward: f32 =
+            (1..=3).map(|k| (body(at + step * k as f32) + 0.6 * puff).clamp(0.0, 1.0)).sum();
+        let through = (-0.75 * toward - 0.55 * here).exp();
         // Contre-jour : le bord des nuages s'illumine vers le soleil.
         let rim = dir.dot(self.sun).max(0.0).powi(12) * (1.0 - here) * 0.5;
-        let lit = self.cloud_light.lerp(self.cloud_shade, blocked) + self.sun_lux * rim * 0.3;
-        let fade = (dir.y * 9.0).min(1.0);
-        (lit, (here * 1.4).min(0.92) * fade)
+        let lit = self.cloud_shade.lerp(self.cloud_light, (1.7 * through).min(1.0))
+            + self.sun_lux * rim * 0.3;
+        let low = (here * here * (3.0 - 2.0 * here) * 1.25).min(0.95) * fade;
+        let alpha = low + veil * (1.0 - low);
+        ((lit * low + high * veil * (1.0 - low)) / alpha.max(1e-4), alpha)
     }
 }
 
@@ -428,8 +451,12 @@ fn noise(p: Vec2, seed: u32) -> f32 {
 
 /// Bruit fractal entre 0 et 1.
 fn fbm(p: Vec2, seed: u32) -> f32 {
+    fbm_of(p, seed, 5)
+}
+
+fn fbm_of(p: Vec2, seed: u32, octaves: u32) -> f32 {
     let (mut p, mut amplitude, mut sum, mut total) = (p, 0.5, 0.0, 0.0);
-    for octave in 0..5 {
+    for octave in 0..octaves {
         sum += amplitude * noise(p, seed.wrapping_add(octave * 131));
         total += amplitude;
         amplitude *= 0.5;
