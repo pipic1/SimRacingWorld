@@ -13,7 +13,7 @@ pub use document::{Document, Edit, GeoData, Info};
 pub use presets::PRESETS;
 pub use preview::Preview;
 pub use settings::{BaseMap, Settings, TrackColor};
-pub use tasks::{ExportKind, ExportRequest, Job, JobKind};
+pub use tasks::{ExportKind, ExportRequest, Job, JobKind, safe_name};
 pub use tiles::{Layer, Pixels, TileKey, TilePool};
 pub use view::{MapView, from_mercator, mercator};
 
