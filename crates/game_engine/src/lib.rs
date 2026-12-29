@@ -29,6 +29,8 @@ mod stage;
 mod telemetry;
 mod vehicle;
 
+mod tarmac;
+
 pub use camera::CameraKind;
 pub use menu::Page;
 pub use shot::Shot;
@@ -107,6 +109,7 @@ pub fn run(options: Options) -> AppExit {
         loading::LoadingPlugin { project: options.project, watch: options.watch },
         foliage::FoliagePlugin,
         ground::GroundPlugin,
+        tarmac::TarmacPlugin,
         scene::ScenePlugin,
         stage::StagePlugin { autopilot: options.autopilot },
         camera::CameraPlugin { kind: options.camera },

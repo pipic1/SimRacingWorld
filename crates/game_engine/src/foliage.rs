@@ -1,6 +1,7 @@
 //! Matériaux de feuillage : découpe adoucie, lumière transmise et balancement au vent.
 
 use crate::Quality;
+use crate::tarmac::TarmacMaterial;
 use bevy::asset::embedded_asset;
 use bevy::ecs::system::EntityCommands;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
@@ -40,6 +41,7 @@ impl Plugin for FoliagePlugin {
 pub enum Skin {
     Plain(Handle<StandardMaterial>),
     Windy(Handle<FoliageMaterial>),
+    Tarmac(Handle<TarmacMaterial>),
 }
 
 impl Skin {
@@ -47,6 +49,7 @@ impl Skin {
         match self {
             Self::Plain(m) => entity.insert(MeshMaterial3d(m.clone())),
             Self::Windy(m) => entity.insert(MeshMaterial3d(m.clone())),
+            Self::Tarmac(m) => entity.insert(MeshMaterial3d(m.clone())),
         };
     }
 }

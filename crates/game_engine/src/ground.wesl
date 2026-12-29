@@ -148,6 +148,15 @@ fn presence(weight: f32, ragged: f32, height: f32, softness: f32) -> f32 {
     return smoothstep(0.5 - softness, 0.5 + softness, w);
 }
 
+// Profil des ornières : 1 au fond.
+fn ruts(q: vec2<f32>, l: f32, half: f32) -> f32 {
+    let wander = 0.22 * noise(q / 23.0 + 9.0);
+    let a = abs(l - wander);
+    let main_rut = exp(-pow((a - 0.8) / 0.3, 2.0));
+    let second = 0.55 * exp(-pow((a - 1.95) / 0.38, 2.0)) * smoothstep(2.2, 2.8, half);
+    return max(main_rut, second);
+}
+
 // Bord de route et chaussées meubles, de l'axe vers la prairie : gravier tassé en ornières
 // plus claires, pierres libres au milieu et sur les bords, terre, puis herbe.
 fn roadside(meadow: Layer, spot: Spot, l: f32, half: f32, kind: f32, gravel: f32, ragged: f32) -> Layer {
@@ -166,11 +175,7 @@ fn roadside(meadow: Layer, spot: Spot, l: f32, half: f32, kind: f32, gravel: f32
     if kind < 0.5 {
         return out;
     }
-    let wander = 0.22 * noise(q / 23.0 + 9.0);
-    let a = abs(l - wander);
-    let main_rut = exp(-pow((a - 0.8) / 0.3, 2.0));
-    let second = 0.55 * exp(-pow((a - 1.95) / 0.38, 2.0)) * smoothstep(2.2, 2.8, half);
-    let rut = max(main_rut, second);
+    let rut = ruts(q, l, half);
     if kind > 2.5 {
         // Chemin d'herbe : seules les ornières sont à nu.
         return blend(out, blend(meadow, earth, smoothstep(0.35, 0.75, rut + 0.3 * ragged)), smoothstep(0.2, -0.2, edge));
@@ -289,6 +294,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         cover *= 1.0 - max(stony * (1.0 - smoothstep(80.0, 250.0, distance)), 0.9 * steep);
         // Une photo d'été ne montre pas la neige que le projet demande.
         cover *= 1.0 - 0.85 * smoothstep(0.4, 0.7, snow);
+        // Une photo aérienne est voilée : assombrie et ravivée, elle cesse de paraître blanche.
+        painted = max(mix(vec3(luminance(painted)), painted, 1.18) * 0.78, vec3(0.0));
         var shown = grain;
         shown.color = painted;
         ground = blend(ground, shown, cover);
@@ -301,6 +308,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.diffuse_occlusion *= vec3(ground.occlusion);
     if spot.detailed {
         pbr.N = normalize(normal + ground.tilt * (1.0 - 0.5 * spot.far));
+    }
+    // Ornières et cordon central en relief, pour accrocher la lumière rasante.
+    let lateral = in.uv.x + 40.0;
+    let dug = ruts(q, lateral, in.uv.y) * (1.0 - smoothstep(in.uv.y - 0.4, in.uv.y, abs(lateral)));
+    let loose_road = along_road && in.uv_b.x > 0.5;
+    let depth = select(0.0, -0.07 * dug + 0.015 * dug * fine, loose_road);
+    let r1 = cross(spot.dy, pbr.N);
+    let r2 = cross(pbr.N, spot.dx);
+    let det = dot(spot.dx, r1);
+    let slope = sign(det) * (dpdx(depth) * r1 + dpdy(depth) * r2);
+    if loose_road && abs(det) > 1e-9 {
+        pbr.N = normalize(abs(det) * pbr.N - slope);
     }
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr);

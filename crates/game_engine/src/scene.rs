@@ -8,6 +8,7 @@ use crate::ground::{self, Arrays, GroundMaterial};
 use crate::loading::{Built, Cell, Loader, News};
 use crate::sky::{GLOW_EXPONENT, Sky};
 use crate::stage::{Frozen, Stage, Tick};
+use crate::tarmac::{self, Tarmac, TarmacMaterial};
 use bevy::camera::Exposure;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::VisibilityRange;
@@ -140,10 +141,11 @@ fn receive(
     mut images: ResMut<Assets<Image>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
     mut windy: ResMut<Assets<FoliageMaterial>>,
-    (mut soils, mut soil_textures, quality): (
+    (mut soils, mut soil_textures, quality, mut roads): (
         ResMut<Assets<GroundMaterial>>,
         ResMut<GroundTextures>,
         Res<Quality>,
+        ResMut<Assets<TarmacMaterial>>,
     ),
 ) {
     let mut built = match loader.poll() {
@@ -173,6 +175,10 @@ fn receive(
             .into_iter()
             .map(|(id, set)| {
                 let base = material(id, set, &mut images);
+                if id == MaterialId::Asphalt && *quality > Quality::Low {
+                    let tarmac = TarmacMaterial { base, extension: Tarmac::default() };
+                    return (id, Skin::Tarmac(roads.add(tarmac)));
+                }
                 (id, foliage::skin(id, base, *quality, &mut standard, &mut windy))
             })
             .collect();
@@ -185,6 +191,12 @@ fn receive(
 
     let root = commands.spawn((WorldRoot, Transform::default(), Visibility::default())).id();
     let Built { project, world, chunks, ground, models, cells, sky, horizon, aerial, .. } = *built;
+    if let Some(Skin::Tarmac(handle)) = materials.0.get(&MaterialId::Asphalt)
+        && let Some(mut road) = roads.get_mut(handle)
+    {
+        let widths = world.line.samples.iter().map(|s| s.width);
+        road.extension.params = tarmac::params(&project, widths);
+    }
     if let Some(arrays) = &soil_textures.0 {
         let photo = aerial.map(|a| (images.add(a.albedo), a.min, a.size));
         let material = soils.add(ground::material(arrays, photo, *quality > Quality::Low));
