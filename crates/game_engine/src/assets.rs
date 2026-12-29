@@ -7,7 +7,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use world_gen::textures::PbrTextures;
-use world_gen::{Instance, MeshData};
+use world_gen::{Backdrop, Instance, MeshData};
 
 /// Maillage prêt pour le GPU et sa boîte englobante, calculée ici car les sommets ne
 /// restent pas en mémoire centrale.
@@ -56,33 +56,53 @@ pub fn textures(source: PbrTextures, cutout: bool, normal: bool, anisotropy: u16
     let size = source.size;
     TextureSet {
         albedo: image(
-            size,
-            mip_chain(source.albedo, size, if cutout { Mip::Cutout } else { Mip::Color }),
+            [size; 2],
+            mip_chain(source.albedo, [size; 2], if cutout { Mip::Cutout } else { Mip::Color }),
             TextureFormat::Rgba8UnormSrgb,
             anisotropy,
         ),
         orm: image(
-            size,
-            mip_chain(source.orm, size, Mip::Linear),
+            [size; 2],
+            mip_chain(source.orm, [size; 2], Mip::Linear),
             TextureFormat::Rgba8Unorm,
             anisotropy,
         ),
         normal: normal.then(|| {
-            let mips = mip_chain(source.normal, size, Mip::Normal);
-            image(size, mips, TextureFormat::Rgba8Unorm, anisotropy)
+            let mips = mip_chain(source.normal, [size; 2], Mip::Normal);
+            image([size; 2], mips, TextureFormat::Rgba8Unorm, anisotropy)
         }),
     }
 }
 
-fn image(size: u32, mips: Vec<u8>, format: TextureFormat, anisotropy: u16) -> Image {
-    let extent = Extent3d { width: size, height: size, depth_or_array_layers: 1 };
+/// Images du panorama ; `skip` premiers niveaux écartés pour les petites machines.
+pub fn backdrop(source: &Backdrop, skip: u32, normal: bool) -> (Image, Option<Image>) {
+    let make = |data: &[u8], kind: Mip, format: TextureFormat| {
+        let [w, h] = source.texture_size;
+        let skip = skip.min(w.min(h).ilog2());
+        let mut mips = mip_chain(data.to_vec(), [w, h], kind);
+        let dropped: u32 = (0..skip).map(|k| (w >> k) * (h >> k) * 4).sum();
+        mips.drain(..dropped as usize);
+        let mut image = image([w >> skip, h >> skip], mips, format, 8);
+        if let ImageSampler::Descriptor(d) = &mut image.sampler {
+            d.address_mode_v = ImageAddressMode::ClampToEdge;
+        }
+        image
+    };
+    (
+        make(&source.albedo, Mip::Color, TextureFormat::Rgba8UnormSrgb),
+        normal.then(|| make(&source.normal, Mip::Normal, TextureFormat::Rgba8Unorm)),
+    )
+}
+
+fn image([w, h]: [u32; 2], mips: Vec<u8>, format: TextureFormat, anisotropy: u16) -> Image {
+    let extent = Extent3d { width: w, height: h, depth_or_array_layers: 1 };
     let mut image = Image::new_uninit(
         extent,
         TextureDimension::D2,
         format,
         RenderAssetUsages::RENDER_WORLD,
     );
-    image.texture_descriptor.mip_level_count = size.ilog2() + 1;
+    image.texture_descriptor.mip_level_count = w.max(h).ilog2() + 1;
     image.data = Some(mips);
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
@@ -108,7 +128,7 @@ enum Mip {
 }
 
 /// Chaîne complète de mipmaps, du plus grand au plus petit.
-fn mip_chain(base: Vec<u8>, size: u32, kind: Mip) -> Vec<u8> {
+fn mip_chain(base: Vec<u8>, size: [u32; 2], kind: Mip) -> Vec<u8> {
     let decode: Vec<f32> = (0..256)
         .map(|v| {
             let c = v as f32 / 255.0;
@@ -127,14 +147,14 @@ fn mip_chain(base: Vec<u8>, size: u32, kind: Mip) -> Vec<u8> {
 
     let mut out = base.clone();
     let mut previous = base;
-    let mut side = size as usize;
-    while side > 1 {
-        let half = side / 2;
-        let mut next = Vec::with_capacity(half * half * 4);
-        for y in 0..half {
-            for x in 0..half {
+    let [mut w, mut h] = size.map(|s| s as usize);
+    while w.max(h) > 1 {
+        let (half_w, half_h) = ((w / 2).max(1), (h / 2).max(1));
+        let mut next = Vec::with_capacity(half_w * half_h * 4);
+        for y in 0..half_h {
+            for x in 0..half_w {
                 let texels = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| {
-                    let i = ((2 * y + dy) * side + 2 * x + dx) * 4;
+                    let i = ((2 * y + dy).min(h - 1) * w + (2 * x + dx).min(w - 1)) * 4;
                     [previous[i], previous[i + 1], previous[i + 2], previous[i + 3]]
                 });
                 let mean = |f: &dyn Fn(&[u8; 4]) -> f32| texels.iter().map(f).sum::<f32>() / 4.0;
@@ -168,15 +188,15 @@ fn mip_chain(base: Vec<u8>, size: u32, kind: Mip) -> Vec<u8> {
                 });
             }
         }
-        side = half;
+        (w, h) = (half_w, half_h);
         out.extend_from_slice(&next);
         previous = next;
     }
 
     if kind == Mip::Cutout {
         // Chaque niveau est corrigé après coup : la réduction part d'alphas intacts.
-        let mut at = (size * size * 4) as usize;
-        let mut side = size as usize / 2;
+        let mut at = (size[0] * size[1] * 4) as usize;
+        let mut side = size[0] as usize / 2;
         while side >= 1 {
             let end = at + side * side * 4;
             let level = &mut out[at..end];
@@ -205,9 +225,16 @@ mod tests {
         let base: Vec<u8> = (0..64)
             .flat_map(|i| if (i + i / 8) % 2 == 0 { [255; 4] } else { [0, 0, 0, 255] })
             .collect();
-        let mips = mip_chain(base, 8, Mip::Color);
+        let mips = mip_chain(base, [8; 2], Mip::Color);
         assert_eq!(mips.len(), (64 + 16 + 4 + 1) * 4);
         assert_eq!(mips[mips.len() - 4], 188);
+    }
+
+    #[test]
+    fn rectangular_mip_chain_reaches_one_texel() {
+        let mips = mip_chain(vec![200; 8 * 2 * 4], [8, 2], Mip::Linear);
+        assert_eq!(mips.len(), (16 + 4 + 2 + 1) * 4);
+        assert!(mips.iter().all(|v| *v == 200));
     }
 
     #[test]
@@ -223,7 +250,7 @@ mod tests {
             l.chunks_exact(4).filter(|p| p[3] >= 128).count() as f32 / (l.len() / 4) as f32
         };
         let target = cover(&base);
-        let mips = mip_chain(base, size, Mip::Cutout);
+        let mips = mip_chain(base, [size; 2], Mip::Cutout);
         let first = (size * size * 4) as usize;
         let second = first + first / 4;
         assert!((cover(&mips[first..second]) - target).abs() < 0.06);

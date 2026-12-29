@@ -16,6 +16,7 @@ enum Field {
     Fps,
     Credits,
     Notice,
+    Details,
 }
 
 #[derive(Component, Clone, Copy, PartialEq)]
@@ -29,6 +30,9 @@ enum Gauge {
 struct Panel;
 
 #[derive(Component)]
+struct CreditLine;
+
+#[derive(Component)]
 struct NoticeBox;
 
 pub struct HudPlugin;
@@ -37,7 +41,7 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .add_systems(Startup, spawn)
-            .add_systems(PostUpdate, (refresh, notice).before(bevy::ui::UiSystems::Prepare));
+            .add_systems(PostUpdate, (refresh, notice, fade_credits).chain().before(bevy::ui::UiSystems::Prepare));
     }
 }
 
@@ -143,7 +147,7 @@ fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
             },
         ))
         .with_children(|p| {
-            p.spawn(text(Field::Credits, &label, 1.6, DIM));
+            p.spawn((text(Field::Credits, &label, 1.7, DIM), CreditLine));
             p.spawn((text(Field::Fps, &label, 1.9, DIM), TextLayout::no_wrap()));
         });
     commands
@@ -163,36 +167,66 @@ fn spawn(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
                     padding: UiRect::axes(Val::VMin(3.0), Val::VMin(1.6)),
                     max_width: Val::Percent(80.0),
                     border_radius: BorderRadius::all(Val::VMin(1.2)),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::VMin(1.0),
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.03, 0.04, 0.05, 0.72)),
             ))
-            .with_child(text(Field::Notice, &label, 3.6, INK));
+            .with_children(|b| {
+                b.spawn(text(Field::Notice, &label, 3.6, INK));
+                b.spawn(text(Field::Details, &label, 1.6, DIM));
+            });
         });
 }
 
-/// Première phrase d'une mention, sans parenthèses, bornée.
-fn brief(credit: &str) -> &str {
-    let end = [" (", ". "].iter().filter_map(|m| credit.find(m)).min().unwrap_or(credit.len());
-    let end = credit.char_indices().map(|(i, _)| i).nth(80).map_or(end, |cap| end.min(cap));
-    credit[..end].trim_end()
-}
-
+/// `F1` affiche les sources complètes en jeu.
 fn notice(
     notice: Res<Notice>,
     stage: Option<Res<Stage>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut sources: Local<bool>,
     mut bubble: Single<(&mut Visibility, &mut Node), With<NoticeBox>>,
     mut texts: Query<(&Field, &mut Text)>,
 ) {
-    bubble.0.set_if_neq(if notice.0.is_some() { Visibility::Visible } else { Visibility::Hidden });
-    // Une fois en jeu, le message ne doit pas cacher la route.
-    bubble.1.top = Val::Percent(if stage.is_some() { 14.0 } else { 42.0 });
-    if let Some(message) = &notice.0 {
-        for (field, mut text) in &mut texts {
-            if *field == Field::Notice && text.0 != *message {
-                text.0.clone_from(message);
-            }
+    *sources ^= keys.just_pressed(KeyCode::F1);
+    let (title, details) = match (&notice.text, &stage) {
+        (Some(text), _) => (text.as_str(), notice.details.as_str()),
+        (None, Some(stage)) if *sources => ("Sources des données", stage.attributions.as_str()),
+        _ => {
+            bubble.0.set_if_neq(Visibility::Hidden);
+            return;
         }
+    };
+    bubble.0.set_if_neq(Visibility::Visible);
+    // Une fois en jeu, le message ne doit pas cacher la route.
+    bubble.1.top = Val::Percent(if stage.is_some() { 14.0 } else { 38.0 });
+    for (field, mut text) in &mut texts {
+        let value = match field {
+            Field::Notice => title,
+            Field::Details => details,
+            _ => continue,
+        };
+        if text.0 != value {
+            text.0 = value.into();
+        }
+    }
+}
+
+/// La mention courte s'estompe une fois lue.
+fn fade_credits(
+    time: Res<Time>,
+    mut line: Single<(Ref<Text>, &mut TextColor), With<CreditLine>>,
+    mut shown: Local<f32>,
+) {
+    if line.0.is_changed() {
+        *shown = time.elapsed_secs();
+    }
+    let left = 1.0 - ((time.elapsed_secs() - *shown - 8.0) / 1.5).clamp(0.0, 1.0);
+    let color = DIM.with_alpha(DIM.alpha() * left);
+    if line.1.0 != color {
+        line.1.0 = color;
     }
 }
 
@@ -232,19 +266,12 @@ fn refresh(
                 (None, Phase::Ready) => stage.name.clone(),
                 (None, _) => format!("{:.1} km", race.distance / 1000.0),
             },
-            // Mentions complètes à l'arrêt au départ, abrégées ensuite.
-            Field::Credits if race.phase == Phase::Ready && car.forward_speed() < 3.0 => {
-                stage.attributions.join(" · ")
-            }
-            Field::Credits => {
-                let short: Vec<_> = stage.attributions.iter().map(|a| brief(a)).collect();
-                short.join(" · ")
-            }
+            Field::Credits => stage.credits.clone(),
             Field::Fps if fps_due => diagnostics
                 .get(&FrameTimeDiagnosticsPlugin::FPS)
                 .and_then(|d| d.smoothed())
                 .map_or_else(String::new, |v| format!("{v:.0} i/s")),
-            Field::Fps | Field::Notice => continue,
+            Field::Fps | Field::Notice | Field::Details => continue,
         };
         // N'écrire que les changements : la mise en page du texte est coûteuse.
         if text.0 != value {

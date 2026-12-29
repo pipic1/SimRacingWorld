@@ -6,17 +6,21 @@
 
 use crate::Quality;
 use crate::assets::{self, TextureSet};
-use crate::sky::{self, Sky};
+use crate::sky::{self, Air, Sky};
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use half::f16;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use track_core::{TrackProject, demo_project};
-use world_gen::{Instance, MaterialId, PhysicsClass, World as RallyWorld};
+use world_gen::{Backdrop, Instance, MaterialId, PhysicsClass, World as RallyWorld};
 
 const POLL: Duration = Duration::from_millis(300);
 
@@ -27,6 +31,8 @@ pub struct LoadingPlugin {
 
 /// Nouvelles du thread de chargement.
 pub enum News {
+    /// Sources du projet en cours de génération.
+    Credits(String),
     Working,
     Ready(Box<Built>),
     Failed(String),
@@ -51,6 +57,16 @@ pub struct Built {
     /// Absentes si elles n'ont pas changé depuis le monde précédent.
     pub textures: Option<HashMap<MaterialId, TextureSet>>,
     pub sky: Sky,
+    pub horizon: Option<Horizon>,
+}
+
+/// Montagnes lointaines, perspective aérienne incluse.
+pub struct Horizon {
+    pub sectors: Vec<(Mesh, Aabb, Vec3)>,
+    pub albedo: Image,
+    pub normal: Option<Image>,
+    /// Lumière diffusée par l'air devant chaque point (cd/m²).
+    pub airlight: Image,
 }
 
 /// Morceau fixe du décor.
@@ -111,6 +127,10 @@ fn work(path: Option<PathBuf>, watch: bool, quality: Quality, tx: Sender<News>) 
         None => Ok(demo_project()),
     };
     let mut deliver = |project: Result<TrackProject, String>| {
+        if let Ok(p) = &project {
+            // Un échec d'envoi sera constaté par le message suivant.
+            let _ = tx.send(News::Credits(p.attributions.join("\n")));
+        }
         let built = project.and_then(|p| build(p, quality, &mut seed));
         tx.send(match built {
             Ok(b) => News::Ready(Box::new(b)),
@@ -158,7 +178,7 @@ fn build(
     let begin = Instant::now();
     // La génération traite des données externes : une panique ne doit pas tuer la
     // surveillance du fichier.
-    let world = std::panic::catch_unwind(|| world_gen::generate(&project))
+    let mut world = std::panic::catch_unwind(|| world_gen::generate(&project))
         .map_err(|_| "échec interne de la génération".to_owned())?
         .map_err(|e| e.to_string())?;
     let generated = begin.elapsed();
@@ -239,6 +259,11 @@ fn build(
             .collect()
     });
     let sky = sky::bake(&project.biome, project.seed, quality);
+    let horizon = world.backdrop.take().map(|b| {
+        let n = world.line.samples.len() as f32;
+        let eye = world.line.samples.iter().map(|s| Vec3::from(s.pos)).sum::<Vec3>() / n;
+        horizon(&b, eye + Vec3::Y * 1.5, &sky.air, quality)
+    });
     info!(
         "monde prêt en {:.1} s (génération {:.1} s) : {} maillages, {} instances",
         begin.elapsed().as_secs_f32(),
@@ -246,7 +271,104 @@ fn build(
         world.meshes.len(),
         world.batches.iter().map(|b| b.instances.len()).sum::<usize>(),
     );
-    Ok(Built { project, world: Arc::new(world), chunks, models, cells, textures, sky })
+    Ok(Built { project, world: Arc::new(world), chunks, models, cells, textures, sky, horizon })
+}
+
+/// Prépare le fond. La brume y est cuite pour une vue depuis le milieu de la route
+/// plutôt que calculée par le shader : le brouillard de Bevy est uniforme et effacerait
+/// les sommets. Atténuation dans la couleur des sommets, lumière ajoutée dans une texture
+/// émissive.
+fn horizon(source: &Backdrop, eye: Vec3, air: &Air, quality: Quality) -> Horizon {
+    let detailed = quality > Quality::Low;
+    let sectors = source
+        .sectors
+        .par_iter()
+        .map(|s| {
+            let origin = Vec3::from(s.origin);
+            let mut data = s.mesh.clone();
+            let base = std::mem::take(&mut data.colors);
+            data.colors = data
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let (seen, _) = air.haze(eye, origin + Vec3::from(*p));
+                    let tint = base.get(i).map_or(Vec3::ONE, |c| Vec3::new(c[0], c[1], c[2]));
+                    (seen * tint).extend(1.0).to_array()
+                })
+                .collect();
+            let (mesh, aabb) = assets::mesh(&data, detailed);
+            (mesh, aabb, origin)
+        })
+        .collect();
+    let skip = match quality {
+        Quality::Low => 2,
+        Quality::Medium => 1,
+        Quality::High => 0,
+    };
+    let (albedo, normal) = assets::backdrop(source, skip, detailed);
+    Horizon { sectors, albedo, normal, airlight: airlight(source, eye, air) }
+}
+
+fn airlight(source: &Backdrop, eye: Vec3, air: &Air) -> Image {
+    const W: usize = 512;
+    const H: usize = 256;
+    // Position monde de chaque texel, en dessinant les triangles dans l'espace des UV.
+    let mut points = vec![None; W * H];
+    let size = vec2(W as f32, H as f32);
+    for s in &source.sectors {
+        let origin = Vec3::from(s.origin);
+        for t in s.mesh.indices.as_chunks::<3>().0 {
+            let at = t.map(|k| Vec3::from(s.mesh.positions[k as usize]) + origin);
+            let uv = t.map(|k| Vec2::from(s.mesh.uvs[k as usize]) * size - 0.5);
+            let (e1, e2) = (uv[1] - uv[0], uv[2] - uv[0]);
+            let area = e1.perp_dot(e2);
+            if area.abs() < 1e-9 {
+                continue;
+            }
+            let low = uv[0].min(uv[1]).min(uv[2]).floor().max(Vec2::ZERO);
+            let high = uv[0].max(uv[1]).max(uv[2]).ceil().min(size - 1.0);
+            for y in low.y as usize..=high.y as usize {
+                for x in low.x as usize..=high.x as usize {
+                    let d = vec2(x as f32, y as f32) - uv[0];
+                    let (b, c) = (d.perp_dot(e2) / area, e1.perp_dot(d) / area);
+                    if b >= -1e-3 && c >= -1e-3 && b + c <= 1.002 {
+                        points[y * W + x] = Some(at[0] + (at[1] - at[0]) * b + (at[2] - at[0]) * c);
+                    }
+                }
+            }
+        }
+    }
+    let mut colors: Vec<Option<Vec3>> =
+        points.par_iter().map(|p| p.map(|p| air.haze(eye, p).1)).collect();
+    // Vers le centre, sous le terrain détaillé, il n'y a pas de triangle : prolonger
+    // la colonne évite un liseré sombre au raccord.
+    for x in 0..W {
+        for y in 1..H {
+            colors[y * W + x] = colors[y * W + x].or(colors[(y - 1) * W + x]);
+        }
+        for y in (0..H - 1).rev() {
+            colors[y * W + x] = colors[y * W + x].or(colors[(y + 1) * W + x]);
+        }
+    }
+    let data = colors
+        .iter()
+        .map(|c| c.unwrap_or(Vec3::ZERO))
+        .flat_map(|c| [c.x, c.y, c.z, 1.0])
+        .flat_map(|v| f16::from_f32(v.min(65_000.0)).to_le_bytes())
+        .collect();
+    let mut image = Image::new(
+        Extent3d { width: W as u32, height: H as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
 }
 
 /// Découpe les instances en cases d'autant plus petites qu'elles s'effacent près de la

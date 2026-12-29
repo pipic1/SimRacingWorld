@@ -30,6 +30,9 @@ struct Args {
     /// Secondes de pilotage automatique simulées avant l'image.
     #[arg(long, requires = "screenshot", default_value_t = 0.0)]
     time: f32,
+    /// Azimut de visée de la caméra en degrés depuis le nord ; sinon, dans l'axe de la voiture.
+    #[arg(long, requires = "screenshot", allow_negative_numbers = true)]
+    yaw: Option<f32>,
 }
 
 fn main() -> ExitCode {
@@ -48,7 +51,7 @@ fn main() -> ExitCode {
         autopilot: args.autopilot,
         quality: args.quality,
         camera: args.camera,
-        shot: args.screenshot.map(|path| Shot { path, at: args.at, time: args.time }),
+        shot: args.screenshot.map(|path| Shot { path, at: args.at, time: args.time, yaw: args.yaw }),
     });
     match exit {
         AppExit::Success => ExitCode::SUCCESS,

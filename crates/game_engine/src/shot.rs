@@ -16,10 +16,12 @@ pub struct Shot {
     pub at: Option<f32>,
     /// Durée de pilotage automatique simulée avant l'image.
     pub time: f32,
+    /// Azimut de visée imposé, en degrés depuis le nord.
+    pub yaw: Option<f32>,
 }
 
 /// Images rendues avant la capture : textures envoyées, ombres et végétation stables.
-const WARMUP: u32 = 8;
+const WARMUP: u32 = 3;
 
 pub struct ShotPlugin {
     pub shot: Shot,
@@ -47,6 +49,7 @@ fn prepare(
     if let Some(at) = shot.at {
         stage.place(at);
     }
+    rig.aim = shot.yaw.map(f32::to_radians);
     let dt = 1.0 / 60.0;
     // Une demi-seconde au minimum : la suspension prend son assiette.
     for i in 0..((shot.time * 60.0) as usize).max(30) {

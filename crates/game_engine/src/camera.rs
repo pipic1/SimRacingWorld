@@ -4,6 +4,7 @@ use crate::Quality;
 use crate::stage::{Stage, Tick};
 use bevy::camera::Hdr;
 use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::light::ShadowFilteringMethod;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
@@ -29,6 +30,8 @@ pub struct CameraRig {
     /// Prochain pas sans amorti : premier affichage ou téléportation.
     snap: bool,
     last_car: Vec3,
+    /// Azimut de visée imposé, au lieu de l'axe de la voiture.
+    pub aim: Option<f32>,
 }
 
 #[derive(Component)]
@@ -46,6 +49,7 @@ impl Plugin for CameraPlugin {
             fov: 1.0,
             snap: true,
             last_car: Vec3::ZERO,
+            aim: None,
         })
         .add_systems(Startup, spawn)
         .add_systems(Update, follow.in_set(Tick::Show));
@@ -77,7 +81,10 @@ impl CameraRig {
         let blend = |rate: f32| if snap { 1.0 } else { 1.0 - (-rate * dt).exp() };
         let speed = car.vel.length();
         let up = car.rot * Vec3::Y;
-        let fwd = car.forward();
+        let fwd = match self.aim {
+            Some(a) => Vec3::new(a.sin(), 0.0, -a.cos()),
+            None => car.forward(),
+        };
 
         let target_fov: f32 = match self.kind {
             CameraKind::Chase => 46.0 + 14.0 * (speed / 50.0).min(1.0),
@@ -88,10 +95,10 @@ impl CameraRig {
 
         self.transform = match self.kind {
             CameraKind::Hood => Transform::from_translation(pos + car.rot * vec3(0.0, 0.60, -0.45))
-                .looking_to(car.rot * vec3(0.0, -0.05, -1.0), up),
+                .looking_to(fwd - 0.05 * up, up),
             CameraKind::Bumper => {
                 Transform::from_translation(pos + car.rot * vec3(0.0, 0.02, -2.05))
-                    .looking_to(car.rot * vec3(0.0, 0.02, -1.0), up)
+                    .looking_to(fwd + 0.02 * up, up)
             }
             CameraKind::Aerial => {
                 let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::NEG_Z);
@@ -102,7 +109,7 @@ impl CameraRig {
             }
             CameraKind::Chase => {
                 // Entre l'axe de la voiture et sa trajectoire : la glisse reste lisible.
-                let heading = if speed > 3.0 && car.forward_speed() > 0.0 {
+                let heading = if speed > 3.0 && car.forward_speed() > 0.0 && self.aim.is_none() {
                     fwd.lerp(car.vel / speed, 0.45)
                 } else {
                     fwd
@@ -135,15 +142,17 @@ fn spawn(mut commands: Commands, quality: Res<Quality>) {
         Camera3d::default(),
         Hdr,
         Tonemapping::AgX,
-        Projection::Perspective(PerspectiveProjection { near: 0.08, far: 9_000.0, ..default() }),
+        Projection::Perspective(PerspectiveProjection { near: 0.08, far: 150_000.0, ..default() }),
         // AgX seul rend les teintes ternes : un peu de contraste et de saturation.
         ColorGrading::with_identical_sections(
-            ColorGradingGlobal { post_saturation: 1.22, ..default() },
-            ColorGradingSection { contrast: 1.12, ..default() },
+            ColorGradingGlobal { post_saturation: 1.15, ..default() },
+            ColorGradingSection { contrast: 1.06, ..default() },
         ),
         Msaa::Off,
     ));
-    if *quality > Quality::Low {
+    if *quality == Quality::Low {
+        camera.insert(ShadowFilteringMethod::Hardware2x2);
+    } else {
         camera.insert((Bloom { intensity: 0.08, ..Bloom::NATURAL }, Msaa::Sample4));
     }
 }

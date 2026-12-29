@@ -7,7 +7,7 @@ use crate::race::Race;
 use crate::vehicle::{Controls, Vehicle};
 use bevy::prelude::*;
 use std::sync::Arc;
-use track_core::SunPreset;
+use track_core::TrackProject;
 use world_gen::World as RallyWorld;
 
 /// Existe dès que le premier monde est chargé.
@@ -18,8 +18,10 @@ pub struct Stage {
     pub car: Vehicle,
     pub race: Race,
     pub name: String,
-    pub attributions: Vec<String>,
-    pub sun: SunPreset,
+    /// Sources des données, texte complet.
+    pub attributions: String,
+    /// Les mêmes en une ligne courte.
+    pub credits: String,
     pub pilot: Autopilot,
     /// Dernières commandes appliquées, pour l'affichage.
     pub controls: Controls,
@@ -59,7 +61,7 @@ impl Plugin for StagePlugin {
 }
 
 impl Stage {
-    pub fn new(world: Arc<RallyWorld>, name: String, attributions: Vec<String>) -> Self {
+    pub fn new(world: Arc<RallyWorld>, project: &TrackProject) -> Self {
         let start = world.markers.start;
         let car = Vehicle::spawn(&*world, start.pos[0], start.pos[2], start.heading);
         let mut race = Race::new(&world.line, world.start_distance(), world.finish_distance());
@@ -71,9 +73,9 @@ impl Stage {
             world,
             car,
             race,
-            name,
-            attributions,
-            sun: SunPreset::default(),
+            name: project.name.clone(),
+            attributions: project.attributions.join("\n"),
+            credits: credits(project),
             controls: Controls::default(),
         }
     }
@@ -116,6 +118,17 @@ impl Stage {
             self.reset_to_road();
         }
     }
+}
+
+/// Relief et données OpenStreetMap, si le projet en contient.
+fn credits(project: &TrackProject) -> String {
+    let brief = |a: &String| a.split([',', '(', '.']).next().unwrap_or(a).trim().to_owned();
+    let mut parts: Vec<String> =
+        project.attributions.iter().filter(|a| a.starts_with("Relief")).map(brief).collect();
+    if project.features.iter().any(|f| f.osm_id > 0) {
+        parts.push("© OpenStreetMap contributors".into());
+    }
+    parts.join(" · ")
 }
 
 fn drive(

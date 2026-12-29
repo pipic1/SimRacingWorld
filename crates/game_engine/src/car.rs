@@ -126,7 +126,7 @@ fn spawn(
         })
     };
     let glass = plain(Color::srgb(0.05, 0.065, 0.075), 0.08, 0.0);
-    let black = plain(Color::srgb(0.045, 0.045, 0.05), 0.65, 0.0);
+    let black = plain(Color::srgb(0.10, 0.10, 0.11), 0.6, 0.0);
     let rubber = plain(Color::srgb(0.06, 0.06, 0.062), 0.92, 0.0);
     let rim = plain(Color::srgb(0.86, 0.86, 0.84), 0.35, 0.1);
     let steel = plain(Color::srgb(0.55, 0.55, 0.57), 0.35, 0.9);
@@ -435,7 +435,7 @@ fn trim() -> Mesh {
     s.block(at(0.0, -0.075, -1.985), vec3(0.46, 0.055, 0.05));
     s.block(at(0.0, 0.055, -1.985), vec3(0.30, 0.028, 0.05));
     s.block(at(0.0, -0.20, -1.90), vec3(0.72, 0.018, 0.14));
-    s.block(at(0.0, -0.10, 1.95), vec3(0.62, 0.075, 0.045));
+    s.block(at(0.0, -0.075, 1.95), vec3(0.60, 0.05, 0.045));
     s.block(at(0.0, -0.23, 0.0), vec3(0.62, 0.03, 1.70));
     for side in [-1.0f32, 1.0] {
         s.block(at(side * 0.845, -0.255, 0.03), vec3(0.035, 0.03, 0.80));
@@ -447,7 +447,7 @@ fn trim() -> Mesh {
             let well = Transform { translation: vec3(side * 0.48, HUB_Y, z), rotation, scale: Vec3::ONE };
             let profile = [(0.40, ARCH + 0.01), (0.0, ARCH + 0.01), (0.0, 0.0)];
             s.arc(well, &profile, 24, -1.75..1.75);
-            s.block(at(side * 0.80, -0.27, z + 0.44), vec3(0.11, 0.13, 0.008));
+            s.block(at(side * 0.80, -0.24, z + 0.42), vec3(0.085, 0.075, 0.008));
         }
     }
     s.block(
@@ -600,7 +600,7 @@ fn shade() -> Image {
             let p = vec2((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32 * 2.0 - 1.0;
             let edge = (p.abs() * vec2(1.15, 2.35) - vec2(0.55, 1.65)).max(Vec2::ZERO).length();
             let a = (1.0 - edge / 0.58).clamp(0.0, 1.0);
-            [255, 255, 255, (a * a * (3.0 - 2.0 * a) * 185.0) as u8]
+            [255, 255, 255, (a * a * (3.0 - 2.0 * a) * 140.0) as u8]
         })
         .collect();
     Image::new(
@@ -617,7 +617,7 @@ const LIVERY_H: u32 = 1024;
 
 /// Livrée fictive : blanc cassé, bas bleu pétrole, bandes orange obliques, numéro 28.
 fn livery() -> Image {
-    let white = Vec3::new(0.90, 0.90, 0.87);
+    let white = Vec3::new(0.80, 0.80, 0.78);
     let petrol = Vec3::new(0.035, 0.19, 0.26);
     let orange = Vec3::new(0.93, 0.40, 0.07);
     let seam = Vec3::new(0.02, 0.02, 0.025);

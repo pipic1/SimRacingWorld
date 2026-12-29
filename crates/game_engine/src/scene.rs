@@ -5,20 +5,24 @@ use crate::assets::TextureSet;
 use crate::camera::GameCamera;
 use crate::loading::{Built, Cell, Loader, News};
 use crate::sky::{GLOW_EXPONENT, Sky};
-use crate::stage::{Stage, Tick};
+use crate::stage::{Frozen, Stage, Tick};
 use bevy::camera::Exposure;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::light::{
-    CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, Skybox,
+    CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, NotShadowReceiver, Skybox,
 };
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use world_gen::{Instance, MaterialId};
 
 /// Message affiché au joueur pendant ou après un chargement.
-#[derive(Resource)]
-pub struct Notice(pub Option<String>);
+#[derive(Resource, Default)]
+pub struct Notice {
+    pub text: Option<String>,
+    /// Sources des données, sous le message.
+    pub details: String,
+}
 
 /// Racine de tout ce qui appartient au monde chargé : la détruire libère entités,
 /// maillages et images d'un coup.
@@ -63,7 +67,10 @@ impl Plugin for ScenePlugin {
         app.insert_resource(DirectionalLightShadowMap {
             size: if quality == Quality::High { 2048 } else { 1024 },
         })
-        .insert_resource(Notice(Some("Génération du monde…".into())))
+        .insert_resource(Notice {
+            text: Some("Génération du monde…".into()),
+            details: String::new(),
+        })
         .init_resource::<Materials>()
         .init_resource::<Flora>()
         .init_resource::<Settling>()
@@ -110,18 +117,22 @@ fn receive(
 ) {
     let mut built = match loader.poll() {
         None => return,
+        Some(News::Credits(credits)) => {
+            notice.details = credits;
+            return;
+        }
         Some(News::Working) => {
-            notice.0 = Some("Régénération du monde…".into());
+            notice.text = Some("Régénération du monde…".into());
             return;
         }
         Some(News::Failed(why)) => {
             error!("chargement refusé : {why}");
-            notice.0 = Some(format!("Projet refusé : {why}"));
+            notice.text = Some(format!("Projet refusé : {why}"));
             return;
         }
         Some(News::Ready(built)) => built,
     };
-    notice.0 = None;
+    *notice = Notice::default();
 
     for root in &roots {
         commands.entity(root).despawn();
@@ -134,7 +145,7 @@ fn receive(
     }
 
     let root = commands.spawn((WorldRoot, Transform::default(), Visibility::default())).id();
-    let Built { project, world, chunks, models, cells, sky, .. } = *built;
+    let Built { project, world, chunks, models, cells, sky, horizon, .. } = *built;
     for chunk in chunks {
         let mut entity = commands.spawn((
             Mesh3d(meshes.add(chunk.mesh)),
@@ -147,6 +158,32 @@ fn receive(
         // coût des cascades pour de l'acné sur les pentes rasantes.
         if chunk.ground {
             entity.insert(NotShadowCaster);
+        }
+    }
+
+    if let Some(horizon) = horizon {
+        let material = standard.add(StandardMaterial {
+            base_color_texture: Some(images.add(horizon.albedo)),
+            normal_map_texture: horizon.normal.map(|n| images.add(n)),
+            emissive: LinearRgba::WHITE,
+            emissive_exposure_weight: 1.0,
+            emissive_texture: Some(images.add(horizon.airlight)),
+            perceptual_roughness: 0.95,
+            reflectance: 0.2,
+            // Déjà comprise dans les données du fond.
+            fog_enabled: false,
+            ..default()
+        });
+        for (mesh, aabb, origin) in horizon.sectors {
+            commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(material.clone()),
+                Transform::from_translation(origin),
+                aabb,
+                NotShadowCaster,
+                NotShadowReceiver,
+                ChildOf(root),
+            ));
         }
     }
 
@@ -202,8 +239,7 @@ fn receive(
     light(&sky, &mut sun);
     dress_camera(&mut commands, *camera, sky, &mut images);
 
-    let mut next = Stage::new(world, project.name, project.attributions);
-    next.sun = project.biome.sun;
+    let mut next = Stage::new(world, &project);
     if let Some(old) = &stage {
         next.resume(old);
     }
@@ -222,7 +258,8 @@ fn dress_camera(commands: &mut Commands, camera: Entity, sky: Sky, images: &mut 
         EnvironmentMapLight {
             diffuse_map: images.add(sky.diffuse),
             specular_map: images.add(sky.specular),
-            intensity: 1.0,
+            // Supérieur à 1 : tient lieu des rebonds entre surfaces, absents du rendu.
+            intensity: 1.6,
             ..default()
         },
         Exposure { ev100: sky.ev100 },
@@ -266,10 +303,11 @@ fn refresh_flora(
     camera: Single<&Transform, With<GameCamera>>,
     mut flora: ResMut<Flora>,
     mut settling: ResMut<Settling>,
+    frozen: Res<Frozen>,
     mut shown: Query<&mut Visibility>,
 ) {
     // Une case par image suffit en roulant et évite les à-coups.
-    let mut budget = 2;
+    let mut budget = if frozen.0 { usize::MAX } else { 2 };
     let eye = camera.translation;
     let Flora { models, cells, root } = flora.as_mut();
     let Some(root) = *root else { return };

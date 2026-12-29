@@ -25,7 +25,7 @@ const ATMOSPHERE: f32 = 6_460_000.0;
 const RAYLEIGH: Vec3 = Vec3::new(5.8e-6, 13.5e-6, 33.1e-6);
 const OZONE: Vec3 = Vec3::new(0.65e-6, 1.88e-6, 0.085e-6);
 /// Épaisseur équivalente de la couche de brume au sol (m).
-const FOG_LAYER: f32 = 70.0;
+const FOG_LAYER: f32 = 60.0;
 /// Exposant et intensité du halo solaire dans la brume.
 pub const GLOW_EXPONENT: f32 = 10.0;
 
@@ -44,9 +44,11 @@ pub struct Sky {
     pub fog_glow: f32,
     /// Densité du brouillard exponentiel (1/m).
     pub fog_density: f32,
+    pub air: Air,
 }
 
-struct Model {
+/// Air et brume : tout ce qui se voit entre l'œil et l'infini.
+pub struct Air {
     sun: Vec3,
     sun_lux: Vec3,
     mie: f32,
@@ -62,8 +64,8 @@ struct Model {
 }
 
 pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
-    let mut m = Model::new(biome, seed);
-    let mean = |m: &Model, dirs: &mut dyn Iterator<Item = Vec3>| {
+    let mut m = Air::new(biome, seed);
+    let mean = |m: &Air, dirs: &mut dyn Iterator<Item = Vec3>| {
         let (sum, n) = dirs.fold((Vec3::ZERO, 0.0), |(s, n), d| (s + m.clear(d), n + 1.0));
         sum / n
     };
@@ -81,7 +83,7 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
         }
     }
     let ground_lux = sky_lux + m.sun_lux * m.sun.y;
-    m.ground = Vec3::new(0.085, 0.10, 0.05) * ground_lux / PI;
+    m.ground = Vec3::new(0.10, 0.11, 0.085) * ground_lux / PI;
     m.fog = mean(
         &m,
         &mut (0..32).map(|i| {
@@ -89,8 +91,11 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
             Vec3::new(az.cos(), 0.07, az.sin()).normalize()
         }),
     );
+    // La diffusion simple jaunit les longs trajets ; de jour, la brume réelle est blanc
+    // bleuté. Près du coucher, elle garde sa teinte chaude.
     let grey = m.fog.element_sum() / 3.0;
-    m.fog = m.fog.lerp(Vec3::splat(grey), 0.25);
+    let day = ((m.sun.y - 0.12) / 0.3).clamp(0.0, 1.0);
+    m.fog = m.fog.lerp(Vec3::new(0.86, 0.98, 1.16) * grey, 0.2 + 0.6 * day);
     let ambient = sky_lux / PI;
     m.cloud_shade = ambient * 0.9 + m.sun_lux * 0.05;
     m.cloud_light = ambient * 0.9 + m.sun_lux * 0.30;
@@ -104,7 +109,7 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
         SunPreset::Overcast => -0.25,
         SunPreset::Morning | SunPreset::Noon => 0.0,
     };
-    let ev100 = (reference / (1.2 * PI)).log2() - 0.75 - bias;
+    let ev100 = (reference / (1.2 * PI)).log2() - 0.6 - bias;
     let exposure = (-ev100).exp2() / 1.2;
 
     let face = match quality {
@@ -145,10 +150,11 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
         fog_color: LinearRgba::rgb(fog.x, fog.y, fog.z),
         fog_glow: m.fog_glow,
         fog_density: m.fog_density,
+        air: m,
     }
 }
 
-impl Model {
+impl Air {
     fn new(biome: &BiomeSettings, seed: u64) -> Self {
         let (azimuth, height) = biome.sun.sun_angles_deg();
         let (azimuth, height) = (azimuth.to_radians(), height.to_radians());
@@ -160,8 +166,8 @@ impl Model {
         let fog = biome.fog.clamp(0.0, 1.0);
         let overcast = biome.sun == SunPreset::Overcast;
         let mie = 6.0e-6 + 30.0e-6 * fog;
-        // Visibilité de 14 km par air clair à 150 m, contraste de 5 % (Koschmieder).
-        let visibility = 14_000.0 * (150.0f32 / 14_000.0).powf(fog);
+        // Visibilité au sol de 40 km par air clair à 150 m, contraste de 5 % (Koschmieder).
+        let visibility = 40_000.0 * (150.0f32 / 40_000.0).powf(fog);
         let mut model = Self {
             sun,
             sun_lux: Vec3::ZERO,
@@ -243,11 +249,34 @@ impl Model {
             let mie = self.mie * (-h / 1_200.0).exp();
             // Terme isotrope : approche la diffusion multiple, sans laquelle l'horizon
             // opposé au soleil est trop sombre.
-            let bounced = (rayleigh + Vec3::splat(mie)) * (sun * 0.55 + Vec3::splat(0.05))
+            let bounced = (rayleigh + Vec3::splat(mie)) * (sun * 0.55 + Vec3::new(0.09, 0.12, 0.17))
                 / (4.0 * PI);
             light += seen * ds * (sun * (rayleigh * phase_r + mie * phase_m) + bounced);
         }
         SOLAR * light
+    }
+
+    /// Perspective aérienne vers un point lointain : part de sa lumière qui parvient à
+    /// l'œil, par canal, et lumière ajoutée par l'air (cd/m²).
+    ///
+    /// La brume du premier plan forme une couche mince à l'altitude de la route : elle
+    /// noie le pied des montagnes mais laisse passer les sommets, que seule la diffusion
+    /// de l'air pur bleuit avec la distance.
+    pub fn haze(&self, eye: Vec3, point: Vec3) -> (Vec3, Vec3) {
+        let to = point - eye;
+        let distance = to.length().max(1.0);
+        let dir = to / distance;
+        let rise = (to.y.abs() / FOG_LAYER).max(1e-3);
+        let fog_path = distance * (1.0 - (-rise).exp()) / rise;
+        let clear_of_fog = (-self.fog_density * fog_path).exp();
+        let height = 800.0 + 0.5 * to.y.max(0.0);
+        let air = RAYLEIGH * (-height / 8_000.0).exp()
+            + Vec3::splat(self.mie * 0.35 * (-height / 1_200.0).exp());
+        let through = (-air * distance).exp();
+        let airlight = self.clear(dir) * (Vec3::ONE - through);
+        let glow = dir.dot(self.sun).max(0.0).powf(GLOW_EXPONENT) * self.fog_glow;
+        let fog = self.fog + self.sun_lux * glow;
+        (through * clear_of_fog, airlight * clear_of_fog + fog * (1.0 - clear_of_fog))
     }
 
     fn radiance(&self, dir: Vec3, background: bool) -> Vec3 {
@@ -432,5 +461,20 @@ mod tests {
         let (noon, golden) = (lux(SunPreset::Noon), lux(SunPreset::GoldenHour));
         assert!(noon.sun_lux > golden.sun_lux);
         assert!(golden.sun_color.blue < 0.6 * golden.sun_color.red);
+    }
+
+    #[test]
+    fn distant_summits_are_blue_when_clear_and_gone_in_fog() {
+        let summit = Vec3::new(30_000.0, 2_400.0, -25_000.0);
+        let through = |fog| {
+            let biome = BiomeSettings { sun: SunPreset::Noon, fog, ..default() };
+            bake(&biome, 1, Quality::Low).air.haze(Vec3::ZERO, summit)
+        };
+        for fog in [0.0, 0.2] {
+            let (seen, added) = through(fog);
+            assert!(seen.x > 0.4 && seen.z < seen.x, "brume {fog} : {seen}");
+            assert!(added.z > added.x);
+        }
+        assert!(through(0.9).0.max_element() < 0.02);
     }
 }
