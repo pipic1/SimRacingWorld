@@ -101,6 +101,16 @@ fn empty_mesh() -> Mesh {
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
 }
 
+/// Triangle dégénéré : évite l'avertissement de maillage vide au démarrage.
+fn placeholder_mesh() -> Mesh {
+    empty_mesh()
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; 3])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32; 4]; 3])
+        .with_inserted_indices(Indices::U32(vec![0, 1, 2]))
+}
+
 fn spawn(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -125,7 +135,7 @@ fn spawn(
     );
     commands.spawn((
         Cloud,
-        Mesh3d(meshes.add(empty_mesh())),
+        Mesh3d(meshes.add(placeholder_mesh())),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color_texture: Some(images.add(blob)),
             alpha_mode: AlphaMode::Blend,
@@ -142,16 +152,18 @@ fn spawn(
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show(
     time: Res<Time>,
     stage: Res<Stage>,
     frozen: Res<crate::stage::Frozen>,
+    paused: Res<crate::menu::Paused>,
     mut dust: ResMut<Dust>,
     camera: Single<&Transform, (With<GameCamera>, Without<Cloud>)>,
     cloud: Single<(&Mesh3d, &mut Transform, &mut Visibility), With<Cloud>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    if !frozen.0 {
+    if !frozen.0 && !paused.0 {
         dust.update(time.delta_secs().min(0.1), &stage.car);
     }
     let (mesh, mut transform, mut visible) = cloud.into_inner();

@@ -70,8 +70,13 @@ impl Shape {
         self.positions.extend(self.positions.iter().map(flip).collect::<Vec<_>>());
         self.normals.extend(self.normals.iter().map(flip).collect::<Vec<_>>());
         self.uvs.extend_from_within(..);
-        let flipped: Vec<u32> =
-            self.indices.chunks_exact(3).flat_map(|t| [t[0] + n, t[2] + n, t[1] + n]).collect();
+        let flipped: Vec<u32> = self
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|t| [t[0] + n, t[2] + n, t[1] + n])
+            .collect();
         self.indices.extend(flipped);
     }
 

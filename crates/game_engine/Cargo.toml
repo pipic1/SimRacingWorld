@@ -21,3 +21,6 @@ glam = "0.33"
 half = "2.7"
 # Polices libres avec accents (celle de Bevy se limite à l'ASCII).
 epaint_default_fonts = "0.38.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"

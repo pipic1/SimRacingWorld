@@ -5,15 +5,22 @@
 //! « à gauche / à droite de Z » donne A/E ou Q/E pour la boîte.
 
 use crate::camera::CameraRig;
-use crate::stage::{Stage, Tick};
+use crate::menu::Paused;
+use crate::stage::{Frozen, Stage, Tick};
 use crate::vehicle::Controls;
+use bevy::input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest};
 use bevy::prelude::*;
+use std::time::Duration;
+use track_core::SurfaceType;
 
 /// Intentions du pilote accumulées depuis la dernière étape de simulation.
 #[derive(Resource, Default)]
 pub struct Driver {
     controls: Controls,
     pub reset: bool,
+    pub pause: bool,
+    pub mute: bool,
+    pub restart: bool,
 }
 
 impl Driver {
@@ -22,6 +29,14 @@ impl Driver {
         self.controls.shift_up = false;
         self.controls.shift_down = false;
         c
+    }
+
+    pub fn set_manual(&mut self, manual: bool) {
+        self.controls.manual = manual;
+    }
+
+    pub fn is_manual(&self) -> bool {
+        self.controls.manual
     }
 }
 
@@ -42,18 +57,30 @@ impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Driver>()
             .add_systems(Update, (spawn_touch_ui, read).chain().in_set(Tick::Input))
-            .add_systems(Update, quit);
+            .add_systems(Update, rumble.in_set(Tick::Show))
+            .add_systems(Update, global_keys);
     }
 }
 
-fn quit(keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>) {
+/// Touches globales actives même en pause.
+fn global_keys(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut driver: ResMut<Driver>) {
     // `BrowserBack` est le bouton Retour d'Android.
-    if keys.any_just_pressed([KeyCode::Escape, KeyCode::BrowserBack]) {
-        exit.write(AppExit::Success);
+    if keys.any_just_pressed([KeyCode::Escape, KeyCode::BrowserBack])
+        || pads.iter().any(|p| p.just_pressed(GamepadButton::Start))
+    {
+        driver.pause = true;
+    }
+    if keys.just_pressed(KeyCode::KeyM) {
+        driver.mute = true;
+    }
+    if keys.just_pressed(KeyCode::Enter) {
+        driver.restart = true;
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read(
+    paused: Res<Paused>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     touches: Res<Touches>,
@@ -62,6 +89,9 @@ fn read(
     mut driver: ResMut<Driver>,
     mut rig: ResMut<CameraRig>,
 ) {
+    if paused.0 {
+        return;
+    }
     let axis = |neg: &[KeyCode], pos: &[KeyCode]| {
         keys.any_pressed(pos.iter().copied()) as i8 as f32
             - keys.any_pressed(neg.iter().copied()) as i8 as f32
@@ -86,7 +116,7 @@ fn read(
         }
         gas = gas.max(pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0));
         brake = brake.max(pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0));
-        handbrake |= pad.pressed(GamepadButton::South);
+        handbrake |= pad.pressed(GamepadButton::South) || pad.pressed(GamepadButton::East);
         up |= pad.just_pressed(GamepadButton::RightTrigger);
         down |= pad.just_pressed(GamepadButton::LeftTrigger);
         manual |= pad.just_pressed(GamepadButton::West);
@@ -120,6 +150,93 @@ fn read(
     driver.reset |= reset;
     if camera {
         rig.next_kind();
+    }
+}
+
+/// Vibrations manette : chocs, sol meuble, glisse des pneus et passage de rapport.
+#[allow(clippy::too_many_arguments)]
+fn rumble(
+    time: Res<Time>,
+    stage: Res<Stage>,
+    frozen: Res<Frozen>,
+    paused: Res<Paused>,
+    pads: Query<Entity, With<Gamepad>>,
+    mut writer: MessageWriter<GamepadRumbleRequest>,
+    mut acc: Local<f32>,
+    mut last_impact: Local<f32>,
+    mut impact_pulse: Local<f32>,
+    mut last_gear: Local<i8>,
+    mut stopped: Local<bool>,
+) {
+    let dt = time.delta_secs();
+    if stage.car.impact < *last_impact {
+        *last_impact = 0.0;
+    } else if stage.car.impact > *last_impact {
+        let strength = ((stage.car.impact - *last_impact) / 12.0).clamp(0.15, 1.0);
+        *impact_pulse = impact_pulse.max(strength);
+        *last_impact = stage.car.impact;
+    }
+    *impact_pulse = (*impact_pulse - dt / 0.25).max(0.0);
+
+    if frozen.0 || paused.0 {
+        if !*stopped {
+            for gamepad in &pads {
+                writer.write(GamepadRumbleRequest::Stop { gamepad });
+            }
+            *stopped = true;
+        }
+        return;
+    }
+
+    *acc += dt;
+    if *acc < 0.05 {
+        return;
+    }
+    *acc = 0.0;
+
+    let car = &stage.car;
+    let speed = car.vel.length();
+    let shift_bump =
+        if *last_gear != 0 && car.gear != *last_gear && speed > 5.0 { 0.35 } else { 0.0 };
+    *last_gear = car.gear;
+
+    let mut loose = 0.0f32;
+    let mut max_slip = 0.0f32;
+    for w in &car.wheels {
+        if !w.grounded {
+            continue;
+        }
+        let factor = match w.surface {
+            SurfaceType::Asphalt => 0.0,
+            SurfaceType::Gravel => 1.0,
+            SurfaceType::Dirt => 0.85,
+            SurfaceType::Grass => 0.6,
+        };
+        loose += factor * 0.25;
+        max_slip = max_slip.max((w.slip_speed - 2.0).max(0.0));
+    }
+    let loose_roll = loose * (speed / 32.0).clamp(0.0, 1.0);
+    let high_rpm = ((car.rpm - 5_800.0) / 1_400.0).clamp(0.0, 1.0);
+
+    let strong_motor = (*impact_pulse + loose_roll * 0.35 + shift_bump).clamp(0.0, 1.0);
+    let weak_motor = (max_slip / 14.0 * 0.7 + high_rpm * 0.15).clamp(0.0, 1.0);
+
+    if strong_motor > 0.02 || weak_motor > 0.02 {
+        *stopped = false;
+        let intensity = GamepadRumbleIntensity { strong_motor, weak_motor };
+        for gamepad in &pads {
+            writer.write(GamepadRumbleRequest::Stop { gamepad });
+            writer.write(GamepadRumbleRequest::Add {
+                gamepad,
+                intensity,
+                duration: Duration::from_millis(85),
+            });
+        }
+    } else if !*stopped {
+        for gamepad in &pads {
+            writer.write(GamepadRumbleRequest::Stop { gamepad });
+        }
+        *stopped = true;
     }
 }
 

@@ -38,10 +38,18 @@ struct Strut {
 #[derive(Component)]
 struct GroundShade;
 
+#[derive(Component)]
+struct Headlight;
+
 #[derive(Resource)]
 struct Lamps {
     brake: Handle<StandardMaterial>,
     head: Handle<StandardMaterial>,
+}
+
+/// Enveloppe de la voiture pour le fantôme du meilleur temps.
+pub fn ghost_mesh() -> Mesh {
+    hull()
 }
 
 pub struct CarPlugin;
@@ -169,6 +177,23 @@ fn spawn(
     for (mesh, material) in parts {
         commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), ChildOf(body)));
     }
+    for side in [-1.0f32, 1.0] {
+        commands.spawn((
+            Headlight,
+            SpotLight {
+                color: Color::srgb(1.0, 0.96, 0.88),
+                intensity: 0.0,
+                range: 65.0,
+                inner_angle: 0.28,
+                outer_angle: 0.52,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_xyz(side * 0.56, 0.16, -1.96)
+                .looking_to(vec3(0.0, -0.14, -1.0), Vec3::Y),
+            ChildOf(body),
+        ));
+    }
 
     // Ombre de contact : les ombres portées sont trop diffuses sous la caisse, surtout
     // par temps couvert, et la voiture semblerait flotter.
@@ -230,6 +255,7 @@ fn spawn(
     }
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn animate(
     stage: Res<Stage>,
     rig: Res<CameraRig>,
@@ -244,8 +270,10 @@ fn animate(
         Query<(&Spinner, &mut Transform), Without<CarBody>>,
         Query<(&Strut, &mut Transform), Without<CarBody>>,
     )>,
+    mut headlights: Query<&mut SpotLight, With<Headlight>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut braking: Local<Option<bool>>,
+    mut beam: Local<Option<f32>>,
 ) {
     let car = &stage.car;
     let (mut transform, mut visible) = body.into_inner();
@@ -286,6 +314,12 @@ fn animate(
         }
         if let Some(mut m) = materials.get_mut(&lamps.head) {
             m.emissive = LinearRgba::rgb(1.6, 1.6, 1.45);
+        }
+    }
+    if *beam != Some(stage.headlight_lumens) {
+        *beam = Some(stage.headlight_lumens);
+        for mut light in &mut headlights {
+            light.intensity = stage.headlight_lumens;
         }
     }
 }

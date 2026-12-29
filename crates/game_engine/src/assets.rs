@@ -132,7 +132,7 @@ fn mip_chain(base: Vec<u8>, size: [u32; 2], kind: Mip) -> Vec<u8> {
         (c * 255.0).round().clamp(0.0, 255.0) as u8
     };
     let coverage = |level: &[u8], scale: f32| {
-        level.chunks_exact(4).filter(|p| p[3] as f32 * scale >= 127.5).count() as f32
+        level.as_chunks::<4>().0.iter().filter(|p| p[3] as f32 * scale >= 127.5).count() as f32
             / (level.len() / 4) as f32
     };
     let target = if kind == Mip::Cutout { coverage(&base, 1.0) } else { 0.0 };
@@ -197,8 +197,14 @@ fn mip_chain(base: Vec<u8>, size: [u32; 2], kind: Mip) -> Vec<u8> {
                 let mid = 0.5 * (low + high);
                 if coverage(level, mid) < target { low = mid } else { high = mid }
             }
-            for p in level.chunks_exact_mut(4) {
-                p[3] = (p[3] as f32 * high).min(255.0) as u8;
+            let scale =
+                if (coverage(level, low) - target).abs() < (coverage(level, high) - target).abs() {
+                    low
+                } else {
+                    high
+                };
+            for p in level.as_chunks_mut::<4>().0 {
+                p[3] = (p[3] as f32 * scale).round().min(255.0) as u8;
             }
             at = end;
             side /= 2;
@@ -232,21 +238,25 @@ mod tests {
     #[test]
     fn cutout_mips_preserve_coverage() {
         let size = 64u32;
-        let base: Vec<u8> = (0..size * size)
-            .flat_map(|i| {
-                let on = (i.wrapping_mul(2_654_435_761) >> 24) < 70;
-                [80, 120, 40, if on { 255 } else { 0 }]
-            })
-            .collect();
         let cover = |l: &[u8]| {
-            l.chunks_exact(4).filter(|p| p[3] >= 128).count() as f32 / (l.len() / 4) as f32
+            l.as_chunks::<4>().0.iter().filter(|p| p[3] >= 128).count() as f32
+                / (l.len() / 4) as f32
         };
-        let target = cover(&base);
-        let mips = mip_chain(base, [size; 2], Mip::Cutout);
         let first = (size * size * 4) as usize;
         let second = first + first / 4;
-        assert!((cover(&mips[first..second]) - target).abs() < 0.06);
-        assert!((cover(&mips[second..second + first / 16]) - target).abs() < 0.08);
+        for id in [
+            world_gen::MaterialId::Leaves,
+            world_gen::MaterialId::Needles,
+            world_gen::MaterialId::GrassBlades,
+        ] {
+            let base = world_gen::textures::synthesize(id, size, 3).albedo;
+            let target = cover(&base);
+            let mips = mip_chain(base, [size; 2], Mip::Cutout);
+            let m1 = cover(&mips[first..second]);
+            let m2 = cover(&mips[second..second + first / 16]);
+            assert!((m1 - target).abs() < 0.06, "{id:?} mip1: {m1} vs {target}");
+            assert!((m2 - target).abs() < 0.08, "{id:?} mip2: {m2} vs {target}");
+        }
     }
 
     #[test]

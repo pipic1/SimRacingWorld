@@ -1,14 +1,19 @@
 //! Moteur de jeu : charge un `.rallyproj`, génère le monde et le fait conduire.
 
 mod assets;
+mod audio;
 mod autopilot;
 mod camera;
 mod car;
 mod collision;
 mod dust;
+mod ghost;
 mod hud;
 mod input;
 mod loading;
+mod marks;
+mod menu;
+mod pacenotes;
 mod race;
 mod scene;
 mod shape;
@@ -89,6 +94,10 @@ pub fn run(options: Options) -> AppExit {
         input::InputPlugin,
         car::CarPlugin,
         dust::DustPlugin,
+        marks::MarksPlugin,
+        ghost::GhostPlugin,
+        audio::AudioPlugin { enabled: !shooting },
+        menu::MenuPlugin,
         hud::HudPlugin,
     ));
     if let Some(shot) = options.shot {

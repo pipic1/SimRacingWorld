@@ -19,6 +19,12 @@ pub struct Race {
     pub best: Option<f32>,
     pub last: Option<f32>,
     pub laps: u32,
+    /// Temps cumulés aux trois secteurs du run courant (0 = 1/3, 1 = 2/3, 2 = arrivée).
+    pub splits: [Option<f32>; 3],
+    /// Meilleurs temps cumulés de chaque secteur.
+    pub best_splits: [Option<f32>; 3],
+    /// Dernier secteur franchi : `(indice 0..3, temps cumulé, écart vs record)`.
+    pub last_split: Option<(usize, f32, Option<f32>)>,
     /// Position le long de l'axe, en mètres.
     pub distance: f32,
     /// Distance parcourue depuis la ligne de départ.
@@ -41,12 +47,25 @@ impl Race {
             best: None,
             last: None,
             laps: 0,
+            splits: [None; 3],
+            best_splits: [None; 3],
+            last_split: None,
             distance: start,
             done: 0.0,
             start,
             length,
             closed: line.closed,
         }
+    }
+
+    /// Remet le chronomètre à zéro tout en conservant les records.
+    pub fn restart(&mut self, distance: f32) {
+        self.phase = Phase::Ready;
+        self.time = 0.0;
+        self.done = 0.0;
+        self.splits = [None; 3];
+        self.last_split = None;
+        self.distance = distance;
     }
 
     /// Avancement de 0 à 1.
@@ -86,22 +105,42 @@ impl Race {
                 self.phase = Phase::Running;
                 self.time = 0.0;
                 self.done = after;
+                self.splits = [None; 3];
+                self.last_split = None;
             }
             Phase::Running if after >= self.length => {
+                self.record_split(2);
                 self.last = Some(self.time);
                 self.best = Some(self.best.map_or(self.time, |b| b.min(self.time)));
                 self.laps += 1;
                 if self.closed {
                     self.done = after - self.length;
                     self.time = 0.0;
+                    self.splits = [None; 3];
                 } else {
                     self.done = self.length;
                     self.phase = Phase::Finished;
                 }
             }
-            Phase::Running => self.done = after,
+            Phase::Running => {
+                self.done = after;
+                for k in 0..2 {
+                    let mark = self.length * (k + 1) as f32 / 3.0;
+                    if after >= mark && self.splits[k].is_none() {
+                        self.record_split(k);
+                    }
+                }
+            }
             _ => {}
         }
+    }
+
+    fn record_split(&mut self, k: usize) {
+        let now = self.time;
+        let delta = self.best_splits[k].map(|b| now - b);
+        self.splits[k] = Some(now);
+        self.best_splits[k] = Some(self.best_splits[k].map_or(now, |b| b.min(now)));
+        self.last_split = Some((k, now, delta));
     }
 }
 
@@ -164,5 +203,26 @@ mod tests {
     fn time_is_rounded_consistently() {
         assert_eq!(format_time(59.999), "1:00.00");
         assert_eq!(format_time(83.456), "1:23.46");
+    }
+
+    #[test]
+    fn sector_splits_report_negative_delta_on_faster_run() {
+        let l = line(false);
+        let mut r = Race::new(&l, 10.0, 310.0);
+        r.relocate(2.0);
+        for i in 0..=320 {
+            r.update(2.0 + i as f32, 0.2);
+        }
+        assert!(r.splits.iter().all(Option::is_some), "{:?}", r.splits);
+        assert!(r.best_splits[0].unwrap() < r.best_splits[1].unwrap());
+        assert!(r.best_splits[1].unwrap() < r.best_splits[2].unwrap());
+
+        r.restart(2.0);
+        for i in 0..=320 {
+            r.update(2.0 + i as f32, 0.1);
+        }
+        let (sector, _, delta) = r.last_split.unwrap();
+        assert_eq!(sector, 2);
+        assert!(delta.unwrap() < -10.0, "delta attendu négatif : {delta:?}");
     }
 }

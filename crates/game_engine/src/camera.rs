@@ -102,14 +102,6 @@ impl CameraRig {
             }
             CameraKind::Aerial => {
                 let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::NEG_Z);
-                /*DBG*/
-                if let Ok(v) = std::env::var("DBG_EYE") {
-                    let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect();
-                    self.transform =
-                        Transform::from_translation(pos + car.rot * vec3(v[0], v[1], v[2]))
-                            .looking_at(pos + Vec3::Y * 0.2, Vec3::Y);
-                    return;
-                }
                 let eye = pos - flat * 55.0 + Vec3::Y * 38.0;
                 let eye = self.transform.translation.lerp(eye, blend(3.0));
                 Transform::from_translation(eye).looking_at(pos + flat * 25.0, Vec3::Y)

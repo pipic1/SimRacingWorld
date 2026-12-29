@@ -3,11 +3,13 @@
 use crate::autopilot::Autopilot;
 use crate::collision::ColliderGrid;
 use crate::input::Driver;
+use crate::menu::Paused;
+use crate::pacenotes::Pacenotes;
 use crate::race::Race;
 use crate::vehicle::{Controls, Vehicle};
 use bevy::prelude::*;
 use std::sync::Arc;
-use track_core::TrackProject;
+use track_core::{SunPreset, TrackProject};
 use world_gen::World as RallyWorld;
 
 /// Existe dès que le premier monde est chargé.
@@ -17,6 +19,8 @@ pub struct Stage {
     pub obstacles: ColliderGrid,
     pub car: Vehicle,
     pub race: Race,
+    pub pacenotes: Pacenotes,
+    pub headlight_lumens: f32,
     pub name: String,
     /// Sources des données, texte complet.
     pub attributions: String,
@@ -65,9 +69,16 @@ impl Stage {
         let mut race = Race::new(&world.line, world.start_distance(), world.finish_distance());
         let before = world.line.nearest(start.pos[0], start.pos[2], 50.0);
         race.relocate(before.map_or(0.0, |n| n.distance));
+        let headlight_lumens = match project.biome.sun {
+            SunPreset::GoldenHour | SunPreset::Overcast => 450_000.0,
+            SunPreset::Morning => 140_000.0,
+            SunPreset::Noon => 0.0,
+        };
         Self {
             obstacles: ColliderGrid::new(&world.colliders),
             pilot: Autopilot::new(&world.line),
+            pacenotes: Pacenotes::build(&world.line),
+            headlight_lumens,
             world,
             car,
             race,
@@ -76,6 +87,15 @@ impl Stage {
             credits: credits(project),
             controls: Controls::default(),
         }
+    }
+
+    /// Recommence la spéciale depuis le départ en conservant les records.
+    pub fn restart(&mut self) {
+        let start = self.world.markers.start;
+        self.car = Vehicle::spawn(&*self.world, start.pos[0], start.pos[2], start.heading);
+        let before = self.world.line.nearest(start.pos[0], start.pos[2], 50.0);
+        self.race.restart(before.map_or(0.0, |n| n.distance));
+        self.controls = Controls::default();
     }
 
     /// Reprend la position de la voiture d'une version précédente du monde, si elle
@@ -133,10 +153,11 @@ fn drive(
     time: Res<Time>,
     auto: Res<AutoDrive>,
     frozen: Res<Frozen>,
+    paused: Res<Paused>,
     mut driver: ResMut<Driver>,
     mut stage: ResMut<Stage>,
 ) {
-    if frozen.0 {
+    if frozen.0 || paused.0 {
         return;
     }
     if std::mem::take(&mut driver.reset) {
