@@ -157,6 +157,36 @@ fn write(
         roots.push(b.add_node(json!({ "name": "instances", "children": chunks })));
     }
 
+    if let Some(aerial) = common::aerial(world)? {
+        let png = common::encode_aerial(aerial, opts.texture_size)?;
+        let albedo = b.add_texture("aerial_albedo".into(), &png, 33071);
+        let material = push(
+            &mut b.materials,
+            json!({
+                "name": "aerial",
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": { "index": albedo },
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.94,
+                },
+            }),
+        );
+        let mut nodes = Vec::new();
+        for m in &aerial.meshes {
+            if m.mesh.indices.is_empty() {
+                continue;
+            }
+            let primitive = b.add_primitive(material, &m.mesh);
+            let mesh = push(&mut b.meshes, json!({ "name": m.name, "primitives": [primitive] }));
+            nodes
+                .push(b.add_node(json!({ "name": m.name, "mesh": mesh, "translation": m.origin })));
+            report.meshes += 1;
+            report.vertices += m.mesh.positions.len();
+            report.triangles += m.mesh.indices.len() / 3;
+        }
+        roots.push(b.add_node(json!({ "name": "aerial", "children": nodes })));
+    }
+
     if let Some(backdrop) = common::backdrop(world, opts)? {
         let pngs = common::encode_backdrop(backdrop, opts.texture_size, false)?;
         let material = b.add_backdrop_material(&pngs);

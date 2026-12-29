@@ -31,6 +31,8 @@ cargo run --bin editor_app -- [projet.rallyproj|trace.gpx] [--tactile]
 - `trace.gpx` : importe une trace GPS GPX (simplifiée automatiquement) en nouvelle spéciale éditable.
 - `--tactile` : force la mise en page téléphone (400 × 800) pour les essais sur ordinateur.
 
+Lors du téléchargement de la zone (automatique avant le premier `F5` si le tracé n'a pas encore de relief), l'éditeur récupère en France métropolitaine le relief **IGN RGE ALTI 1 m** (rééchantillonné à 2 m) et l'orthophoto **IGN BD ORTHO** (repli mondial sur Terrarium + Esri World Imagery), ainsi que les bâtiments typés/colorés et le mobilier urbain OpenStreetMap (parkings, voies ferrées, passages piétons, lampadaires, feux, panneaux Stop, abribus, clôtures). La carte de l'éditeur propose les fonds **Relief**, **OSM** et **Satellite**.
+
 ### Moteur 3D (`game_engine`)
 
 ```bash

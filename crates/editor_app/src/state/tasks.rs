@@ -122,10 +122,16 @@ impl Disk {
 
 pub fn tile_fetcher() -> Arc<FetchTile> {
     let source = geo_osm::TileSource::new(&platform::geo_config());
-    Arc::new(move |z, x, y| source.fetch(z, x, y).map_err(|e| e.to_string()))
+    Arc::new(move |layer, z, x, y| {
+        let res = match layer {
+            super::tiles::Layer::Satellite => source.fetch_satellite(z, x, y),
+            _ => source.fetch(z, x, y),
+        };
+        res.map_err(|e| e.to_string())
+    })
 }
 
-/// Relief et OSM autour du tracé ; une partie indisponible garde sa version précédente.
+/// Relief, photo aérienne et OSM autour du tracé ; une partie indisponible garde sa version précédente.
 pub fn download(
     mut project: TrackProject,
     previous: &GeoData,
@@ -137,11 +143,12 @@ pub fn download(
     let warnings = std::mem::take(&mut data.warnings);
     project.terrain = previous.terrain.clone();
     project.panorama = previous.panorama.clone();
+    project.imagery = previous.imagery.clone();
     project.features = previous.features.clone();
     project.attributions = previous.attributions.clone();
     data.apply(&mut project);
-    let TrackProject { terrain, panorama, features, attributions, .. } = project;
-    Ok(Area { geo: GeoData { terrain, panorama, features, attributions }, warnings })
+    let TrackProject { terrain, panorama, imagery, features, attributions, .. } = project;
+    Ok(Area { geo: GeoData { terrain, panorama, imagery, features, attributions }, warnings })
 }
 
 pub fn route(geo: &GeoData, waypoints: &[LatLon]) -> Result<Vec<LatLon>, String> {

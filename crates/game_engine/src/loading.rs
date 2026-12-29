@@ -58,6 +58,13 @@ pub struct Built {
     pub textures: Option<HashMap<MaterialId, TextureSet>>,
     pub sky: Sky,
     pub horizon: Option<Horizon>,
+    pub aerial: Option<Aerial>,
+}
+
+/// Terrain recouvert d'une orthophoto géoréférencée.
+pub struct Aerial {
+    pub meshes: Vec<(Mesh, Aabb, Vec3)>,
+    pub albedo: Image,
 }
 
 /// Montagnes lointaines, perspective aérienne incluse.
@@ -182,6 +189,10 @@ fn build(
             Quality::Medium => [4096, 1024],
             Quality::High => world_gen::Options::default().backdrop_texture,
         },
+        aerial_max_size: match quality {
+            Quality::Low => 1024,
+            Quality::Medium | Quality::High => 2048,
+        },
     };
     // La génération traite des données externes : une panique ne doit pas tuer la
     // surveillance du fichier.
@@ -271,6 +282,19 @@ fn build(
         let eye = world.line.samples.iter().map(|s| Vec3::from(s.pos)).sum::<Vec3>() / n;
         horizon(&b, eye + Vec3::Y * 1.5, &sky.air, quality)
     });
+    let aerial = world.aerial.take().map(|src| {
+        let anisotropy = if detailed { 8 } else { 1 };
+        let meshes = src
+            .meshes
+            .par_iter()
+            .filter(|m| !m.mesh.indices.is_empty())
+            .map(|m| {
+                let (mesh, aabb) = assets::mesh(&m.mesh, detailed);
+                (mesh, aabb, Vec3::from(m.origin))
+            })
+            .collect();
+        Aerial { meshes, albedo: assets::aerial(&src, anisotropy) }
+    });
     info!(
         "monde prêt en {:.1} s (génération {:.1} s) : {} maillages, {} instances",
         begin.elapsed().as_secs_f32(),
@@ -278,7 +302,17 @@ fn build(
         world.meshes.len(),
         world.batches.iter().map(|b| b.instances.len()).sum::<usize>(),
     );
-    Ok(Built { project, world: Arc::new(world), chunks, models, cells, textures, sky, horizon })
+    Ok(Built {
+        project,
+        world: Arc::new(world),
+        chunks,
+        models,
+        cells,
+        textures,
+        sky,
+        horizon,
+        aerial,
+    })
 }
 
 /// Prépare le fond. La brume y est cuite pour une vue depuis le milieu de la route

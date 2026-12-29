@@ -108,6 +108,15 @@ fn build(
                 let pngs = common::encode_backdrop(source, opts.texture_size, true)?;
                 Ok((pngs.albedo, pngs.normal))
             }
+            Material::Aerial => {
+                let source = world.aerial.as_ref().expect("orthophoto recensée");
+                let albedo = common::encode_aerial(source, opts.texture_size)?;
+                let mut normal = Vec::new();
+                image::RgbImage::from_pixel(1, 1, image::Rgb([128, 128, 255]))
+                    .write_to(&mut std::io::Cursor::new(&mut normal), image::ImageFormat::Png)
+                    .map_err(ExportError::Image)?;
+                Ok((albedo, normal))
+            }
         })
         .collect::<Result<_, ExportError>>()?;
     for (m, (albedo, normal)) in materials.iter().zip(sets) {
@@ -169,6 +178,7 @@ fn install(
 enum Material {
     World(MaterialId),
     Backdrop,
+    Aerial,
 }
 
 impl Material {
@@ -176,6 +186,7 @@ impl Material {
         match self {
             Self::World(m) => m.slug(),
             Self::Backdrop => "backdrop",
+            Self::Aerial => "aerial",
         }
     }
 
@@ -184,7 +195,7 @@ impl Material {
     }
 
     fn casts_shadow(self) -> bool {
-        !matches!(self, Self::Backdrop | Self::World(MaterialId::GrassBlades))
+        !matches!(self, Self::Backdrop | Self::Aerial | Self::World(MaterialId::GrassBlades))
     }
 }
 
@@ -303,6 +314,19 @@ fn collect_objects(
             renderable: false,
             lod_out: 0.0,
         });
+    }
+
+    if let Some(aerial) = common::aerial(world)? {
+        for (k, m) in aerial.meshes.iter().enumerate() {
+            push(Object {
+                name: format!("1GRASS_AERIAL_{k}"),
+                material: Material::Aerial,
+                origin: m.origin,
+                mesh: m.mesh.clone(),
+                renderable: true,
+                lod_out: 0.0,
+            });
+        }
     }
 
     if let Some(backdrop) = common::backdrop(world, opts)? {

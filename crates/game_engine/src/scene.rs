@@ -146,7 +146,25 @@ fn receive(
     }
 
     let root = commands.spawn((WorldRoot, Transform::default(), Visibility::default())).id();
-    let Built { project, world, chunks, models, cells, sky, horizon, .. } = *built;
+    let Built { project, world, chunks, models, cells, sky, horizon, aerial, .. } = *built;
+    if let Some(aerial) = aerial {
+        let material = standard.add(StandardMaterial {
+            base_color_texture: Some(images.add(aerial.albedo)),
+            perceptual_roughness: 0.94,
+            reflectance: 0.14,
+            ..default()
+        });
+        for (mesh, aabb, origin) in aerial.meshes {
+            commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(material.clone()),
+                Transform::from_translation(origin),
+                aabb,
+                NotShadowCaster,
+                ChildOf(root),
+            ));
+        }
+    }
     for chunk in chunks {
         let mut entity = commands.spawn((
             Mesh3d(meshes.add(chunk.mesh)),

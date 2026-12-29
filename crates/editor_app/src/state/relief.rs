@@ -243,7 +243,7 @@ fn smooth_height(t: &TerrainGrid, x: f32, z: f32) -> f32 {
 /// Surfaces naturelles sous l'ombrage ; bâtiments, routes et lignes au-dessus.
 fn area_pass(kind: FeatureKind) -> bool {
     use FeatureKind::*;
-    matches!(kind, Forest { .. } | Field | Meadow | Water)
+    matches!(kind, Forest { .. } | Field | Meadow | Water | Parking | Residential)
 }
 
 struct Canvas {
@@ -276,10 +276,31 @@ impl Canvas {
             Stream { width } => (tint.water, Some(width), 1.1),
             Hedge => (tint.hedge, Some(1.5), 0.8),
             Wall { .. } => (tint.wall, Some(0.6), 0.7),
+            Fence { .. } => (tint.wall, Some(0.4), 0.6),
+            Parking => (tint.road, None, 0.0),
+            Residential => (tint.meadow, None, 0.0),
+            Railway => (tint.wall, Some(2.2), 1.2),
+            StreetLamp | TrafficSignal | StopSign | BusStop | Crossing | UtilityPole => {
+                (tint.building, Some(2.5), 1.4)
+            }
             Tree => (tint.broadleaf, Some(5.0), 1.5),
         };
         // Détails illisibles de loin.
-        if matches!(s.kind, Building { .. } | Hedge | Wall { .. } | Tree) && self.meters > 6.0 {
+        if matches!(
+            s.kind,
+            Building { .. }
+                | Hedge
+                | Wall { .. }
+                | Fence { .. }
+                | StreetLamp
+                | TrafficSignal
+                | StopSign
+                | BusStop
+                | Crossing
+                | UtilityPole
+                | Tree
+        ) && self.meters > 6.0
+        {
             return;
         }
         let mut path = PathBuilder::new();

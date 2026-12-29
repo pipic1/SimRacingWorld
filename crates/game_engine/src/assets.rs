@@ -7,7 +7,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use world_gen::textures::PbrTextures;
-use world_gen::{Backdrop, Instance, MeshData};
+use world_gen::{AerialTerrain, Backdrop, Instance, MeshData};
 
 /// Maillage prêt pour le GPU et sa boîte englobante, calculée ici car les sommets ne
 /// restent pas en mémoire centrale.
@@ -72,6 +72,22 @@ pub fn textures(source: PbrTextures, cutout: bool, normal: bool, anisotropy: u16
             image([size; 2], mips, TextureFormat::Rgba8Unorm, anisotropy)
         }),
     }
+}
+
+/// Image de l'orthophoto aérienne drappée sur le terrain (sans répétition).
+pub fn aerial(source: &AerialTerrain, anisotropy: u16) -> Image {
+    let size = source.texture_size;
+    let mut img = image(
+        size,
+        mip_chain(source.albedo.clone(), size, Mip::Color),
+        TextureFormat::Rgba8UnormSrgb,
+        anisotropy,
+    );
+    if let ImageSampler::Descriptor(d) = &mut img.sampler {
+        d.address_mode_u = ImageAddressMode::ClampToEdge;
+        d.address_mode_v = ImageAddressMode::ClampToEdge;
+    }
+    img
 }
 
 /// Images du panorama : l'azimut se raccorde, le rayon est borné.

@@ -164,6 +164,8 @@ pub struct Editor {
     scene_id: u64,
     engine: Engine,
     engine_running: bool,
+    pending_launch: bool,
+    auto_download_done: Option<u64>,
     route_queue: VecDeque<LatLon>,
     requested: Option<u64>,
     sync_at: Option<Instant>,
@@ -229,6 +231,8 @@ impl Editor {
             scene_id: 0,
             engine: Engine::default(),
             engine_running: false,
+            pending_launch: false,
+            auto_download_done: None,
             route_queue: VecDeque::new(),
             requested: None,
             sync_at: None,
@@ -616,13 +620,20 @@ impl Editor {
                 let warnings = data.warnings;
                 self.edit(Edit::SetGeo(Box::new(data.geo)));
                 let p = self.project();
-                let relief = if p.terrain.is_some() { "relief, " } else { "" };
+                let relief = match &p.terrain {
+                    Some(t) => format!("relief {:.0} m, ", t.cell),
+                    None => String::new(),
+                };
                 let horizon = if p.panorama.is_some() { "horizon, " } else { "" };
+                let photo = if p.imagery.is_some() { "photo aérienne, " } else { "" };
                 let count = p.features.len();
-                let text = format!("Zone à jour : {relief}{horizon}{count} éléments OSM");
+                let text = format!("Zone à jour : {relief}{horizon}{photo}{count} éléments OSM");
                 self.notify(NoticeKind::Info, text);
                 for w in warnings {
                     self.notify(NoticeKind::Warning, w);
+                }
+                if std::mem::take(&mut self.pending_launch) {
+                    self.launch_now();
                 }
             }
             Ok(Output::Route { path, from, to }) => {
@@ -660,7 +671,10 @@ impl Editor {
             }
             Err(e) => {
                 let what = match kind {
-                    JobKind::Area => "Téléchargement impossible",
+                    JobKind::Area => {
+                        self.pending_launch = false;
+                        "Téléchargement impossible"
+                    }
                     JobKind::Route => "Itinéraire introuvable",
                     JobKind::Export => "Échec de l'export",
                 };
@@ -739,6 +753,24 @@ impl Editor {
             let text = "Le tracé contient des erreurs : corrigez-les avant de le lancer.";
             return self.notify(NoticeKind::Error, text);
         }
+        // Si le tracé n'a ni relief ni photo aérienne, télécharger automatiquement avant de lancer.
+        if self.project().terrain.is_none()
+            && self.project().points.len() >= 2
+            && self.auto_download_done != Some(self.doc.revision())
+            && !self.is_busy(JobKind::Area)
+        {
+            self.pending_launch = true;
+            self.auto_download_done = Some(self.doc.revision());
+            self.notify(
+                NoticeKind::Info,
+                "Téléchargement du relief, de la photo aérienne et d'OSM avant lancement…",
+            );
+            return self.download();
+        }
+        self.launch_now();
+    }
+
+    fn launch_now(&mut self) {
         // Le moteur doit trouver le fichier à son démarrage : écriture immédiate.
         let path = platform::session_path();
         if let Err(e) = write(self.project(), &path, ProjectFormat::Binary) {
@@ -838,7 +870,7 @@ mod tests {
             doc,
             Settings::default(),
             Arc::new(|| {}),
-            Arc::new(|_, _, _| Err("hors ligne".into())),
+            Arc::new(|_, _, _, _| Err("hors ligne".into())),
         )
     }
 

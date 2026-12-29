@@ -76,6 +76,7 @@ impl Info {
 pub struct GeoData {
     pub terrain: Option<TerrainGrid>,
     pub panorama: Option<Panorama>,
+    pub imagery: Option<AerialImagery>,
     pub features: Vec<MapFeature>,
     pub attributions: Vec<String>,
 }
@@ -84,6 +85,7 @@ impl GeoData {
     fn swap(&mut self, p: &mut TrackProject) {
         std::mem::swap(&mut self.terrain, &mut p.terrain);
         std::mem::swap(&mut self.panorama, &mut p.panorama);
+        std::mem::swap(&mut self.imagery, &mut p.imagery);
         std::mem::swap(&mut self.features, &mut p.features);
         std::mem::swap(&mut self.attributions, &mut p.attributions);
     }
@@ -203,6 +205,7 @@ impl Document {
         GeoData {
             terrain: self.project.terrain.clone(),
             panorama: self.project.panorama.clone(),
+            imagery: self.project.imagery.clone(),
             features: self.project.features.clone(),
             attributions: self.project.attributions.clone(),
         }

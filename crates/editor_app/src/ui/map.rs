@@ -36,8 +36,9 @@ pub struct MapUi {
     drag: Option<Drag>,
     /// Geste à plusieurs doigts en cours : ni clic ni déplacement de point.
     pinching: bool,
-    /// Au moins une tuile OSM est à l'écran.
+    /// Au moins une tuile OSM ou satellite est à l'écran.
     osm_drawn: bool,
+    sat_drawn: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -216,15 +217,21 @@ impl MapUi {
         let px = if ui.ctx().pixels_per_point() > 1.25 { 512 } else { 256 };
         let relief = Layer::Relief { scene: ed.scene_id(), dark, px };
         let mut missing: Vec<(f32, TileKey)> = Vec::new();
-        let osm = ed.settings.base_map == BaseMap::Osm;
+        let online_layer = match ed.settings.base_map {
+            BaseMap::Osm => Some(Layer::Osm),
+            BaseMap::Satellite => Some(Layer::Satellite),
+            BaseMap::Relief => None,
+        };
         self.osm_drawn = false;
-        // Sans réseau, le relief embarqué comble les tuiles OSM absentes.
-        if !osm || ed.tiles.network_error().is_some() {
+        self.sat_drawn = false;
+        // Sans réseau, le relief embarqué comble les tuiles absentes.
+        if online_layer.is_none() || ed.tiles.network_error().is_some() {
             self.layer(painter, rect, ed, relief, Color32::WHITE, &mut missing);
         }
-        if osm {
-            let tint = if dark { Color32::from_gray(205) } else { Color32::WHITE };
-            self.layer(painter, rect, ed, Layer::Osm, tint, &mut missing);
+        if let Some(layer) = online_layer {
+            let tint =
+                if dark && layer == Layer::Osm { Color32::from_gray(205) } else { Color32::WHITE };
+            self.layer(painter, rect, ed, layer, tint, &mut missing);
         }
         missing.sort_by(|a, b| a.0.total_cmp(&b.0));
         ed.tiles.want(missing.into_iter().map(|m| m.1));
@@ -251,7 +258,11 @@ impl MapUi {
         tint: Color32,
         missing: &mut Vec<(f32, TileKey)>,
     ) {
-        let max = if layer == Layer::Osm { 19.0 } else { 20.0 };
+        let max = match layer {
+            Layer::Osm => 19.0,
+            Layer::Satellite => 18.0,
+            Layer::Relief { .. } => 20.0,
+        };
         let z = ed.view.zoom.round().clamp(0.0, max) as u8;
         let count = 1u32 << z;
         let n = f64::from(count);
@@ -275,6 +286,7 @@ impl MapUi {
                     if let Some(t) = self.textures.get_mut(&parent) {
                         t.used = self.frame;
                         self.osm_drawn |= layer == Layer::Osm;
+                        self.sat_drawn |= layer == Layer::Satellite;
                         let side = f64::from(1u32 << up);
                         let u = |v: u32, d: u32| {
                             ((f64::from(v % (1 << up)) + f64::from(d)) / side) as f32
@@ -364,14 +376,19 @@ impl MapUi {
         });
 
         bar(ui, "fond", Align2::RIGHT_TOP, &mut |ui| {
-            ui.set_width(150.0);
+            ui.set_width(220.0);
             let mut settings = ed.settings.clone();
-            let options = [(BaseMap::Relief, "Relief"), (BaseMap::Osm, "OSM")];
+            let options = [
+                (BaseMap::Relief, "Relief"),
+                (BaseMap::Osm, "OSM"),
+                (BaseMap::Satellite, "Satellite"),
+            ];
             if widgets::segmented(ui, &mut settings.base_map, &options) {
                 out.push(Command::Configure(settings));
             }
-            if ed.settings.base_map == BaseMap::Osm && ed.tiles.network_error().is_some() {
-                ui.set_width(150.0);
+            let online = ed.settings.base_map != BaseMap::Relief;
+            if online && ed.tiles.network_error().is_some() {
+                ui.set_width(220.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Hors ligne").small().color(p.warning));
                     let retry = icon_button(ui, icon::ARROW_COUNTER_CLOCKWISE, "Réessayer", true);
@@ -382,7 +399,7 @@ impl MapUi {
             }
         });
 
-        footer(ui, rect, ed, self.osm_drawn, &p);
+        footer(ui, rect, ed, self.osm_drawn, self.sat_drawn, &p);
     }
 }
 
@@ -393,8 +410,11 @@ fn tool_button(ui: &mut Ui, symbol: &str, tip: &str, on: bool) -> bool {
         .clicked()
 }
 
-/// Source de ce qui est réellement affiché : OpenStreetMap, sinon le relief.
-fn credit(ed: &Editor, osm_tiles: bool) -> Option<String> {
+/// Source de ce qui est réellement affiché : Satellite, OpenStreetMap, sinon le relief.
+fn credit(ed: &Editor, osm_tiles: bool, sat_tiles: bool) -> Option<String> {
+    if sat_tiles {
+        return Some("IGN BD ORTHO / © Esri World Imagery".into());
+    }
     let project = ed.project();
     // La démo contient des éléments fictifs, d'identifiant négatif.
     if osm_tiles || project.features.iter().any(|f| f.osm_id > 0) {
@@ -407,10 +427,10 @@ fn credit(ed: &Editor, osm_tiles: bool) -> Option<String> {
 }
 
 /// Échelle et mention de source.
-fn footer(ui: &Ui, rect: Rect, ed: &Editor, osm_tiles: bool, p: &Palette) {
+fn footer(ui: &Ui, rect: Rect, ed: &Editor, osm_tiles: bool, sat_tiles: bool, p: &Palette) {
     let painter = ui.painter().with_clip_rect(rect);
     let mut baseline = rect.bottom() - 10.0;
-    if let Some(text) = credit(ed, osm_tiles) {
+    if let Some(text) = credit(ed, osm_tiles, sat_tiles) {
         let mut job = LayoutJob::simple(text, FontId::proportional(11.5), p.text, 0.0);
         // Une ligne au plus, sans passer sous les boutons de zoom.
         job.wrap = TextWrapping::truncate_at_width((rect.width() - 90.0).clamp(80.0, 460.0));
@@ -522,7 +542,7 @@ fn place(ed: &Editor, rect: Rect, at: Pos2, kind: PropKind) -> Command {
 
 /// Quadrillage métrique : donne l'échelle tant qu'aucun fond n'est disponible.
 fn graticule(painter: &egui::Painter, rect: Rect, ed: &Editor, p: &Palette) {
-    let online = ed.settings.base_map == BaseMap::Osm && ed.tiles.network_error().is_none();
+    let online = ed.settings.base_map != BaseMap::Relief && ed.tiles.network_error().is_none();
     if ed.project().terrain.is_some() || online {
         return;
     }
@@ -743,19 +763,38 @@ fn hover_mark(painter: &egui::Painter, rect: Rect, ed: &Editor, p: &Palette) {
 
 /// Description courte des données embarquées.
 pub fn features_summary(ed: &Editor) -> String {
+    let mut out = Vec::new();
+    if let Some(t) = &ed.project().terrain {
+        out.push(format!("Relief {:.0} m", t.cell));
+    }
+    if ed.project().imagery.is_some() {
+        out.push("Photo aérienne".into());
+    }
     let count =
         |f: fn(&FeatureKind) -> bool| ed.project().features.iter().filter(|x| f(&x.kind)).count();
     let parts = [
         (count(|k| matches!(k, FeatureKind::Building { .. })), "bâtiments"),
         (count(|k| matches!(k, FeatureKind::Forest { .. })), "forêts"),
         (count(|k| matches!(k, FeatureKind::Road { .. })), "routes"),
+        (count(|k| matches!(k, FeatureKind::Parking)), "parkings"),
         (
             count(|k| matches!(k, FeatureKind::Water | FeatureKind::Stream { .. })),
             "plans et cours d'eau",
         ),
-        (count(|k| matches!(k, FeatureKind::Hedge | FeatureKind::Wall { .. })), "haies et murs"),
+        (
+            count(|k| {
+                matches!(
+                    k,
+                    FeatureKind::Hedge | FeatureKind::Wall { .. } | FeatureKind::Fence { .. }
+                )
+            }),
+            "haies, murs et clôtures",
+        ),
     ];
-    let parts: Vec<_> =
-        parts.iter().filter(|(n, _)| *n > 0).map(|(n, l)| format!("{n} {l}")).collect();
-    if parts.is_empty() { "Aucun élément OSM".into() } else { parts.join(" · ") }
+    for (n, l) in parts {
+        if n > 0 {
+            out.push(format!("{n} {l}"));
+        }
+    }
+    if out.is_empty() { "Aucun élément OSM".into() } else { out.join(" · ") }
 }

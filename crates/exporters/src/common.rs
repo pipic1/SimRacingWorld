@@ -5,7 +5,8 @@ use image::{ExtendedColorType, ImageEncoder, codecs::png, imageops};
 use rayon::prelude::*;
 use std::{fs, path::Path};
 use world_gen::{
-    Archetype, Backdrop, Instance, InstanceBatch, MaterialId, MeshData, World, textures,
+    AerialTerrain, Archetype, Backdrop, Instance, InstanceBatch, MaterialId, MeshData, World,
+    textures,
 };
 
 /// `Ok(false)` si le maillage est vide et doit être ignoré.
@@ -226,6 +227,36 @@ pub fn encode_backdrop(
 
 fn invert_green(rgb: &mut [u8]) {
     rgb.iter_mut().skip(1).step_by(3).for_each(|g| *g = 255 - *g);
+}
+
+/// Terrain orthophoto à exporter, ou `None` s'il est absent ou vide.
+pub fn aerial(world: &World) -> Result<Option<&AerialTerrain>, ExportError> {
+    let Some(a) = world.aerial.as_ref() else { return Ok(None) };
+    let [w, h] = a.texture_size;
+    let bytes = 4 * w as usize * h as usize;
+    if bytes == 0 || a.albedo.len() != bytes {
+        return Err(ExportError::InvalidMesh("aerial".into()));
+    }
+    let mut visible = false;
+    for m in &a.meshes {
+        visible |= check("aerial", &m.mesh)?;
+    }
+    Ok(visible.then_some(a))
+}
+
+pub fn encode_aerial(a: &AerialTerrain, texture_size: u32) -> Result<Vec<u8>, ExportError> {
+    let [w, h] = a.texture_size;
+    let max_side = (texture_size * 4).max(1024);
+    let ratio = (max_side as f64 / w.max(h) as f64).min(1.0);
+    let size = [w, h].map(|v| ((v as f64 * ratio).round() as u32).max(1));
+    let rgb = rgb(&a.albedo);
+    let data = if size == [w, h] {
+        rgb
+    } else {
+        let img = image::RgbImage::from_raw(w, h, rgb).expect("dimensions vérifiées");
+        imageops::resize(&img, size[0], size[1], imageops::FilterType::Triangle).into_raw()
+    };
+    encode_png(&data, size, ExtendedColorType::Rgb8)
 }
 
 fn rgb(rgba: &[u8]) -> Vec<u8> {

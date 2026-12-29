@@ -15,6 +15,7 @@ pub struct Pixels {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Layer {
     Osm,
+    Satellite,
     /// Dessin local d'une [`Scene`], à `px` pixels de côté.
     Relief {
         scene: u64,
@@ -39,7 +40,7 @@ impl TileKey {
     }
 }
 
-pub type FetchTile = dyn Fn(u8, u32, u32) -> Result<Vec<u8>, String> + Send + Sync;
+pub type FetchTile = dyn Fn(Layer, u8, u32, u32) -> Result<Vec<u8>, String> + Send + Sync;
 
 /// Délai avant de redemander une tuile en échec.
 const RETRY: Duration = Duration::from_secs(30);
@@ -97,7 +98,7 @@ impl TilePool {
                 continue;
             }
             match t.layer {
-                Layer::Osm => q.osm.push(t),
+                Layer::Osm | Layer::Satellite => q.osm.push(t),
                 Layer::Relief { .. } => q.relief.push(t),
             }
         }
@@ -135,7 +136,9 @@ fn worker(shared: &Shared, osm: bool, fetch: &FetchTile, out: &Outbox) {
             }
         };
         let result = match key.layer {
-            Layer::Osm => fetch(key.z, key.x, key.y).and_then(|b| decode(&b)).map(Some),
+            Layer::Osm | Layer::Satellite => {
+                fetch(key.layer, key.z, key.x, key.y).and_then(|b| decode(&b)).map(Some)
+            }
             Layer::Relief { scene: id, dark, px } => {
                 Ok(scene.filter(|s| s.id == id).map(|s| s.render(key.z, key.x, key.y, px, dark)))
             }
@@ -163,10 +166,9 @@ fn worker(shared: &Shared, osm: bool, fetch: &FetchTile, out: &Outbox) {
     }
 }
 
-fn decode(png: &[u8]) -> Result<Pixels, String> {
-    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .map_err(|e| format!("image illisible : {e}"))?
-        .into_rgba8();
+fn decode(bytes: &[u8]) -> Result<Pixels, String> {
+    let img =
+        image::load_from_memory(bytes).map_err(|e| format!("image illisible : {e}"))?.into_rgba8();
     Ok(Pixels { size: [img.width(), img.height()], rgba: img.into_raw() })
 }
 
@@ -181,7 +183,7 @@ mod tests {
         let counter = Arc::clone(&calls);
         let (tx, rx) = mpsc::channel();
         let pool = TilePool::spawn(
-            Arc::new(move |_, _, _| {
+            Arc::new(move |_, _, _, _| {
                 *counter.lock().unwrap() += 1;
                 Err("hors ligne".into())
             }),

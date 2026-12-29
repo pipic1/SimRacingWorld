@@ -141,8 +141,12 @@ impl Stage {
 /// Relief et données OpenStreetMap, si le projet en contient.
 fn credits(project: &TrackProject) -> String {
     let brief = |a: &String| a.split([',', '(', '.']).next().unwrap_or(a).trim().to_owned();
-    let mut parts: Vec<String> =
-        project.attributions.iter().filter(|a| a.starts_with("Relief")).map(brief).collect();
+    let mut parts: Vec<String> = project
+        .attributions
+        .iter()
+        .filter(|a| a.starts_with("Relief") || a.starts_with("Imagerie"))
+        .map(brief)
+        .collect();
     if project.features.iter().any(|f| f.osm_id > 0) {
         parts.push("© OpenStreetMap contributors".into());
     }
