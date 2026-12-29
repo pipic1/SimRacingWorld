@@ -1,0 +1,435 @@
+//! Ciel atmosphérique calculé sur le processeur et cuit en cubemap.
+//!
+//! Le soleil est fixe pendant une partie : diffusion de Rayleigh et de Mie, nuages,
+//! brume, lumière ambiante et exposition sont donc calculés une fois au chargement, à
+//! partir d'une même fonction. Le rendu est identique sur toutes les plateformes, y
+//! compris sans shader de calcul, et couvre le temps couvert et le brouillard, que
+//! l'atmosphère de Bevy ne modélise pas.
+
+use crate::Quality;
+use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
+use bevy::prelude::*;
+use bevy::render::render_resource::{
+    Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+};
+use half::f16;
+use rayon::prelude::*;
+use std::f32::consts::PI;
+use track_core::{BiomeSettings, SunPreset};
+
+/// Éclairement solaire hors atmosphère (lux).
+const SOLAR: f32 = 128_000.0;
+const EARTH: f32 = 6_360_000.0;
+const ATMOSPHERE: f32 = 6_460_000.0;
+const RAYLEIGH: Vec3 = Vec3::new(5.8e-6, 13.5e-6, 33.1e-6);
+const OZONE: Vec3 = Vec3::new(0.65e-6, 1.88e-6, 0.085e-6);
+/// Épaisseur équivalente de la couche de brume au sol (m).
+const FOG_LAYER: f32 = 260.0;
+/// Exposant et intensité du halo solaire dans la brume.
+pub const GLOW_EXPONENT: f32 = 10.0;
+
+pub struct Sky {
+    pub background: Image,
+    pub diffuse: Image,
+    pub specular: Image,
+    /// Direction vers le soleil.
+    pub sun_dir: Vec3,
+    pub sun_color: LinearRgba,
+    pub sun_lux: f32,
+    pub ev100: f32,
+    /// Couleur du brouillard, exposition comprise.
+    pub fog_color: LinearRgba,
+    /// Part de la lumière du soleil renvoyée par la brume face à lui.
+    pub fog_glow: f32,
+    /// Densité du brouillard exponentiel (1/m).
+    pub fog_density: f32,
+}
+
+struct Model {
+    sun: Vec3,
+    sun_lux: Vec3,
+    mie: f32,
+    overcast: bool,
+    fog_density: f32,
+    fog: Vec3,
+    fog_glow: f32,
+    ground: Vec3,
+    cloud_cover: f32,
+    cloud_light: Vec3,
+    cloud_shade: Vec3,
+    seed: u32,
+}
+
+pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
+    let mut m = Model::new(biome, seed);
+    let mean = |m: &Model, dirs: &mut dyn Iterator<Item = Vec3>| {
+        let (sum, n) = dirs.fold((Vec3::ZERO, 0.0), |(s, n), d| (s + m.clear(d), n + 1.0));
+        sum / n
+    };
+
+    // Éclairement horizontal du ciel, puis rebond du sol et couleur de la brume.
+    let mut sky_lux = Vec3::ZERO;
+    let (rings, sectors) = (12, 24);
+    for r in 0..rings {
+        let sin = (r as f32 + 0.5) / rings as f32;
+        for s in 0..sectors {
+            let az = (s as f32 + 0.5) / sectors as f32 * 2.0 * PI;
+            let cos = (1.0 - sin * sin).sqrt();
+            let d = Vec3::new(cos * az.cos(), sin, cos * az.sin());
+            sky_lux += m.clear(d) * sin * 2.0 * PI / (rings * sectors) as f32;
+        }
+    }
+    let ground_lux = sky_lux + m.sun_lux * m.sun.y;
+    m.ground = Vec3::new(0.085, 0.10, 0.05) * ground_lux / PI;
+    m.fog = mean(
+        &m,
+        &mut (0..32).map(|i| {
+            let az = i as f32 / 32.0 * 2.0 * PI;
+            Vec3::new(az.cos(), 0.07, az.sin()).normalize()
+        }),
+    );
+    let grey = m.fog.element_sum() / 3.0;
+    m.fog = m.fog.lerp(Vec3::splat(grey), 0.45);
+    let ambient = sky_lux / PI;
+    m.cloud_shade = ambient * 0.9 + m.sun_lux * 0.05;
+    m.cloud_light = ambient * 0.9 + m.sun_lux * 0.30;
+
+    // Exposition : un gris moyen éclairé par la scène tombe au milieu de la courbe.
+    let luma = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let reference = luma(sky_lux) + 0.55 * luma(m.sun_lux);
+    let bias = match biome.sun {
+        SunPreset::GoldenHour => -0.15,
+        SunPreset::Overcast => -0.25,
+        SunPreset::Morning | SunPreset::Noon => 0.0,
+    };
+    let ev100 = (reference / (1.2 * PI)).log2() - 0.35 - bias;
+    let exposure = (-ev100).exp2() / 1.2;
+
+    let face = match quality {
+        Quality::Low => 256,
+        Quality::Medium => 512,
+        Quality::High => 1024,
+    };
+    let background = cubemap(&[render(face, |d| m.radiance(d, true))]);
+
+    // Éclairage ambiant : le disque solaire est exclu, la lumière directe s'en charge.
+    let source = render(16, |d| m.radiance(d, false));
+    let specular: Vec<_> = (0..6)
+        .map(|level| {
+            let size = 64 >> level;
+            if level == 0 {
+                render(size, |d| m.radiance(d, false))
+            } else {
+                // Lobe de Phong équivalent à la rugosité du niveau.
+                let alpha = (level as f32 / 5.0).powi(2);
+                let power = 2.0 / (alpha * alpha).max(1e-4);
+                render(size, |d| blur(&source, d, |c| c.powf(power.min(300.0)) * c))
+            }
+        })
+        .collect();
+    let diffuse = render(16, |d| blur(&source, d, |c| c));
+
+    let sun_lux = m.sun_lux.max_element();
+    let tint = m.sun_lux / sun_lux.max(1.0);
+    let fog = m.fog * exposure;
+    Sky {
+        background,
+        diffuse: cubemap(&[diffuse]),
+        specular: cubemap(&specular),
+        sun_dir: m.sun,
+        sun_color: LinearRgba::rgb(tint.x, tint.y, tint.z),
+        sun_lux,
+        ev100,
+        fog_color: LinearRgba::rgb(fog.x, fog.y, fog.z),
+        fog_glow: m.fog_glow,
+        fog_density: m.fog_density,
+    }
+}
+
+impl Model {
+    fn new(biome: &BiomeSettings, seed: u64) -> Self {
+        let (azimuth, height) = biome.sun.sun_angles_deg();
+        let (azimuth, height) = (azimuth.to_radians(), height.to_radians());
+        let sun = Vec3::new(
+            azimuth.sin() * height.cos(),
+            height.sin(),
+            -azimuth.cos() * height.cos(),
+        );
+        let fog = biome.fog.clamp(0.0, 1.0);
+        let overcast = biome.sun == SunPreset::Overcast;
+        let mie = 6.0e-6 + 30.0e-6 * fog;
+        // Visibilité de 14 km par air clair à 150 m, contraste de 5 % (Koschmieder).
+        let visibility = 14_000.0 * (150.0f32 / 14_000.0).powf(fog);
+        let mut model = Self {
+            sun,
+            sun_lux: Vec3::ZERO,
+            mie,
+            overcast,
+            fog_density: 3.0 / visibility,
+            fog: Vec3::ZERO,
+            fog_glow: if overcast { 0.0 } else { 0.05 },
+            ground: Vec3::ZERO,
+            cloud_cover: match biome.sun {
+                SunPreset::Morning => 0.42,
+                SunPreset::Noon => 0.38,
+                SunPreset::GoldenHour => 0.50,
+                SunPreset::Overcast => 1.0,
+            },
+            cloud_light: Vec3::ZERO,
+            cloud_shade: Vec3::ZERO,
+            seed: (seed ^ (seed >> 32)) as u32,
+        };
+        let through = model.transmittance(Vec3::new(0.0, EARTH + 800.0, 0.0), sun);
+        // Le brouillard dense voile le soleil ; un ciel couvert ne laisse qu'une lueur.
+        let veil = (-0.9 * fog * fog).exp();
+        model.sun_lux = SOLAR * through * veil * if overcast { 0.035 } else { 1.0 };
+        model
+    }
+
+    /// Épaisseur optique traversée depuis `p` vers l'extérieur de l'atmosphère.
+    fn transmittance(&self, p: Vec3, dir: Vec3) -> Vec3 {
+        let b = p.dot(dir);
+        let reach = -b + (b * b - p.length_squared() + ATMOSPHERE * ATMOSPHERE).max(0.0).sqrt();
+        let steps = 10;
+        let mut depth = Vec3::ZERO;
+        for i in 0..steps {
+            // Pas resserrés près du sol, où l'air est dense.
+            let (a, b) = (i as f32 / steps as f32, (i + 1) as f32 / steps as f32);
+            let t = reach * (0.5 * (a + b)).powi(2);
+            depth += self.extinction((p + dir * t).length() - EARTH) * reach * (b * b - a * a);
+        }
+        (-depth).exp()
+    }
+
+    fn extinction(&self, height: f32) -> Vec3 {
+        let h = height.max(0.0);
+        let ozone = (1.0 - (h - 25_000.0).abs() / 15_000.0).max(0.0);
+        RAYLEIGH * (-h / 8_000.0).exp()
+            + Vec3::splat(self.mie * 1.1 * (-h / 1_200.0).exp())
+            + OZONE * ozone
+    }
+
+    /// Luminance du ciel sans nuage ni brume locale (cd/m²).
+    fn clear(&self, dir: Vec3) -> Vec3 {
+        let up = dir.y.max(0.0);
+        if self.overcast {
+            // Ciel couvert normalisé CIE.
+            return Vec3::new(0.95, 0.99, 1.06) * 5_200.0 * (1.0 + 2.0 * up) / 3.0;
+        }
+        let dir = Vec3::new(dir.x, up.max(0.012), dir.z).normalize();
+        let origin = Vec3::new(0.0, EARTH + 800.0, 0.0);
+        let b = origin.dot(dir);
+        let reach =
+            -b + (b * b - origin.length_squared() + ATMOSPHERE * ATMOSPHERE).max(0.0).sqrt();
+        let c = dir.dot(self.sun);
+        let phase_r = 3.0 / (16.0 * PI) * (1.0 + c * c);
+        let g = 0.76f32;
+        let phase_m = 3.0 / (8.0 * PI) * (1.0 - g * g) * (1.0 + c * c)
+            / ((2.0 + g * g) * (1.0 + g * g - 2.0 * g * c).powf(1.5));
+        let steps = 20;
+        let (mut depth, mut light) = (Vec3::ZERO, Vec3::ZERO);
+        for i in 0..steps {
+            let (a, b) = (i as f32 / steps as f32, (i + 1) as f32 / steps as f32);
+            let ds = reach * (b * b - a * a);
+            let p = origin + dir * reach * (0.5 * (a + b)).powi(2);
+            let h = p.length() - EARTH;
+            let here = self.extinction(h) * ds;
+            let seen = (-(depth + 0.5 * here)).exp();
+            depth += here;
+            let sun = self.transmittance(p, self.sun);
+            let rayleigh = RAYLEIGH * (-h / 8_000.0).exp();
+            let mie = self.mie * (-h / 1_200.0).exp();
+            // Terme isotrope : approche la diffusion multiple, sans laquelle l'horizon
+            // opposé au soleil est trop sombre.
+            let bounced = (rayleigh + Vec3::splat(mie)) * (sun * 0.55 + Vec3::splat(0.05))
+                / (4.0 * PI);
+            light += seen * ds * (sun * (rayleigh * phase_r + mie * phase_m) + bounced);
+        }
+        SOLAR * light
+    }
+
+    fn radiance(&self, dir: Vec3, background: bool) -> Vec3 {
+        let mut c = if dir.y > 0.0 {
+            let mut c = self.clear(dir);
+            if self.overcast {
+                let p = Vec2::new(dir.x, dir.z) / (dir.y + 0.12);
+                let shade = fbm(p * 1.3, self.seed) * 0.55 + fbm(p * 4.0, self.seed + 9) * 0.25;
+                c *= 0.62 + 0.95 * shade;
+            } else {
+                let (cloud, alpha) = self.cloud(dir);
+                c = c.lerp(cloud, alpha);
+                if background {
+                    // Disque élargi à 0,6° et couronne, adoucis par la définition.
+                    let angle = dir.dot(self.sun).clamp(-1.0, 1.0).acos().to_degrees();
+                    let disk = 1.0 - ((angle - 0.25) / 0.25).clamp(0.0, 1.0);
+                    let halo = 0.0012 * (-angle * 0.9).exp();
+                    c += self.sun_lux * 60.0 * (disk * 0.35 + halo) * (1.0 - 0.9 * alpha);
+                }
+            }
+            c
+        } else {
+            self.ground
+        };
+        // Même brume que sur le décor : l'horizon se raccorde aux lointains.
+        let path = if dir.y > 0.0 { FOG_LAYER / dir.y.max(0.004) } else { 2_500.0 };
+        let haze = 1.0 - (-self.fog_density * path).exp();
+        let glow = dir.dot(self.sun).max(0.0).powf(GLOW_EXPONENT) * self.fog_glow;
+        c = c.lerp(self.fog + self.sun_lux * glow, haze);
+        c
+    }
+
+    /// Couleur et opacité d'une couche de cumulus aplatis.
+    fn cloud(&self, dir: Vec3) -> (Vec3, f32) {
+        let p = Vec2::new(dir.x, dir.z) / (dir.y + 0.06) * 1.1;
+        let density = |p: Vec2| {
+            let v = fbm(p, self.seed) + 0.28 * (fbm(p * 5.0, self.seed + 5) - 0.5);
+            ((v - (1.0 - self.cloud_cover)) * 3.6).clamp(0.0, 1.0)
+        };
+        let here = density(p);
+        if here <= 0.0 {
+            return (Vec3::ZERO, 0.0);
+        }
+        let toward = Vec2::new(self.sun.x, self.sun.z).normalize_or_zero() * 0.12;
+        let blocked = 0.6 * density(p + toward) + 0.4 * here;
+        // Contre-jour : le bord des nuages s'illumine vers le soleil.
+        let rim = dir.dot(self.sun).max(0.0).powi(12) * (1.0 - here) * 0.5;
+        let lit = self.cloud_light.lerp(self.cloud_shade, blocked) + self.sun_lux * rim * 0.3;
+        let fade = (dir.y * 9.0).min(1.0);
+        (lit, (here * 1.4).min(0.92) * fade)
+    }
+}
+
+/// Six faces carrées, dans l'ordre des couches d'une cubemap.
+struct Cube {
+    size: u32,
+    texels: Vec<Vec3>,
+}
+
+/// Direction monde d'un texel. Bevy inverse Z à l'échantillonnage.
+fn texel_dir(size: u32, face: u32, x: u32, y: u32) -> Vec3 {
+    let u = 2.0 * (x as f32 + 0.5) / size as f32 - 1.0;
+    let v = 2.0 * (y as f32 + 0.5) / size as f32 - 1.0;
+    let d = match face {
+        0 => Vec3::new(1.0, -v, -u),
+        1 => Vec3::new(-1.0, -v, u),
+        2 => Vec3::new(u, 1.0, v),
+        3 => Vec3::new(u, -1.0, -v),
+        4 => Vec3::new(u, -v, 1.0),
+        _ => Vec3::new(-u, -v, -1.0),
+    };
+    Vec3::new(d.x, d.y, -d.z).normalize()
+}
+
+fn dirs(size: u32) -> impl IndexedParallelIterator<Item = Vec3> {
+    (0..6 * size * size).into_par_iter().map(move |i| {
+        let (face, rest) = (i / (size * size), i % (size * size));
+        texel_dir(size, face, rest % size, rest / size)
+    })
+}
+
+fn render(size: u32, f: impl Fn(Vec3) -> Vec3 + Sync) -> Cube {
+    Cube { size, texels: dirs(size).map(f).collect() }
+}
+
+/// Moyenne pondérée autour de `n` ; `lobe` reçoit le cosinus de l'écart.
+fn blur(source: &Cube, n: Vec3, lobe: impl Fn(f32) -> f32) -> Vec3 {
+    let (mut sum, mut total) = (Vec3::ZERO, 0.0);
+    let size = source.size;
+    for (i, c) in source.texels.iter().enumerate() {
+        let i = i as u32;
+        let (face, rest) = (i / (size * size), i % (size * size));
+        let d = texel_dir(size, face, rest % size, rest / size);
+        let cos = d.dot(n);
+        if cos > 0.0 {
+            // Angle solide du texel, plus petit dans les coins des faces.
+            let w = lobe(cos) * d.abs().max_element().powi(3);
+            sum += *c * w;
+            total += w;
+        }
+    }
+    sum / total.max(1e-9)
+}
+
+fn cubemap(levels: &[Cube]) -> Image {
+    let size = levels[0].size;
+    let mut data = Vec::new();
+    for face in 0..6 {
+        for level in levels {
+            let n = (level.size * level.size) as usize;
+            for c in &level.texels[face * n..(face + 1) * n] {
+                for v in [c.x, c.y, c.z, 1.0] {
+                    data.extend(f16::from_f32(v.min(65_000.0)).to_le_bytes());
+                }
+            }
+        }
+    }
+    let mut image = Image::new_uninit(
+        Extent3d { width: size, height: size, depth_or_array_layers: 6 },
+        TextureDimension::D2,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.mip_level_count = levels.len() as u32;
+    image.data = Some(data);
+    image.sampler = ImageSampler::linear();
+    image.texture_view_descriptor =
+        Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
+    image
+}
+
+fn hash(x: i32, y: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
+        ^ (y as u32).wrapping_mul(0x85EB_CA77)
+        ^ seed.wrapping_mul(0xC2B2_AE3D);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+    h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
+    (h ^ (h >> 15)) as f32 / u32::MAX as f32
+}
+
+fn noise(p: Vec2, seed: u32) -> f32 {
+    let cell = p.floor();
+    let f = p - cell;
+    let f = f * f * (Vec2::splat(3.0) - 2.0 * f);
+    let (x, y) = (cell.x as i32, cell.y as i32);
+    let at = |dx, dy| hash(x + dx, y + dy, seed);
+    let top = at(0, 0) + (at(1, 0) - at(0, 0)) * f.x;
+    let bottom = at(0, 1) + (at(1, 1) - at(0, 1)) * f.x;
+    top + (bottom - top) * f.y
+}
+
+/// Bruit fractal entre 0 et 1.
+fn fbm(p: Vec2, seed: u32) -> f32 {
+    let (mut p, mut amplitude, mut sum, mut total) = (p, 0.5, 0.0, 0.0);
+    for octave in 0..5 {
+        sum += amplitude * noise(p, seed.wrapping_add(octave * 131));
+        total += amplitude;
+        amplitude *= 0.5;
+        p = Vec2::new(p.x * 1.62 - p.y * 1.18, p.x * 1.18 + p.y * 1.62);
+    }
+    sum / total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_preset_gives_sane_light() {
+        for sun in SunPreset::ALL {
+            for fog in [0.0, 1.0] {
+                let sky = bake(&BiomeSettings { sun, fog, ..default() }, 3, Quality::Low);
+                assert!((9.0..16.5).contains(&sky.ev100), "{sun:?} : EV {}", sky.ev100);
+                assert!(sky.sun_dir.is_normalized());
+                let f = sky.fog_color;
+                for v in [f.red, f.green, f.blue] {
+                    assert!((0.05..6.0).contains(&v), "{sun:?} brouillard {f:?}");
+                }
+            }
+        }
+        let lux = |sun| bake(&BiomeSettings { sun, ..default() }, 3, Quality::Low);
+        let (noon, golden) = (lux(SunPreset::Noon), lux(SunPreset::GoldenHour));
+        assert!(noon.sun_lux > golden.sun_lux);
+        assert!(golden.sun_color.blue < 0.6 * golden.sun_color.red);
+    }
+}
