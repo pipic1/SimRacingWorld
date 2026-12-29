@@ -42,12 +42,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
       - run: cargo build --release --locked -p editor_app -p game_engine
+      - shell: bash
+        run: mkdir dist && cp target/release/{editor_app,game_engine}.exe dist/ && cp -r examples dist/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
-          path: |
-            target/release/editor_app.exe
-            target/release/game_engine.exe
+          path: dist
           if-no-files-found: error
 
   android-lib:
