@@ -69,6 +69,9 @@ pub fn load(bytes: &[u8]) -> Result<Vec<(MaterialId, MeshData)>, GlbError> {
 /// Triangle et sa teinte linéaire.
 type Face = ([V3; 3], V3);
 
+/// Coin partagé : position, normale, plan de projection et teinte arrondis.
+type Corner = ([i64; 3], [i32; 3], usize, [u32; 3]);
+
 type Mat4 = [[f32; 4]; 4];
 
 /// Matrices en colonnes.
@@ -129,7 +132,7 @@ fn shade(tris: &[Face], tile: f32) -> MeshData {
         }
     }
     let mut mesh = MeshData::default();
-    let mut known: HashMap<([i64; 3], [i32; 3], usize, [u32; 3]), u32> = HashMap::new();
+    let mut known: HashMap<Corner, u32> = HashMap::new();
     let tinted = tris.iter().any(|(_, c)| *c != [1.0; 3]);
     for ((t, tint), face) in tris.iter().zip(&faces) {
         let flat = normalize(*face);
