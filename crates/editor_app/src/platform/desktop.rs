@@ -32,7 +32,7 @@ impl Engine {
 
     pub fn launch(&mut self, project: &Path) -> Result<(), String> {
         let exe = find_engine().ok_or(
-            "Le moteur 3D est introuvable : placez « game_engine » à côté de l'éditeur, ou dans le PATH.",
+            "Le moteur 3D est introuvable : placez « game_engine » à côté de l'éditeur, ou dans le PATH.",
         )?;
         let child = Command::new(&exe)
             .arg("--project")

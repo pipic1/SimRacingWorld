@@ -312,6 +312,8 @@ impl Editor {
             }
             Command::New { name, origin } => {
                 self.replace(TrackProject::new(name, origin), None);
+                // Sans relief embarqué, la carte en ligne est le seul repère.
+                self.settings.base_map = BaseMap::Osm;
                 self.view = MapView { size: self.view.size, ..MapView::new(origin, 14.0) };
                 self.fit_pending = false;
             }
@@ -621,11 +623,15 @@ impl Editor {
     }
 
     /// Exécute les actions temporisées ; renvoie le délai avant la prochaine.
-    pub fn tick(&mut self, now: Instant) -> Option<Duration> {
+    pub fn tick(&mut self, now: Instant, focused: bool) -> Option<Duration> {
         self.engine_running = self.engine.is_running();
         let due = |t: &mut Option<Instant>| t.take_if(|t| *t <= now).is_some();
         if due(&mut self.sync_at) && self.engine_running && !self.has_errors() {
             self.write_session();
+        }
+        // Un téléphone peut suspendre l'application dès qu'elle quitte l'écran.
+        if !focused && self.autosave_at.is_some() {
+            self.autosave_at = Some(now);
         }
         if due(&mut self.autosave_at) {
             self.autosave();
@@ -697,6 +703,7 @@ impl Editor {
         match self.engine.launch(&path) {
             Ok(()) => {
                 self.engine_running = true;
+                self.autosave_at = Some(Instant::now());
                 self.notify(NoticeKind::Info, "Moteur 3D lancé");
             }
             Err(e) => self.notify(NoticeKind::Error, e),

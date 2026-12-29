@@ -69,7 +69,7 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui, narrow: bool, out: &mut Vec<Command>) {
         let p = Palette::current(ui);
-        let ed = &self.editor;
+        let (ed, touch) = (&self.editor, self.touch);
         let mut dialog = None;
         ui.horizontal(|ui| {
             ui.set_min_height(ui.spacing().interact_size.y);
@@ -78,6 +78,7 @@ impl App {
                 ui.set_min_width(230.0);
                 let item = |ui: &mut Ui, symbol: &str, label: &str, keys: &str| {
                     let text = format!("{symbol}   {label}");
+                    let keys = if touch { "" } else { keys };
                     let button = Button::new(text).shortcut_text(keys).min_size(vec2(230.0, 0.0));
                     let hit = ui.add(button.frame_when_inactive(false)).clicked();
                     if hit {
@@ -328,7 +329,7 @@ impl eframe::App for App {
             let k = ctx.pixels_per_point();
             let [left, top, right, bottom] = [left, top, right, bottom].map(|v| v as f32 / k);
             raw.safe_area_insets =
-                Some(egui::SafeAreaInsets(egui::MarginF32 { left, right, top, bottom }));
+                Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left, right, top, bottom }));
         }
     }
 
@@ -409,7 +410,7 @@ impl eframe::App for App {
         if changed {
             ctx.request_repaint();
         }
-        if let Some(delay) = self.editor.tick(Instant::now()) {
+        if let Some(delay) = self.editor.tick(Instant::now(), ctx.input(|i| i.focused)) {
             ctx.request_repaint_after(delay);
         }
     }

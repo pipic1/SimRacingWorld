@@ -92,6 +92,8 @@ fn curve(
 ) {
     // Un sommet par point d'écran suffit, quelle que soit la longueur.
     let columns = plot.width().ceil() as usize;
+    // Le remplissage est posé sous la ligne, une fois ses couleurs connues.
+    let below = painter.add(Shape::Noop);
     let mut fill = Mesh::default();
     let mut previous: Option<Pos2> = None;
     for c in 0..=columns {
@@ -115,7 +117,7 @@ fn curve(
         }
         previous = Some(at);
     }
-    painter.add(Shape::mesh(fill));
+    painter.set(below, Shape::mesh(fill));
 }
 
 fn nice_step(min: f32) -> f32 {

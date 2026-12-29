@@ -85,6 +85,7 @@ impl MapUi {
         let p = Palette::current(ui);
         painter.rect_filled(rect, 0.0, p.bar);
         self.tiles(ui, &painter, rect, ed);
+        graticule(&painter, rect, ed, &p);
         extent(&painter, rect, ed, &p);
         ghost(ui, &painter, rect, &response, ed, hit, &p);
         track(&painter, rect, ed);
@@ -494,6 +495,34 @@ fn place(ed: &Editor, rect: Rect, at: Pos2, kind: PropKind) -> Command {
     Command::Edit(Edit::AddProp(PlacedProp { kind, pos, yaw_deg, scale: 1.0 }))
 }
 
+/// Quadrillage métrique : donne l'échelle tant qu'aucun fond n'est disponible.
+fn graticule(painter: &egui::Painter, rect: Rect, ed: &Editor, p: &Palette) {
+    let online = ed.settings.base_map == BaseMap::Osm && ed.tiles.network_error().is_none();
+    if ed.project().terrain.is_some() || online {
+        return;
+    }
+    let mpp = ed.view.meters_per_point() as f32;
+    let Some(step) =
+        [10., 50., 100., 500., 1e3, 5e3, 1e4, 1e5].into_iter().find(|s| s / mpp > 45.0)
+    else {
+        return;
+    };
+    let center = screen(ed, rect, ed.project().origin);
+    let step = step / mpp;
+    let stroke = Stroke::new(1.0, p.line);
+    let lines = |origin: f32, lo: f32, hi: f32| {
+        let first = ((lo - origin) / step).ceil() as i64;
+        let last = ((hi - origin) / step).floor() as i64;
+        (first..=last).map(move |i| origin + i as f32 * step)
+    };
+    for x in lines(center.x, rect.left(), rect.right()) {
+        painter.vline(x, rect.y_range(), stroke);
+    }
+    for y in lines(center.y, rect.top(), rect.bottom()) {
+        painter.hline(rect.x_range(), y, stroke);
+    }
+}
+
 /// Limite des données embarquées.
 fn extent(painter: &egui::Painter, rect: Rect, ed: &Editor, p: &Palette) {
     let Some(t) = &ed.project().terrain else { return };
@@ -588,8 +617,8 @@ fn track(painter: &egui::Painter, rect: Rect, ed: &Editor) {
             let s = (width * 0.7).clamp(5.5, 13.0);
             let back = at - f * s * 0.6;
             let arrow = vec![at + f * s, back + r * s * 0.8, back - r * s * 0.8];
-            let ink = Color32::from_rgb(38, 38, 38);
-            painter.add(Shape::convex_polygon(arrow, ink, Stroke::NONE));
+            let edge = Stroke::new(1.2, Color32::from_rgb(38, 38, 38));
+            painter.add(Shape::convex_polygon(arrow, Color32::from_rgb(250, 248, 244), edge));
         }
         d += spacing;
     }
