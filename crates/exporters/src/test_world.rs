@@ -146,7 +146,7 @@ pub fn build(closed: bool) -> (TrackProject, World) {
             center: [0.0, 0.0, side * 130.0],
             instances: (0..30)
                 .map(|i| Instance {
-                    pos: [i as f32 * 8.0 - 120.0, 0.0, side * (125.0 + (i % 5) as f32)],
+                    pos: [i as f32 * 8.0 - 120.0, 0.0, side * (90.0 + (i % 5) as f32)],
                     yaw: i as f32,
                     scale: 0.8 + 0.01 * i as f32,
                 })
@@ -166,7 +166,7 @@ pub fn build(closed: bool) -> (TrackProject, World) {
         meshes,
         archetypes: vec![Archetype {
             name: "tree".into(),
-            lods: vec![lod(60.0), lod(400.0)],
+            lods: vec![lod(60.0), lod(150.0), lod(400.0)],
             radius: 6.0,
         }],
         batches,

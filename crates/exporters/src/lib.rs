@@ -15,15 +15,16 @@ pub struct ExportOptions {
     /// Côté des textures en pixels (puissance de deux, 16 à 2048).
     pub texture_size: u32,
     pub include_vegetation: bool,
-    /// Plafond d'instances ; au-delà, elles sont éclaircies uniformément.
+    /// Plafond d'instances ; les plus éloignées de la route sont écartées.
     pub max_instances: Option<usize>,
-    /// Niveau de détail des modèles répétés (0 = le plus fin), borné au plus grossier.
+    /// Niveau de détail des modèles répétés près de la route (0 = le plus fin). Loin de
+    /// celle-ci, le plus grossier est toujours utilisé.
     pub lod: usize,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        Self { texture_size: 1024, include_vegetation: true, max_instances: Some(20_000), lod: 1 }
+        Self { texture_size: 1024, include_vegetation: true, max_instances: Some(40_000), lod: 1 }
     }
 }
 

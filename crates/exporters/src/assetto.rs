@@ -14,7 +14,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use track_core::{Centerline, SurfaceType, TrackProject, TrackSample, TrackStats};
-use world_gen::{CHUNK_SIZE, Collider, ColliderShape, MaterialId, MeshData, PhysicsClass, World};
+use world_gen::{
+    CHUNK_SIZE, Collider, ColliderShape, Instance, MaterialId, MeshData, PhysicsClass, World,
+};
 
 /// Limite du format KN5 (indices 16 bits).
 pub const MAX_VERTICES: usize = 65_535;
@@ -157,6 +159,9 @@ struct Object {
     lod_out: f32,
 }
 
+/// Groupe, portée d'affichage, case, matériau.
+type MergeKey = (String, u32, i32, i32, MaterialId);
+
 /// Clé de `surfaces.ini` d'un sol.
 fn surface_key(s: SurfaceType) -> &'static str {
     match s {
@@ -208,32 +213,43 @@ fn collect_objects(
         });
     }
 
+    // Pas d'instancing dans un KN5 : tout est fusionné par case et par matériau.
     let selection = common::select_instances(world, opts);
-    let mut merged: BTreeMap<(usize, MaterialId), Object> = BTreeMap::new();
+    let mut merged: BTreeMap<MergeKey, Object> = BTreeMap::new();
     let mut instance_count = 0;
-    for (k, (batch, instances)) in selection.batches.iter().enumerate() {
-        let arch = &world.archetypes[batch.archetype];
-        // Le modèle le plus fin ne sert qu'au moteur : ici tout est fusionné.
-        let lod = &arch.lods[opts.lod.max(1).min(arch.lods.len() - 1)];
-        let reach = arch.lods.iter().map(|l| l.max_distance).fold(0.0, f32::max);
-        let lod_out = if reach.is_finite() && reach < 5_000.0 { reach + CHUNK_SIZE } else { 0.0 };
-        instance_count += instances.len();
-        for (material, part) in &lod.parts {
-            if !common::check(&arch.name, part)? {
-                continue;
+    for pick in &selection.picks {
+        let arch = &world.archetypes[pick.batch.archetype];
+        let last = arch.lods.len() - 1;
+        let reach = arch.lods[last].max_distance.min(5_000.0).ceil();
+        let mut add = |list: &[Instance], lod: usize, cell: f32, label: &str| {
+            for (material, part) in &arch.lods[lod].parts {
+                if list.is_empty() || !common::check(&arch.name, part)? {
+                    continue;
+                }
+                let [x, _, z] = pick.batch.center;
+                let (i, j) = ((x / cell).floor() as i32, (z / cell).floor() as i32);
+                let key = (label.to_owned(), reach as u32, i, j, *material);
+                let object = merged.entry(key).or_insert_with(|| Object {
+                    name: sanitize(&format!(
+                        "VEG_{label}_{}_{i}_{j}_{}",
+                        reach as u32,
+                        material.slug()
+                    )),
+                    material: *material,
+                    origin: pick.batch.center,
+                    mesh: MeshData::default(),
+                    renderable: true,
+                    lod_out: reach + cell,
+                });
+                for inst in list {
+                    append(&mut object.mesh, part, inst, object.origin);
+                }
             }
-            let object = merged.entry((k, *material)).or_insert_with(|| Object {
-                name: format!("VEG_{}_{k}_{}", sanitize(&arch.name), material.slug()),
-                material: *material,
-                origin: batch.center,
-                mesh: MeshData::default(),
-                renderable: true,
-                lod_out,
-            });
-            for inst in instances {
-                append(&mut object.mesh, part, inst, batch.center);
-            }
-        }
+            instance_count += list.len();
+            Ok::<_, ExportError>(())
+        };
+        add(&pick.near, opts.lod.max(1).min(last), CHUNK_SIZE, "near")?;
+        add(&pick.far, last, 2.0 * CHUNK_SIZE, "far")?;
     }
     for object in merged.into_values() {
         push(Object { mesh: visible_both_sides(object.material, object.mesh), ..object });
@@ -257,17 +273,11 @@ fn collect_objects(
         instances: instance_count,
         ..Default::default()
     };
-    if selection.dropped > 0 {
-        report.warnings.push(format!(
-            "{} instances écartées par le plafond de {}",
-            selection.dropped,
-            opts.max_instances.unwrap_or_default()
-        ));
-    }
+    report.warnings.extend(selection.warning());
     Ok((objects, report))
 }
 
-fn append(out: &mut MeshData, part: &MeshData, inst: &world_gen::Instance, center: [f32; 3]) {
+fn append(out: &mut MeshData, part: &MeshData, inst: &Instance, center: [f32; 3]) {
     let base = out.positions.len() as u32;
     let (s, c) = inst.yaw.sin_cos();
     let turn = |[x, y, z]: [f32; 3]| [c * x + s * z, y, c * z - s * x];
