@@ -62,6 +62,9 @@ impl TrackProject {
         if project.terrain.as_ref().is_some_and(|t| !t.is_consistent()) {
             return Err(ProjectError::Corrupt("grille de relief"));
         }
+        if project.panorama.as_ref().is_some_and(|p| !p.is_consistent()) {
+            return Err(ProjectError::Corrupt("panorama"));
+        }
         Ok(project)
     }
 

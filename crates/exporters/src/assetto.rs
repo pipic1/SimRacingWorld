@@ -433,9 +433,11 @@ fn empties(world: &World) -> Vec<fbx::Empty> {
     } else {
         gate("AC_AB_START", line.sample_at(start_at));
         gate("AC_AB_FINISH", line.sample_at(finish_at));
-        // Entre A et B, le jeu pose lui-même le départ : AC_TIME_0 est l'unique
-        // temps intermédiaire qu'il accepte.
-        gate("AC_TIME_0", line.sample_at(0.5 * (start_at + finish_at)));
+        // Deux intermédiaires : la spéciale est découpée en trois secteurs égaux.
+        for k in 0..2u8 {
+            let at = start_at + (finish_at - start_at) * (k + 1) as f32 / 3.0;
+            gate(&format!("AC_TIME_{k}"), line.sample_at(at));
+        }
     }
     out
 }
@@ -731,7 +733,7 @@ mod tests {
             let gates: &[&str] = if closed {
                 &["AC_TIME_0", "AC_TIME_1", "AC_TIME_2"]
             } else {
-                &["AC_AB_START", "AC_TIME_0", "AC_AB_FINISH"]
+                &["AC_AB_START", "AC_TIME_0", "AC_TIME_1", "AC_AB_FINISH"]
             };
             for g in gates {
                 let side = |s: &str| {

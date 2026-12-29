@@ -116,6 +116,7 @@ pub fn generate(project: &TrackProject) -> Result<World, GenError> {
         shoulder_width: section.shoulder,
         shoulder_surface: road::shoulder_surface(biome.shoulder),
         ground_index: ground_index.clone(),
+        backdrop: None,
     };
     world.markers = world.place_markers();
 
