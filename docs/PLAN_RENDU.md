@@ -22,6 +22,32 @@ L'aspect plat vient surtout de la lumière : ambiance forte et aucune occlusion.
 **Limite.** L'image de référence doit beaucoup à ses contenus : forêt dense, herbes, rochers, voiture très détaillée.
 Les shaders seuls ne les remplacent pas, et un village ne ressemblera pas à un col boisé.
 
+## Étape 0 : relief et matière (priorité, avant l'étape 1)
+
+Les textures PBR avec normales existent déjà (`textures.rs`, `ground.wesl`). Une normale ne change pas la silhouette :
+il manque surtout de la géométrie.
+
+Constats dans le code :
+
+- `relief.rs` : un déblai a une pente d'environ 0,72 près de la route. `terrain.rs` ne met de la roche qu'au-delà
+  d'environ 0,78 : la plupart des talus restent donc lisses et herbeux.
+- `ground.wesl` : l'orthophoto recouvre la roche et les éboulis (seule la neige est épargnée).
+  Sur une pente, on voit une photo prise du dessus, étirée.
+- `flora.rs` : pas d'herbe dans les zones résidentielles, d'où des bords nus en village.
+
+Travaux, dans `world_gen` sauf mention :
+
+1. Pentes : éboulis dès 0,55, roche dès 0,70, avec bruit, prioritaires sur l'orthophoto (`ground.wesl`).
+2. Talus en relief : maille plus fine près de la route, sommets déplacés par un bruit à crêtes
+   (amplitude 0,2 à 0,8 m), nul à moins de 1,5 m de la chaussée.
+3. Rochers et cailloux instanciés sur les pentes et au pied des talus (nouvelles variantes Sculta).
+4. Bords de route : lisière d'asphalte cassée, gravier qui déborde, touffes d'herbe serrées,
+   y compris en village à densité réduite.
+5. Matières : textures scannées CC0 (ambientCG, Poly Haven) pour roche, éboulis, gravier, asphalte et terre,
+   à la place du procédural sur PC. À valider : quelques dizaines de Mo en plus.
+
+Contrôle : un virage en déblai, de face et en rasant. La silhouette du talus doit être irrégulière.
+
 ## Étape 1 : lumière, atmosphère, image (fort impact, coût moyen)
 
 Fichiers : `camera.rs`, `scene.rs`, `sky.rs`, `foliage.rs`, `foliage.wesl`, `settings.rs`.
