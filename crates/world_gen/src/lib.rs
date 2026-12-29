@@ -8,23 +8,33 @@
 //! [`MaterialId::tile_size`] mètres. Sur la chaussée, `u` est l'écart à l'axe et `v`
 //! l'abscisse ; au sol, `u` et `v` suivent `x` et `z`.
 
+mod barriers;
+mod buildings;
+mod flora;
 mod geom;
 mod ground;
+mod map;
+mod models;
 mod noise;
 mod path;
 mod relief;
 mod road;
+mod site;
 mod terrain;
 pub mod textures;
 mod types;
+mod water;
 
 pub use ground::GroundIndex;
 pub use types::*;
 
-use geom::{MeshBank, Polygon};
+use barriers::Barriers;
+use geom::MeshBank;
+use map::MapData;
 use path::{Path, Section};
 use relief::Relief;
-use track_core::{Centerline, FeatureKind, SurfaceType, TrackProject};
+use site::Site;
+use track_core::{Centerline, SurfaceType, TrackProject, TrackSample};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GenError {
@@ -48,20 +58,52 @@ pub fn generate(project: &TrackProject) -> Result<World, GenError> {
     }
     let biome = &project.biome;
     let section = Section::new(biome.shoulder, biome.shoulder_width);
-    let relief = Relief::new(project, Path::main(&line, section));
-    let cover = land_cover(project);
+    let map = MapData::new(project);
+    let mut relief = Relief::new(project, Path::main(&line, section));
+    map.shape(&mut relief);
+    let cover = &map.cover;
 
-    let leaves = terrain::build(&relief, &cover);
+    let leaves = terrain::build(&relief, cover);
     let mut bank = MeshBank::default();
-    terrain::mesh(&relief, &cover, &leaves, &mut bank);
+    terrain::mesh(&relief, cover, &leaves, &mut bank);
     let overview = terrain::overview(&leaves);
 
     let mut triangles = Vec::new();
-    let tint = terrain::Tint::everywhere(&relief, &cover);
+    let tint = terrain::Tint::everywhere(&relief, cover);
     let paving =
         road::Paving { relief: &relief, shoulder: biome.shoulder, tint: &|p| tint.grass(p) };
     paving.main(&mut bank, &mut triangles);
+    for (k, road) in relief.roads.iter().enumerate() {
+        // Hauteurs légèrement différentes : pas de scintillement aux carrefours.
+        let lift = road::LIFT + 0.012 * (k % 4) as f32;
+        paving.side(road, lift, &mut bank, &mut triangles);
+    }
+    water::build(&relief, &mut bank);
     let ground_index = GroundIndex::new(leaves, triangles);
+
+    let mut colliders = Vec::new();
+    let houses: Vec<_> =
+        map.buildings.into_iter().filter(|b| buildings::usable(&relief, b)).collect();
+    buildings::build(&houses, &ground_index, project.seed, &mut bank, &mut colliders);
+    let mut site = Site::new(&relief, &ground_index, houses.iter().map(|b| &b.ring).collect());
+    // Passage libre des arches : chaussée et accotements. Rien ne pousse sur les pieds.
+    let span = |s: &TrackSample| s.width + 2.0 * section.extra() + 1.0;
+    for d in [start_distance(&line), finish_distance(&line)] {
+        let s = line.sample_at(d);
+        for side in [-0.5, 0.5] {
+            let [x, _, z] = s.offset(side * (span(&s) + 0.75));
+            site.block([x, z], [x, z], 1.3);
+        }
+    }
+    let mut items = Vec::new();
+    let mut barriers = Barriers {
+        site: &mut site,
+        bank: &mut bank,
+        colliders: &mut colliders,
+        plants: &mut items,
+    };
+    barriers.mapped(&map.hedges, &map.walls);
+    barriers.roadside(&relief);
 
     let mut world = World {
         markers: Markers::EMPTY,
@@ -69,29 +111,33 @@ pub fn generate(project: &TrackProject) -> Result<World, GenError> {
         meshes: bank.into_meshes(),
         archetypes: Vec::new(),
         batches: Vec::new(),
-        colliders: Vec::new(),
+        colliders,
         terrain: Heightfield { grid: overview },
         shoulder_width: section.shoulder,
         shoulder_surface: road::shoulder_surface(biome.shoulder),
-        ground_index,
+        ground_index: ground_index.clone(),
     };
     world.markers = world.place_markers();
+
+    let trees = flora::trees(&site, &map.cover, &map.leaves, &map.trees);
+    items.extend(trees);
+    items.extend(flora::verges(&site));
+    items.extend(flora::props(project, &world));
+    let span = span(&world.line.sample_at(world.start_distance()));
+    let models = models::library(span);
+    flora::colliders(&site, &models, &items, span, &mut world.colliders);
+    world.batches = flora::batches(&models, &items);
+    world.archetypes = models.into_iter().map(|m| m.archetype).collect();
     Ok(world)
 }
 
-fn land_cover(project: &TrackProject) -> terrain::LandCover {
-    let proj = project.projection();
-    let mut cover = terrain::LandCover::default();
-    for f in &project.features {
-        let list = match f.kind {
-            FeatureKind::Field => &mut cover.fields,
-            FeatureKind::Meadow => &mut cover.meadows,
-            FeatureKind::Forest { .. } => &mut cover.forests,
-            _ => continue,
-        };
-        list.extend(Polygon::new(f.geometry.iter().map(|p| proj.to_local(*p))));
-    }
-    cover
+fn start_distance(line: &Centerline) -> f32 {
+    if line.closed { 0.0 } else { (line.length * 0.05).min(8.0) }
+}
+
+fn finish_distance(line: &Centerline) -> f32 {
+    let len = line.length;
+    if line.closed { len } else { len - (len * 0.1).min(30.0) }
 }
 
 impl World {
@@ -114,14 +160,13 @@ impl World {
 
     /// Abscisse de la ligne de départ, où démarre le chronomètre.
     pub fn start_distance(&self) -> f32 {
-        if self.line.closed { 0.0 } else { (self.line.length * 0.05).min(8.0) }
+        start_distance(&self.line)
     }
 
     /// Abscisse de l'arrivée. Une spéciale ouverte garde une zone de freinage après
     /// la ligne ; un circuit se boucle à sa longueur totale.
     pub fn finish_distance(&self) -> f32 {
-        let len = self.line.length;
-        if self.line.closed { len } else { len - (len * 0.1).min(30.0) }
+        finish_distance(&self.line)
     }
 
     fn marker(&self, distance: f32, lateral: f32) -> Marker {

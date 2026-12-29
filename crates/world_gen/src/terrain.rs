@@ -20,7 +20,7 @@ pub struct LandCover {
     pub forests: Vec<Polygon>,
 }
 
-fn nearby<'a>(polys: &'a [Polygon], min: V2, margin: f32) -> Vec<&'a Polygon> {
+pub fn nearby<'a>(polys: &'a [Polygon], min: V2, margin: f32) -> Vec<&'a Polygon> {
     let lo = [min[0] - margin, min[1] - margin];
     let hi = [min[0] + CHUNK_SIZE + margin, min[1] + CHUNK_SIZE + margin];
     polys.iter().filter(|p| p.overlaps(lo, hi)).collect()
@@ -108,9 +108,7 @@ impl Detail {
 pub fn build(relief: &Relief, cover: &LandCover) -> Vec<Leaf> {
     let main = relief.main.outline(5.0);
     let mut side: Vec<V2> = relief.roads.iter().flat_map(|r| r.outline(5.0)).collect();
-    for s in &relief.streams {
-        side.extend(s.points.iter().map(|p| [p[0], p[2]]));
-    }
+    side.extend(relief.streams.iter().flat_map(|s| s.outline(5.0)));
     let edge =
         relief.main.nodes.iter().map(|n| n.half).fold(0.0, f32::max) + relief.main.section.extra();
     let chunks: Vec<_> = chunks(relief).into_iter().collect();
@@ -266,7 +264,7 @@ impl<'a> Tint<'a> {
         let fine = fbm(self.seed ^ 6, p[0] / 6.0, p[1] / 6.0, 0, 2);
         let dry = (self.dryness + 0.35 * broad + 0.1 * fine).clamp(0.0, 1.0);
         let light = 0.95 + 0.12 * fine + 0.12 * broad;
-        let mut c = [lerp(0.86, 1.75, dry), lerp(0.97, 1.22, dry), lerp(0.85, 1.05, dry)];
+        let mut c = [lerp(0.84, 1.9, dry), lerp(1.0, 1.28, dry), lerp(0.9, 1.15, dry)];
         if depth(&self.meadows, p) > 0.0 {
             c = [c[0] * 1.08, c[1] * 1.1, c[2] * 0.95];
         }
@@ -377,7 +375,7 @@ fn blend(v: &[Vertex; 3], w: &[f32; 3]) -> Vertex {
 }
 
 /// Partie du polygone (coordonnées barycentriques) où le champ linéaire est positif.
-fn clip(poly: &[[f32; 3]], field: [f32; 3]) -> Vec<[f32; 3]> {
+pub fn clip(poly: &[[f32; 3]], field: [f32; 3]) -> Vec<[f32; 3]> {
     let value = |w: &[f32; 3]| w[0] * field[0] + w[1] * field[1] + w[2] * field[2];
     let mut out = Vec::with_capacity(poly.len() + 1);
     for (i, a) in poly.iter().enumerate() {

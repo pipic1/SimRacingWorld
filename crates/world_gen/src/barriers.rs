@@ -1,0 +1,319 @@
+//! Obstacles linéaires : murets, haies et glissières, de la carte ou procéduraux.
+
+use crate::flora::Placement;
+use crate::geom::{MeshBank, V2, V3, Vertex, chunk_of, dist2, lerp, normalize};
+use crate::noise::{hash2, value};
+use crate::relief::Relief;
+use crate::site::Site;
+use crate::{Collider, ColliderShape, MaterialId, PhysicsClass};
+
+const WALL: f32 = 0.28;
+
+/// Point d'une barrière avec l'altitude de son pied.
+#[derive(Clone, Copy)]
+struct Post {
+    p: V2,
+    y: f32,
+}
+
+pub struct Barriers<'a, 'b> {
+    pub site: &'a mut Site<'b>,
+    pub bank: &'a mut MeshBank,
+    pub colliders: &'a mut Vec<Collider>,
+    pub plants: &'a mut Vec<Placement>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    None,
+    Wall,
+    Hedge,
+    Rail,
+}
+
+impl Barriers<'_, '_> {
+    /// Barrières cartographiées, interrompues sur les routes.
+    pub fn mapped(&mut self, hedges: &[Vec<V2>], walls: &[(Vec<V2>, f32)]) {
+        for line in hedges {
+            for run in self.clear_runs(line) {
+                self.hedge(&run);
+            }
+        }
+        for (line, height) in walls {
+            for run in self.clear_runs(line) {
+                self.wall(&run, *height);
+            }
+        }
+    }
+
+    fn clear_runs(&self, line: &[V2]) -> Vec<Vec<Post>> {
+        let mut out = vec![Vec::new()];
+        for p in line {
+            let free = self.site.main_outside(*p) > 0.35
+                && self.site.road_outside(*p) > 0.3
+                && self.site.building(*p) > 0.1;
+            match self.site.ground.terrain(p[0], p[1]).filter(|_| free) {
+                Some(g) => out.last_mut().expect("non vide").push(Post { p: *p, y: g.height }),
+                None => out.push(Vec::new()),
+            }
+        }
+        out.retain(|r| r.len() >= 2);
+        out
+    }
+
+    /// Bords de la spéciale : glissières dans les virages exposés, puis tronçons de
+    /// murets et de haies tirés au sort.
+    pub fn roadside(&mut self, relief: &Relief) {
+        let biome = relief.project.biome;
+        let path = &relief.main;
+        let sec = path.section;
+        let n = path.nodes.len();
+        let seed = relief.project.seed;
+        for side in [-1.0f32, 1.0] {
+            let which = (side > 0.0) as i32;
+            let height = |l: f32, i: usize| {
+                let p = path.nodes[i].at(&sec, l);
+                self.site.ground.terrain(p[0], p[2]).map_or(p[1], |g| g.height)
+            };
+            // Vide côté extérieur : dénivelé à quelques mètres de la chaussée.
+            let mut exposed: Vec<bool> = (0..n)
+                .map(|i| {
+                    let node = &path.nodes[i];
+                    let (a, b) = (i.saturating_sub(3), (i + 3).min(n - 1));
+                    let (f, g) = (path.nodes[a].forward, path.nodes[b].forward);
+                    let turn = (f[0] * g[1] - f[1] * g[0]).asin()
+                        / (path.nodes[b].dist - path.nodes[a].dist).abs().max(1.0);
+                    let edge = node.half + sec.extra();
+                    let drop = node.pos[1]
+                        - height(side * (edge + 5.0), i).min(height(side * (edge + 9.0), i));
+                    let outer = -turn * side;
+                    biome.guardrails && ((outer > 1.0 / 160.0 && drop > 1.2) || drop > 3.4)
+                })
+                .collect();
+            exposed = spread(&exposed, 4);
+            let mut kinds = vec![Kind::None; n];
+            let (mut i, mut block) = (0, 0);
+            while i < n {
+                let r = hash2(seed ^ 61, block, which);
+                let len = 12 + (hash2(seed ^ 62, block, which) * 24.0) as usize;
+                let kind = if r < biome.wall_density {
+                    Kind::Wall
+                } else if r < biome.wall_density + biome.hedge_density {
+                    Kind::Hedge
+                } else {
+                    Kind::None
+                };
+                kinds[i..(i + len).min(n)].fill(kind);
+                (i, block) = (i + len, block + 1);
+            }
+            let mut run: Vec<Post> = Vec::new();
+            let mut current = Kind::None;
+            for i in 0..=n {
+                let mut next = None;
+                if i < n {
+                    let kind = if exposed[i] { Kind::Rail } else { kinds[i] };
+                    let node = &path.nodes[i];
+                    let gap = match kind {
+                        Kind::Rail => 0.45,
+                        Kind::Wall => 1.0,
+                        _ => 1.4,
+                    };
+                    let l = side * (node.half + sec.extra() + gap);
+                    let q = node.at(&sec, l);
+                    let p = [q[0], q[2]];
+                    let fits = kind != Kind::None
+                        && self.site.main_outside(p) > gap - 0.2
+                        && self.site.road_outside(p) > 2.5
+                        && self.site.building(p) > 1.2
+                        && self.site.barrier(p) > 0.2
+                        && self.site.stream(p) > 0.5;
+                    let y = self.site.ground.terrain(p[0], p[1]).map(|g| g.height);
+                    next = y.filter(|_| fits).map(|y| (kind, Post { p, y }));
+                }
+                let kind = next.map_or(Kind::None, |k| k.0);
+                if kind != current {
+                    if run.len() >= 4 {
+                        match current {
+                            Kind::Wall => {
+                                let h = 0.75 + 0.35 * hash2(seed ^ 63, i as i32, which);
+                                self.wall(&run, h);
+                            }
+                            Kind::Hedge => self.hedge(&run),
+                            Kind::Rail => self.rail(&run, side),
+                            Kind::None => {}
+                        }
+                    }
+                    run.clear();
+                    current = kind;
+                }
+                if let Some((_, post)) = next {
+                    run.push(post);
+                }
+            }
+        }
+    }
+
+    fn collide(&mut self, run: &[Post], height: f32, radius: f32, softness: f32) {
+        for w in run.windows(2) {
+            let shape = ColliderShape::Capsule { a: w[0].p, b: w[1].p, radius };
+            let y = [w[0].y.min(w[1].y) - 0.3, w[0].y.max(w[1].y) + height];
+            self.colliders.push(Collider { shape, y, softness });
+            self.site.block(w[0].p, w[1].p, radius + 0.35);
+        }
+    }
+
+    /// Muret en pierre sèche, faîte irrégulier.
+    fn wall(&mut self, run: &[Post], height: f32) {
+        let tile = MaterialId::DryStone.tile_size();
+        let sides = offsets(run);
+        let mut along = 0.0;
+        let tops: Vec<f32> = run
+            .iter()
+            .map(|q| q.y + height * (1.0 + 0.09 * value(71, q.p[0] * 0.9, q.p[1] * 0.9, 0)))
+            .collect();
+        for i in 0..run.len() - 1 {
+            let (a, b) = (&run[i], &run[i + 1]);
+            let next = along + dist2(a.p, b.p);
+            let mesh = self.bank.mesh(
+                "wall",
+                MaterialId::DryStone,
+                PhysicsClass::Wall,
+                chunk_of(a.p[0], a.p[1]),
+            );
+            // Fruit léger : base plus large que le faîte.
+            let at = |q: &Post, d: V2, s: f32, top: Option<f32>| {
+                let k = s * if top.is_some() { WALL * 0.85 } else { WALL };
+                [q.p[0] + d[0] * k, top.unwrap_or(q.y - 0.4), q.p[1] + d[1] * k]
+            };
+            let (da, db) = (sides[i], sides[i + 1]);
+            let (ta, tb) = (tops[i], tops[i + 1]);
+            for s in [-1.0, 1.0] {
+                let (pa, pb) = (at(a, da, s, None), at(b, db, s, None));
+                let (qa, qb) = (at(a, da, s, Some(ta)), at(b, db, s, Some(tb)));
+                let v = |p: V3, u: f32| [u / tile, -(p[1] - a.y) / tile];
+                // Côté droit (s > 0) : le sens de marche va de droite à gauche.
+                let (ps, uvs) = if s > 0.0 {
+                    ([pa, pb, qb, qa], [v(pa, along), v(pb, next), v(qb, next), v(qa, along)])
+                } else {
+                    ([pb, pa, qa, qb], [v(pb, next), v(pa, along), v(qa, along), v(qb, next)])
+                };
+                mesh.push_facet(&ps, &uvs, [0.95; 3]);
+            }
+            let top = [
+                at(a, da, -1.0, Some(ta)),
+                at(a, da, 1.0, Some(ta)),
+                at(b, db, 1.0, Some(tb)),
+                at(b, db, -1.0, Some(tb)),
+            ];
+            let w = 2.0 * WALL / tile;
+            mesh.push_facet(
+                &top,
+                &[[along / tile, 0.0], [along / tile, w], [next / tile, w], [next / tile, 0.0]],
+                [1.05; 3],
+            );
+            along = next;
+        }
+        for (i, s) in [(0, -1.0f32), (run.len() - 1, 1.0)] {
+            let (q, d, t) = (&run[i], sides[i], tops[i]);
+            let at = |k: f32, y: f32| [q.p[0] + d[0] * k * WALL, y, q.p[1] + d[1] * k * WALL];
+            let ps = [at(s, q.y - 0.4), at(-s, q.y - 0.4), at(-s, t), at(s, t)];
+            let uvs = ps.map(|p| [0.0, -(p[1] - q.y) / tile]);
+            let uvs = [uvs[0], [0.28, uvs[1][1]], [0.28, uvs[2][1]], uvs[3]];
+            self.bank
+                .mesh("wall", MaterialId::DryStone, PhysicsClass::Wall, chunk_of(q.p[0], q.p[1]))
+                .push_facet(&ps, &uvs, [0.95; 3]);
+        }
+        self.collide(run, height, WALL, 0.0);
+    }
+
+    /// Haie : modules feuillus répétés le long de la ligne.
+    fn hedge(&mut self, run: &[Post]) {
+        for w in run.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let len = dist2(a.p, b.p);
+            let mid = [(a.p[0] + b.p[0]) * 0.5, (a.p[1] + b.p[1]) * 0.5];
+            let r = hash2(81, (mid[0] * 8.0) as i32, (mid[1] * 8.0) as i32);
+            let flip = if r > 0.5 { std::f32::consts::PI } else { 0.0 };
+            self.plants.push(Placement {
+                model: if (r * 10.0) as i32 % 2 == 0 { "hedge_a" } else { "hedge_b" },
+                pos: [mid[0], (a.y + b.y) * 0.5 - 0.08, mid[1]],
+                // Module étendu selon X.
+                yaw: (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]) + flip,
+                scale: (len / 2.0).max(0.9) * lerp(0.94, 1.08, r),
+            });
+        }
+        self.collide(run, 1.5, 0.45, 0.75);
+    }
+
+    /// Glissière métallique à profil ondulé, visible des deux côtés.
+    fn rail(&mut self, run: &[Post], side: f32) {
+        const PROFILE: [V2; 5] =
+            [[0.0, 0.77], [0.07, 0.68], [0.01, 0.61], [0.07, 0.54], [0.0, 0.45]];
+        let sides = offsets(run);
+        for i in 0..run.len() - 1 {
+            let (a, b) = (&run[i], &run[i + 1]);
+            let chunk = chunk_of(a.p[0], a.p[1]);
+            let mesh = self.bank.mesh("rail", MaterialId::Metal, PhysicsClass::Wall, chunk);
+            // Extrémités enterrées en pente douce.
+            let sink = |k: usize| {
+                let e = k.min(run.len() - 1 - k) as f32;
+                (1.0 - e / 2.0).max(0.0) * 0.55
+            };
+            for w in PROFILE.windows(2) {
+                let vertex = |q: &Post, d: V2, c: V2, k: usize, back: bool| {
+                    let o = -side * c[0];
+                    let slope = [w[0][1] - w[1][1], w[0][0] - w[1][0]];
+                    let n =
+                        normalize([-side * d[0] * slope[0], -slope[1], -side * d[1] * slope[0]]);
+                    Vertex {
+                        p: [q.p[0] + d[0] * o, q.y + c[1] - sink(k), q.p[1] + d[1] * o],
+                        n: if back { n.map(|v| -v) } else { n },
+                        uv: [k as f32 * 2.0, -c[1]],
+                        c: [0.95; 3],
+                    }
+                };
+                for back in [false, true] {
+                    let mut quad = [
+                        vertex(a, sides[i], w[1], i, back),
+                        vertex(b, sides[i + 1], w[1], i + 1, back),
+                        vertex(b, sides[i + 1], w[0], i + 1, back),
+                        vertex(a, sides[i], w[0], i, back),
+                    ];
+                    // Face avant tournée vers la chaussée.
+                    if (side < 0.0) == back {
+                        quad.reverse();
+                    }
+                    mesh.push_fan(&quad);
+                }
+            }
+            if i % 2 == 0 {
+                let d = sides[i];
+                let c = [a.p[0] + side * d[0] * 0.09, a.p[1] + side * d[1] * 0.09];
+                mesh.push_box(
+                    [c[0] - 0.05, a.y - 0.4, c[1] - 0.05],
+                    [c[0] + 0.05, a.y + 0.72 - sink(i), c[1] + 0.05],
+                    1.0,
+                    [0.7; 3],
+                );
+            }
+        }
+        self.collide(run, 0.8, 0.1, 0.15);
+    }
+}
+
+fn spread(v: &[bool], r: usize) -> Vec<bool> {
+    (0..v.len())
+        .map(|i| v[i.saturating_sub(r)..(i + r + 1).min(v.len())].iter().any(|b| *b))
+        .collect()
+}
+
+/// Vecteurs unitaires vers la droite de la ligne en chaque point.
+fn offsets(run: &[Post]) -> Vec<V2> {
+    (0..run.len())
+        .map(|i| {
+            let (a, b) = (run[i.saturating_sub(1)].p, run[(i + 1).min(run.len() - 1)].p);
+            let l = dist2(a, b).max(1e-6);
+            [-(b[1] - a[1]) / l, (b[0] - a[0]) / l]
+        })
+        .collect()
+}

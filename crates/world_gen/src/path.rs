@@ -16,6 +16,8 @@ pub struct Node {
     /// Abscisse ; négative ou supérieure à la longueur sur les prolongements.
     pub dist: f32,
     pub surface: SurfaceType,
+    /// Profondeur relative du fossé à gauche et à droite (nulle aux carrefours).
+    pub ditch: V2,
 }
 
 /// Profil transversal au-delà de la chaussée.
@@ -70,7 +72,8 @@ impl Node {
     pub fn drop(&self, sec: &Section, l: f32) -> f32 {
         let a = l.abs().min(self.half);
         let o = l.abs() - a;
-        -l * self.tan_bank - sec.crown * a * a / self.half - SHOULDER_SLOPE * o + sec.ditch_depth(o)
+        -l * self.tan_bank - sec.crown * a * a / self.half - SHOULDER_SLOPE * o
+            + sec.ditch_depth(o) * self.ditch[(l > 0.0) as usize]
     }
 
     pub fn at(&self, sec: &Section, l: f32) -> V3 {
@@ -106,6 +109,7 @@ impl Node {
             half: lerp(a.half, b.half, t),
             dist: lerp(a.dist, b.dist, t),
             surface: a.surface,
+            ditch: std::array::from_fn(|k| lerp(a.ditch[k], b.ditch[k], t)),
         }
     }
 }
@@ -114,7 +118,6 @@ impl Node {
 #[derive(Debug, Clone, Copy)]
 pub struct Hit {
     pub node: Node,
-    pub index: usize,
     /// Écart latéral signé, borné à l'emprise en bout de route.
     pub lateral: f32,
     /// Distance horizontale à l'axe.
@@ -128,6 +131,8 @@ pub struct Path {
     pub nodes: Vec<Node>,
     pub closed: bool,
     pub section: Section,
+    min: V2,
+    max: V2,
     bins: HashMap<(i32, i32), Vec<u32>>,
 }
 
@@ -137,7 +142,12 @@ pub const RUN_OFF: f32 = 40.0;
 
 impl Path {
     pub fn new(nodes: Vec<Node>, closed: bool, section: Section) -> Self {
-        let mut p = Self { nodes, closed, section, bins: HashMap::new() };
+        let bound = |k: usize, pick: fn(f32, f32) -> f32, start: f32| {
+            nodes.iter().map(|n| n.pos[k]).fold(start, pick)
+        };
+        let min = [bound(0, f32::min, f32::MAX), bound(2, f32::min, f32::MAX)];
+        let max = [bound(0, f32::max, f32::MIN), bound(2, f32::max, f32::MIN)];
+        let mut p = Self { nodes, closed, section, min, max, bins: HashMap::new() };
         for i in 0..p.segments() {
             let c = p.nodes[i].pos;
             p.bins.entry(bin(c[0], c[2])).or_default().push(i as u32);
@@ -159,6 +169,7 @@ impl Path {
                 half: s.width * 0.5,
                 dist: s.distance,
                 surface: s.surface,
+                ditch: [1.0; 2],
             })
             .collect();
         if !line.closed {
@@ -226,7 +237,7 @@ impl Path {
         } else {
             (gap.copysign(across), gap - edge)
         };
-        Hit { node, index: i, lateral, gap, outside }
+        Hit { node, lateral, gap, outside }
     }
 
     fn for_each_near(&self, p: V2, reach: f32, mut f: impl FnMut(usize)) {
@@ -237,6 +248,11 @@ impl Path {
                 self.bins.get(&(x, z)).into_iter().flatten().for_each(|i| f(*i as usize));
             }
         }
+    }
+
+    /// Test rapide sur la boîte englobante.
+    pub fn may_reach(&self, p: V2, reach: f32) -> bool {
+        (0..2).all(|k| p[k] >= self.min[k] - reach && p[k] <= self.max[k] + reach)
     }
 
     pub fn nearest(&self, p: V2, reach: f32) -> Option<Hit> {
