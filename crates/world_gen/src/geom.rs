@@ -183,8 +183,51 @@ impl MeshData {
         self.push_fan(&vs);
     }
 
-    pub fn triangle_count(&self) -> usize {
-        self.indices.len() / 3
+    /// Pavé droit, UV en répétitions de texture.
+    pub fn push_box(&mut self, min: V3, max: V3, tile: f32, c: V3) {
+        let p = |i: usize, j: usize, k: usize| {
+            [[min[0], max[0]][i], [min[1], max[1]][j], [min[2], max[2]][k]]
+        };
+        let faces = [
+            ([p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1)], 0),
+            ([p(1, 0, 0), p(0, 0, 0), p(0, 1, 0), p(1, 1, 0)], 0),
+            ([p(1, 0, 1), p(1, 0, 0), p(1, 1, 0), p(1, 1, 1)], 2),
+            ([p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0)], 2),
+            ([p(0, 1, 1), p(1, 1, 1), p(1, 1, 0), p(0, 1, 0)], 3),
+            ([p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1)], 3),
+        ];
+        for (ps, axis) in faces {
+            let uvs = ps.map(|q| match axis {
+                3 => [q[0] / tile, q[2] / tile],
+                a => [q[a] / tile, -q[1] / tile],
+            });
+            self.push_facet(&ps, &uvs, c);
+        }
+    }
+
+    /// Tronc de cône sans fond entre deux points, texture répétée tous les mètres.
+    pub fn push_cone(&mut self, a: V3, b: V3, ra: f32, rb: f32, sides: u32, c: V3) {
+        let axis = normalize(sub(b, a));
+        let side = normalize(cross(
+            axis,
+            if axis[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] },
+        ));
+        let up = cross(side, axis);
+        let base = self.positions.len() as u32;
+        let len = dot(sub(b, a), sub(b, a)).sqrt();
+        let around = (std::f32::consts::TAU * ra).round().max(1.0);
+        for k in 0..=sides {
+            let t = k as f32 / sides as f32;
+            let (s, co) = (t * std::f32::consts::TAU).sin_cos();
+            let n = add(scale(side, co), scale(up, s));
+            for (p, r, v) in [(a, ra, 0.0), (b, rb, len)] {
+                self.push_vertex(&Vertex { p: add(p, scale(n, r)), n, uv: [t * around, -v], c });
+            }
+        }
+        for k in 0..sides {
+            let i = base + 2 * k;
+            self.indices.extend([i, i + 1, i + 3, i, i + 3, i + 2]);
+        }
     }
 }
 
@@ -243,4 +286,33 @@ impl MeshBank {
         }
         out
     }
+}
+
+/// Triangulation par oreilles ; triplets d'indices dans l'ordre de l'anneau.
+pub fn triangulate(ring: &[V2]) -> Vec<[usize; 3]> {
+    let turn = |a: V2, b: V2, c: V2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let area: f32 = (1..ring.len() - 1).map(|i| turn(ring[0], ring[i], ring[i + 1])).sum();
+    let sign = area.signum();
+    let mut left: Vec<usize> = (0..ring.len()).collect();
+    let mut out = Vec::with_capacity(ring.len() - 2);
+    while left.len() > 3 {
+        let n = left.len();
+        let ear = (0..n).find(|&i| {
+            let t = [left[(i + n - 1) % n], left[i], left[(i + 1) % n]];
+            let [a, b, c] = t.map(|k| ring[k]);
+            turn(a, b, c) * sign > 1e-6
+                && left.iter().filter(|k| !t.contains(k)).all(|k| {
+                    let p = ring[*k];
+                    turn(a, b, p) * sign < 0.0
+                        || turn(b, c, p) * sign < 0.0
+                        || turn(c, a, p) * sign < 0.0
+                })
+        });
+        // Anneau dégénéré : l'oreille la moins mauvaise évite une boucle infinie.
+        let i = ear.unwrap_or(0);
+        out.push([left[(i + n - 1) % n], left[i], left[(i + 1) % n]]);
+        left.remove(i);
+    }
+    out.push([left[0], left[1], left[2]]);
+    out
 }

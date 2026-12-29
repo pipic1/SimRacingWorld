@@ -10,3 +10,6 @@ rust-version.workspace = true
 [dependencies]
 track_core.workspace = true
 rayon.workspace = true
+
+[dev-dependencies]
+image.workspace = true

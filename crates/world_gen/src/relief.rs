@@ -1,7 +1,7 @@
 //! Fonction de relief final : relief naturel, puis cours d'eau, routes secondaires
 //! et enfin plate-forme de la spéciale (prioritaire).
 
-use crate::geom::{Polygon, V2, V3, lerp, seg_dist, smoothstep};
+use crate::geom::{Polygon, V2, lerp, smoothstep};
 use crate::noise::fbm;
 use crate::path::{Hit, Path};
 use track_core::TrackProject;
@@ -9,14 +9,6 @@ use track_core::TrackProject;
 /// Portée du terrassement de la spéciale autour de l'axe.
 const REACH: f32 = 60.0;
 const ROAD_REACH: f32 = 22.0;
-
-/// Ruisseau : axe avec altitude de la surface de l'eau.
-pub struct Stream {
-    pub points: Vec<V3>,
-    pub half: f32,
-    pub min: V2,
-    pub max: V2,
-}
 
 pub struct Lake {
     pub polygon: Polygon,
@@ -27,7 +19,8 @@ pub struct Relief<'a> {
     pub project: &'a TrackProject,
     pub main: Path,
     pub roads: Vec<Path>,
-    pub streams: Vec<Stream>,
+    /// Axes des ruisseaux ; l'altitude est celle de l'eau.
+    pub streams: Vec<Path>,
     pub lakes: Vec<Lake>,
 }
 
@@ -106,37 +99,29 @@ impl<'a> Relief<'a> {
     /// Applique les ruisseaux et plans d'eau au relief.
     fn with_water(&self, p: V2, mut h: f32) -> f32 {
         for s in &self.streams {
-            if (0..2).any(|k| p[k] < s.min[k] - 12.0 || p[k] > s.max[k] + 12.0) {
+            if !s.may_reach(p, 20.0) {
                 continue;
             }
-            let (mut best, mut level) = (f32::MAX, 0.0);
-            for w in s.points.windows(2) {
-                let (d, t) = seg_dist(p, [w[0][0], w[0][2]], [w[1][0], w[1][2]]);
-                if d < best {
-                    (best, level) = (d, lerp(w[0][1], w[1][1], t));
-                }
-            }
-            let o = best - s.half;
-            if o < 12.0 {
-                let bank = o.max(0.0);
-                let bed = level - 0.45 * smoothstep(0.6, -0.8, o);
-                h = h.min(bed + bank * 0.9 + bank * bank * 0.1);
-                // Berge minimale : l'eau ne flotte jamais au-dessus du pré voisin.
-                h = h.max(lerp(level + 0.15, h, smoothstep(1.0, 9.0, bank)).min(bed + bank * 0.9));
+            let Some(hit) = s.nearest(p, hit_reach(s)) else { continue };
+            let (o, level) = (hit.outside, hit.node.pos[1]);
+            let bank = o.max(0.0);
+            let bed = level - 0.45 * smoothstep(0.6, -0.8, o);
+            h = h.min(bed + bank * 0.8 + bank * bank * 0.1);
+            // Berge minimale : l'eau ne flotte jamais au-dessus du pré voisin.
+            if o > 0.4 {
+                h = h.max(level + (0.3 * (o - 0.4)).min(0.25) - smoothstep(3.0, 12.0, o) * 6.0);
             }
         }
         for l in &self.lakes {
-            if !l.polygon.near(p, 25.0) {
+            if !l.polygon.near(p, 30.0) {
                 continue;
             }
             let d = l.polygon.sdf(p);
             if d < 0.0 {
                 h = l.level + (d * 0.35).max(-2.0);
-            } else if d < 25.0 {
-                h = h
-                    .min(l.level + d * 0.7)
-                    .max(l.level + (d * 0.3).min(0.4) - d * 0.1)
-                    .max(if d < 6.0 { l.level + d * 0.05 } else { f32::MIN });
+            } else if d < 30.0 {
+                h = h.min(l.level + d * 0.7 + smoothstep(18.0, 30.0, d) * 60.0);
+                h = h.max(l.level + (d * 0.3).min(0.5) - smoothstep(12.0, 30.0, d) * 20.0);
             }
         }
         h
@@ -144,7 +129,7 @@ impl<'a> Relief<'a> {
 
     fn roads_shape(&self, p: V2, natural: f32, buf: &mut Buffers) -> (f32, f32, f32) {
         let mut out = (natural, natural, f32::MAX);
-        for road in &self.roads {
+        for road in self.roads.iter().filter(|r| r.may_reach(p, ROAD_REACH)) {
             let s = shape(road, ROAD_REACH, 2.2, p, natural, buf);
             if s.outside < out.2 {
                 out = (s.height, s.smooth, s.outside);
@@ -157,6 +142,10 @@ impl<'a> Relief<'a> {
     pub fn main_shape(&self, p: V2, natural: f32, buf: &mut Buffers) -> Sample {
         shape(&self.main, REACH, 1.3, p, natural, buf)
     }
+}
+
+fn hit_reach(stream: &Path) -> f32 {
+    stream.nodes[0].half + 12.0
 }
 
 /// Talus : chaque tronçon voisin borne l'altitude entre remblai et déblai ; les

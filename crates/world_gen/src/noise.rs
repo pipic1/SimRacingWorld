@@ -63,3 +63,44 @@ impl Rng {
         a + (b - a) * self.unit()
     }
 }
+
+/// Bruit cellulaire périodique.
+pub struct Cell {
+    /// Distances (en cases) au germe le plus proche et au suivant.
+    pub f1: f32,
+    pub f2: f32,
+    /// Hasard propre à la cellule.
+    pub id: u64,
+}
+
+impl Cell {
+    pub fn random(&self, k: u64) -> f32 {
+        (mix(self.id ^ k.wrapping_mul(0x9E37)) >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// Écart à la frontière entre cellules, nul sur le joint.
+    pub fn edge(&self) -> f32 {
+        self.f2 - self.f1
+    }
+}
+
+/// Worley sur `px × py` cases ; `jitter` = irrégularité, 0 à 1.
+pub fn worley(seed: u64, u: f32, v: f32, px: i32, py: i32, jitter: f32) -> Cell {
+    let (x, y) = (u * px as f32, v * py as f32);
+    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+    let mut c = Cell { f1: f32::MAX, f2: f32::MAX, id: 0 };
+    for j in iy - 1..=iy + 1 {
+        for i in ix - 1..=ix + 1 {
+            let (a, b) = (i.rem_euclid(px), j.rem_euclid(py));
+            let cx = i as f32 + 0.5 + (hash2(seed, a, b) - 0.5) * jitter;
+            let cy = j as f32 + 0.5 + (hash2(seed ^ 0xA5, a, b) - 0.5) * jitter;
+            let d = (x - cx).hypot(y - cy);
+            if d < c.f1 {
+                c = Cell { f1: d, f2: c.f1, id: mix(seed ^ (b as u64 * px as u64 + a as u64)) };
+            } else {
+                c.f2 = c.f2.min(d);
+            }
+        }
+    }
+    c
+}
