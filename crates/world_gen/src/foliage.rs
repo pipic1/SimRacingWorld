@@ -426,8 +426,8 @@ fn blades(art: &mut Art, rng: &mut Rng, count: usize, tall: bool) {
             color: [tone(c, k * 0.5), tone(c, k * 1.15)],
         });
         // Épis des graminées hautes.
-        if tall && len > 0.55 && i % 3 == 0 {
-            let straw = tone([0.5, 0.44, 0.28], rng.range(0.8, 1.1));
+        if tall && len > 0.55 && i % 4 == 0 {
+            let straw = tone([0.43, 0.385, 0.26], rng.range(0.8, 1.1));
             for j in 0..26 {
                 let t = 0.72 + 0.28 * j as f32 / 26.0;
                 let (p, a) = path[(t * (path.len() - 1) as f32) as usize];
@@ -461,7 +461,7 @@ fn fern(art: &mut Art, rng: &mut Rng) {
         let side = if k % 2 == 0 { 1.0f32 } else { -1.0 };
         let (p, a) = axis[(t * (axis.len() - 1) as f32) as usize];
         let len = 0.44 * smoothstep(-0.12, 0.3, t) * (1.0 - t).powf(0.75) + 0.012;
-        let c = blend([0.2, 0.3, 0.1], [0.34, 0.43, 0.16], rng.unit());
+        let c = blend([0.2, 0.275, 0.105], [0.33, 0.39, 0.165], rng.unit());
         let c = tone(c, lerp(0.75, 1.1, t) * rng.range(0.9, 1.1));
         let penna = art.stroke(&Stroke {
             at: p,

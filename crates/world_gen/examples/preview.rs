@@ -510,7 +510,15 @@ fn main() {
     let filter = args.next().unwrap_or_default();
     std::fs::create_dir_all(&dir).expect("dossier de sortie");
     let clock = Instant::now();
-    let set: Vec<_> = MaterialId::ALL.iter().map(|m| (*m, synthesize(*m, TEX, 1))).collect();
+    let set: Vec<_> = MaterialId::ALL
+        .iter()
+        .map(|m| {
+            let clock = Instant::now();
+            let t = synthesize(*m, TEX, 1);
+            println!("  {:<12} {:.2} s", m.slug(), clock.elapsed().as_secs_f32());
+            (*m, t)
+        })
+        .collect();
     println!("textures : {:.2} s", clock.elapsed().as_secs_f32());
     let save = |img: RgbImage, name: String| {
         if name.contains(&filter) {

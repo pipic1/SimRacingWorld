@@ -14,7 +14,7 @@ use track_core::{LeafKind, PropKind, SurfaceType, TrackProject};
 
 /// Arbres au plus dans un monde.
 const MAX_TREES: usize = 60_000;
-const MAX_TUFTS: f32 = 60_000.0;
+const MAX_TUFTS: f32 = 66_000.0;
 const CELL: f32 = CHUNK_SIZE / 26.0;
 /// Distance à la spéciale au-delà de laquelle le décor n'a plus de collision.
 const COLLIDER_REACH: f32 = 120.0;
@@ -272,7 +272,7 @@ pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
     let mut rng = Rng::new(project.seed ^ 0x7E);
     let mut out = Vec::new();
     let nodes = path.nodes.len();
-    let tufts = (biome.undergrowth_density * 11.0).min(MAX_TUFTS / (2.0 * nodes as f32));
+    let tufts = (biome.undergrowth_density * 19.0).min(MAX_TUFTS / (2.0 * nodes as f32));
     let mountain = path.nodes.iter().map(|n| n.pos[1]).fold(f32::MIN, f32::max) > 850.0;
     let climate = Climate::new(project);
     let mut last_post = [f32::MIN; 2];
@@ -306,6 +306,12 @@ pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
                     {
                         return None;
                     }
+                    // Ni buisson suspendu à une paroi, ni planté dans la roche nue.
+                    if model.starts_with("bush")
+                        && (ground.surface != SurfaceType::Grass || ground.normal[1] < 0.74)
+                    {
+                        return None;
+                    }
                     let y = ground.height;
                     out.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
                     Some(())
@@ -322,12 +328,18 @@ pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
                 let model = match rng.unit() / wild.max(0.2) {
                     v if woody && v < 0.42 => "fern",
                     v if v < 0.5 => "grass_c",
-                    v if v < 0.68 => "grass_d",
-                    v if v < 1.3 => "grass_b",
+                    v if v < 0.56 => "grass_d",
+                    v if v < 0.95 => "grass_b",
                     _ => "grass_a",
                 };
                 let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
-                put(model, node.half + o, along, yaw, rng.range(0.65, 1.2), 0.0);
+                put(model, node.half + o, along, yaw, rng.range(0.55, 1.25), 0.0);
+            }
+            // Broussailles : le talus se referme derrière les hautes herbes.
+            if rng.unit() < biome.undergrowth_density * if woody { 0.16 } else { 0.05 } {
+                let (l, yaw) = (node.half + rng.range(3.2, 9.0), rng.range(0.0, TAU));
+                let model = ["bush_b", "bush_a", "bush_c"][(rng.unit() * 3.0) as usize];
+                put(model, l, 0.0, yaw, rng.range(0.55, 1.15), 0.7);
             }
             if rng.unit() < 0.012 {
                 let model = if rng.unit() < 0.5 { "rock_a" } else { "rock_b" };

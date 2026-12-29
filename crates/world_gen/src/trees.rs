@@ -90,11 +90,11 @@ fn specimens() -> Vec<Specimen> {
     const NEEDLES: MaterialId = MaterialId::Needles;
     const LEAVES: MaterialId = MaterialId::Leaves;
     let spruce = Spire {
-        height: 19.0,
+        height: 22.0,
         radius: 3.3,
         dead: 0.05,
-        bare: 0.1,
-        branches: 132,
+        bare: 0.27,
+        branches: 128,
         pitch: [-0.42, 0.5],
         sag: 0.3,
         taper: 0.86,
@@ -224,11 +224,11 @@ fn specimens() -> Vec<Specimen> {
         s(
             "spruce_c",
             Spire {
-                height: 24.0,
-                radius: 3.5,
-                dead: 0.09,
-                bare: 0.26,
-                branches: 136,
+                height: 28.0,
+                radius: 3.6,
+                dead: 0.08,
+                bare: 0.4,
+                branches: 126,
                 taper: 0.74,
                 tint: [0.9, 0.94, 0.95],
                 ..spruce
@@ -886,7 +886,8 @@ fn impostor(index: usize, spire: bool, [w, low, high]: [f32; 3]) -> Parts {
     }
     if !spire {
         // Houppier plein vu de haut ou depuis un versant.
-        let y = lerp(low, high, 0.72);
+        let y = lerp(low, high, 0.66);
+        let w = 0.78 * w;
         let v = |s: f32, t: f32| Vertex {
             p: [(s - 0.5) * 2.0 * w, y, (0.5 - t) * 2.0 * w],
             n: normalize([(s - 0.5) * 0.8, 1.0, (0.5 - t) * 0.8]),
@@ -902,16 +903,26 @@ fn impostor(index: usize, spire: bool, [w, low, high]: [f32; 3]) -> Parts {
 pub fn library() -> &'static [Tree] {
     static TREES: OnceLock<Vec<Tree>> = OnceLock::new();
     TREES.get_or_init(|| {
-        specimens()
-            .par_iter()
-            .enumerate()
-            .map(|(k, s)| {
-                let near = s.model(0);
-                let far = impostor(k, s.is_spire(), frame(&near));
-                let lods = vec![(RANGES[0], near), (RANGES[1], s.model(1)), (RANGES[2], far)];
-                Tree { name: s.name, lods, body: s.body(), spire: s.is_spire() }
-            })
-            .collect()
+        let build = |(k, s): (usize, &Specimen)| {
+            let near = s.model(0);
+            let far = impostor(k, s.is_spire(), frame(&near));
+            let lods = vec![(RANGES[0], near), (RANGES[1], s.model(1)), (RANGES[2], far)];
+            Tree { name: s.name, lods, body: s.body(), spire: s.is_spire() }
+        };
+        // Pas de rayon ici : un fil en attente pourrait reprendre une tâche qui demande
+        // elle-même cette bibliothèque et se bloquer.
+        let all = specimens();
+        let share = all.len().div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get()));
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..all.len())
+                .step_by(share)
+                .map(|from| {
+                    let part = all.iter().enumerate().skip(from).take(share);
+                    scope.spawn(move || part.map(build).collect::<Vec<_>>())
+                })
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().expect("génération des arbres")).collect()
+        })
     })
 }
 
@@ -1021,7 +1032,8 @@ fn draw(parts: &Parts, view: usize, n: usize, skins: &[(MaterialId, PbrTextures)
 }
 
 /// Buisson : massif de rameaux dressés et étalés autour d'un pied.
-pub fn bush(seed: u64, count: usize, [width, height]: V2, tint: V3) -> Parts {
+/// `scrub` = genévrier et jeunes résineux plutôt que feuillage.
+pub fn bush(seed: u64, count: usize, [width, height]: V2, tint: V3, scrub: bool) -> Parts {
     let mut rng = Rng::new(seed);
     let mut leaf = MeshData::default();
     for k in 0..count {
@@ -1045,10 +1057,15 @@ pub fn bush(seed: u64, count: usize, [width, height]: V2, tint: V3) -> Parts {
             normal: normalize(add(out, [0.0, 0.45, 0.0])),
             light: [0.42 * light, 1.05 * light],
         };
-        let tile = if k % 3 == 0 { foliage::SHRUB } else { foliage::BEECH };
+        let tile = match (scrub, k % 3) {
+            (true, 0) => foliage::FIR,
+            (true, _) => foliage::SPRUCE,
+            (false, 0) => foliage::SHRUB,
+            _ => foliage::BEECH,
+        };
         card(&mut leaf, tile, vary(&mut rng, tint, 0.1), &c);
     }
-    vec![(MaterialId::Leaves, leaf)]
+    vec![(if scrub { MaterialId::Needles } else { MaterialId::Leaves }, leaf)]
 }
 
 /// Touffe d'herbe : cartes croisées, éclairées comme le pré.
@@ -1064,7 +1081,7 @@ pub fn tuft(seed: u64, count: usize, [width, height]: V2, tile: Tile, tint: V3) 
             right: [a.cos() * w, 0.0, a.sin() * w],
             up: [-a.sin() * lean, h, a.cos() * lean],
             normal: [0.0, 1.0, 0.0],
-            light: [0.62, 1.0],
+            light: [0.78, 1.0],
         };
         card(&mut leaf, tile, vary(&mut rng, tint, 0.07), &c);
     }
