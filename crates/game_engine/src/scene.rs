@@ -1,0 +1,311 @@
+//! Affichage du monde : entités du décor, matériaux, végétation, lumière.
+
+use crate::Quality;
+use crate::assets::TextureSet;
+use crate::camera::GameCamera;
+use crate::loading::{Built, Cell, Loader, News};
+use crate::sky::{GLOW_EXPONENT, Sky};
+use crate::stage::{Stage, Tick};
+use bevy::camera::Exposure;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::VisibilityRange;
+use bevy::light::{
+    CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, Skybox,
+};
+use bevy::platform::collections::HashMap;
+use bevy::prelude::*;
+use world_gen::{Instance, MaterialId};
+
+/// Message affiché au joueur pendant ou après un chargement.
+#[derive(Resource)]
+pub struct Notice(pub Option<String>);
+
+/// Racine de tout ce qui appartient au monde chargé : la détruire libère entités,
+/// maillages et images d'un coup.
+#[derive(Component)]
+struct WorldRoot;
+
+#[derive(Component)]
+struct Sun;
+
+#[derive(Resource, Default)]
+struct Materials(HashMap<MaterialId, Handle<StandardMaterial>>);
+
+type Part = (Mesh3d, MeshMaterial3d<StandardMaterial>, Aabb, VisibilityRange);
+
+/// Végétation du monde courant.
+#[derive(Resource, Default)]
+struct Flora {
+    /// Pièces à instancier, par archétype.
+    models: Vec<Vec<Part>>,
+    cells: Vec<LiveCell>,
+    root: Option<Entity>,
+}
+
+struct LiveCell {
+    model: usize,
+    center: Vec3,
+    near: f32,
+    merged: Entity,
+    instances: Vec<Instance>,
+    detail: Option<Entity>,
+}
+
+/// Images où la végétation proche est encore en cours de mise en place.
+#[derive(Resource, Default)]
+pub struct Settling(pub bool);
+
+pub struct ScenePlugin;
+
+impl Plugin for ScenePlugin {
+    fn build(&self, app: &mut App) {
+        let quality = *app.world().resource::<Quality>();
+        app.insert_resource(DirectionalLightShadowMap {
+            size: if quality == Quality::High { 2048 } else { 1024 },
+        })
+        .insert_resource(Notice(Some("Génération du monde…".into())))
+        .init_resource::<Materials>()
+        .init_resource::<Flora>()
+        .init_resource::<Settling>()
+        .add_systems(Startup, spawn_sun)
+        .add_systems(PreUpdate, receive)
+        .add_systems(Update, refresh_flora.in_set(Tick::Show));
+    }
+}
+
+fn spawn_sun(mut commands: Commands, quality: Res<Quality>) {
+    let (cascades, reach) = match *quality {
+        Quality::Low => (2, 60.0),
+        Quality::Medium => (3, 130.0),
+        Quality::High => (4, 260.0),
+    };
+    commands.spawn((
+        Sun,
+        DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() },
+        CascadeShadowConfigBuilder {
+            num_cascades: cascades,
+            minimum_distance: 0.2,
+            maximum_distance: reach,
+            first_cascade_far_bound: 11.0,
+            overlap_proportion: 0.15,
+        }
+        .build(),
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive(
+    mut commands: Commands,
+    loader: Res<Loader>,
+    mut notice: ResMut<Notice>,
+    mut materials: ResMut<Materials>,
+    mut flora: ResMut<Flora>,
+    stage: Option<Res<Stage>>,
+    roots: Query<Entity, With<WorldRoot>>,
+    mut sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>,
+    camera: Single<Entity, With<GameCamera>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut standard: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut built = match loader.poll() {
+        None => return,
+        Some(News::Working) => {
+            notice.0 = Some("Régénération du monde…".into());
+            return;
+        }
+        Some(News::Failed(why)) => {
+            error!("chargement refusé : {why}");
+            notice.0 = Some(format!("Projet refusé : {why}"));
+            return;
+        }
+        Some(News::Ready(built)) => built,
+    };
+    notice.0 = None;
+
+    for root in &roots {
+        commands.entity(root).despawn();
+    }
+    if let Some(sets) = built.textures.take() {
+        materials.0 = sets
+            .into_iter()
+            .map(|(id, set)| (id, standard.add(material(id, set, &mut images))))
+            .collect();
+    }
+
+    let root = commands.spawn((WorldRoot, Transform::default(), Visibility::default())).id();
+    let Built { project, world, chunks, models, cells, sky, .. } = *built;
+    for chunk in chunks {
+        let mut entity = commands.spawn((
+            Mesh3d(meshes.add(chunk.mesh)),
+            MeshMaterial3d(materials.0[&chunk.material].clone()),
+            Transform::from_translation(chunk.origin),
+            chunk.aabb,
+            ChildOf(root),
+        ));
+        // Le relief est lisse à l'échelle des ombres portées : l'y inscrire doublerait le
+        // coût des cascades pour de l'acné sur les pentes rasantes.
+        if chunk.ground {
+            entity.insert(NotShadowCaster);
+        }
+    }
+
+    flora.root = Some(root);
+    flora.models = models
+        .into_iter()
+        .map(|model| {
+            let count = model.lods.len();
+            let mut parts = Vec::new();
+            for (k, lod) in model.lods.into_iter().enumerate() {
+                // Fondu croisé sur 6 % ; le dernier niveau est relayé par la fusion.
+                let fade = |d: f32| if d > 0.0 { d * 0.97..d * 1.03 } else { 0.0..0.0 };
+                let end = if k + 1 == count { 1e6..1e6 } else { fade(lod.end) };
+                let range =
+                    VisibilityRange { start_margin: fade(lod.start), end_margin: end, ..default() };
+                for (id, mesh, aabb) in lod.parts {
+                    parts.push((
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(materials.0[&id].clone()),
+                        aabb,
+                        range.clone(),
+                    ));
+                }
+            }
+            parts
+        })
+        .collect();
+    flora.cells = cells
+        .into_iter()
+        .map(|Cell { model, center, near, far, merged, instances }| {
+            let at = Transform::from_translation(center);
+            let parent = commands.spawn((at, Visibility::default(), ChildOf(root))).id();
+            for (id, mesh, aabb) in merged {
+                let mut entity = commands.spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(materials.0[&id].clone()),
+                    aabb,
+                    VisibilityRange {
+                        start_margin: 0.0..0.0,
+                        end_margin: far * 0.92..far,
+                        use_aabb: false,
+                    },
+                    ChildOf(parent),
+                ));
+                if id == MaterialId::GrassBlades {
+                    entity.insert(NotShadowCaster);
+                }
+            }
+            LiveCell { model, center, near, merged: parent, instances, detail: None }
+        })
+        .collect();
+
+    light(&sky, &mut sun);
+    dress_camera(&mut commands, *camera, sky, &mut images);
+
+    let mut next = Stage::new(world, project.name, project.attributions);
+    next.sun = project.biome.sun;
+    if let Some(old) = &stage {
+        next.resume(old);
+    }
+    commands.insert_resource(next);
+}
+
+fn light(sky: &Sky, sun: &mut (Mut<DirectionalLight>, Mut<Transform>)) {
+    sun.0.illuminance = sky.sun_lux;
+    sun.0.color = sky.sun_color.into();
+    *sun.1 = Transform::IDENTITY.looking_to(-sky.sun_dir, Vec3::Y);
+}
+
+fn dress_camera(commands: &mut Commands, camera: Entity, sky: Sky, images: &mut Assets<Image>) {
+    commands.entity(camera).insert((
+        Skybox { image: Some(images.add(sky.background)), brightness: 1.0, ..default() },
+        EnvironmentMapLight {
+            diffuse_map: images.add(sky.diffuse),
+            specular_map: images.add(sky.specular),
+            intensity: 1.0,
+            ..default()
+        },
+        Exposure { ev100: sky.ev100 },
+        DistanceFog {
+            color: sky.fog_color.into(),
+            directional_light_color: Color::linear_rgba(1.0, 1.0, 1.0, sky.fog_glow),
+            directional_light_exponent: GLOW_EXPONENT,
+            falloff: FogFalloff::Exponential { density: sky.fog_density },
+        },
+    ));
+}
+
+fn material(id: MaterialId, set: TextureSet, images: &mut Assets<Image>) -> StandardMaterial {
+    let orm = images.add(set.orm);
+    let mut m = StandardMaterial {
+        base_color_texture: Some(images.add(set.albedo)),
+        metallic_roughness_texture: Some(orm.clone()),
+        occlusion_texture: Some(orm),
+        normal_map_texture: set.normal.map(|n| images.add(n)),
+        perceptual_roughness: 1.0,
+        metallic: 1.0,
+        ..default()
+    };
+    if id.is_foliage() {
+        m.alpha_mode = AlphaMode::Mask(0.5);
+        m.double_sided = true;
+        m.cull_mode = None;
+        // Lumière qui traverse les feuilles à contre-jour.
+        m.diffuse_transmission = 0.35;
+        m.reflectance = 0.25;
+    }
+    if id == MaterialId::Water {
+        m.reflectance = 0.6;
+    }
+    m
+}
+
+/// Remplace le maillage fusionné des cases proches par des instances détaillées.
+fn refresh_flora(
+    mut commands: Commands,
+    camera: Single<&Transform, With<GameCamera>>,
+    mut flora: ResMut<Flora>,
+    mut settling: ResMut<Settling>,
+    mut shown: Query<&mut Visibility>,
+) {
+    // Une case par image suffit en roulant et évite les à-coups.
+    let mut budget = 2;
+    let eye = camera.translation;
+    let Flora { models, cells, root } = flora.as_mut();
+    let Some(root) = *root else { return };
+    settling.0 = false;
+    for cell in cells.iter_mut().filter(|c| !c.instances.is_empty()) {
+        let gap = eye.distance(cell.center);
+        // Hystérésis : une voiture à l'arrêt sur la limite ne fait pas clignoter la case.
+        let wanted = gap < cell.near + if cell.detail.is_some() { 12.0 } else { 0.0 };
+        if wanted == cell.detail.is_some() {
+            continue;
+        }
+        if budget == 0 {
+            settling.0 = true;
+            break;
+        }
+        budget -= 1;
+        // Le passage au maillage fusionné se fait dans la même image que l'inverse.
+        let Ok(mut merged) = shown.get_mut(cell.merged) else { continue };
+        if let Some(old) = cell.detail.take() {
+            commands.entity(old).despawn();
+            *merged = Visibility::Inherited;
+            continue;
+        }
+        *merged = Visibility::Hidden;
+        let group =
+            commands.spawn((Transform::default(), Visibility::default(), ChildOf(root))).id();
+        for i in &cell.instances {
+            let at = Transform {
+                translation: i.pos.into(),
+                rotation: Quat::from_rotation_y(i.yaw),
+                scale: Vec3::splat(i.scale),
+            };
+            for part in &models[cell.model] {
+                commands.spawn((part.clone(), at, ChildOf(group)));
+            }
+        }
+        cell.detail = Some(group);
+    }
+}

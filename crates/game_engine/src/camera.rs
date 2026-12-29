@@ -1,0 +1,163 @@
+//! Caméras de jeu.
+
+use crate::Quality;
+use crate::stage::{Stage, Tick};
+use bevy::camera::Hdr;
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::post_process::bloom::Bloom;
+use bevy::prelude::*;
+use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CameraKind {
+    /// Poursuite dynamique.
+    Chase,
+    /// Au-dessus du capot.
+    Hood,
+    /// Pare-chocs avant.
+    Bumper,
+    /// Vue haute, pour inspecter le décor.
+    Aerial,
+}
+
+/// État de la caméra, indépendant de l'entité Bevy pour pouvoir être simulé hors rendu.
+#[derive(Resource)]
+pub struct CameraRig {
+    kind: CameraKind,
+    transform: Transform,
+    fov: f32,
+    /// Prochain pas sans amorti : premier affichage ou téléportation.
+    snap: bool,
+    last_car: Vec3,
+}
+
+#[derive(Component)]
+pub struct GameCamera;
+
+pub struct CameraPlugin {
+    pub kind: CameraKind,
+}
+
+impl Plugin for CameraPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(CameraRig {
+            kind: self.kind,
+            transform: Transform::IDENTITY,
+            fov: 1.0,
+            snap: true,
+            last_car: Vec3::ZERO,
+        })
+        .add_systems(Startup, spawn)
+        .add_systems(Update, follow.in_set(Tick::Show));
+    }
+}
+
+impl CameraRig {
+    pub fn next_kind(&mut self) {
+        self.kind = match self.kind {
+            CameraKind::Chase => CameraKind::Hood,
+            CameraKind::Hood => CameraKind::Bumper,
+            CameraKind::Bumper => CameraKind::Aerial,
+            CameraKind::Aerial => CameraKind::Chase,
+        };
+        self.snap = true;
+    }
+
+    /// Vue embarquée : la carrosserie masquerait l'image.
+    pub fn is_onboard(&self) -> bool {
+        self.kind == CameraKind::Bumper
+    }
+
+    pub fn update(&mut self, dt: f32, stage: &Stage) {
+        let car = &stage.car;
+        let pos = car.visual_pos();
+        // Une téléportation (replacement, nouveau monde) ne doit pas être balayée.
+        let snap = std::mem::take(&mut self.snap) || pos.distance(self.last_car) > 15.0;
+        self.last_car = pos;
+        let blend = |rate: f32| if snap { 1.0 } else { 1.0 - (-rate * dt).exp() };
+        let speed = car.vel.length();
+        let up = car.rot * Vec3::Y;
+        let fwd = car.forward();
+
+        let target_fov: f32 = match self.kind {
+            CameraKind::Chase => 46.0 + 14.0 * (speed / 50.0).min(1.0),
+            CameraKind::Hood | CameraKind::Bumper => 54.0 + 8.0 * (speed / 50.0).min(1.0),
+            CameraKind::Aerial => 45.0,
+        };
+        self.fov += (target_fov.to_radians() - self.fov) * blend(4.0);
+
+        self.transform = match self.kind {
+            CameraKind::Hood => Transform::from_translation(pos + car.rot * vec3(0.0, 0.60, -0.45))
+                .looking_to(car.rot * vec3(0.0, -0.05, -1.0), up),
+            CameraKind::Bumper => {
+                Transform::from_translation(pos + car.rot * vec3(0.0, 0.02, -2.05))
+                    .looking_to(car.rot * vec3(0.0, 0.02, -1.0), up)
+            }
+            CameraKind::Aerial => {
+                let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::NEG_Z);
+                /*DBG*/ if let Ok(v) = std::env::var("DBG_EYE") { let v: Vec<f32> = v.split(',').map(|x| x.parse().unwrap()).collect(); self.transform = Transform::from_translation(pos + car.rot * vec3(v[0], v[1], v[2])).looking_at(pos + Vec3::Y * 0.2, Vec3::Y); return; }
+                let eye = pos - flat * 55.0 + Vec3::Y * 38.0;
+                let eye = self.transform.translation.lerp(eye, blend(3.0));
+                Transform::from_translation(eye).looking_at(pos + flat * 25.0, Vec3::Y)
+            }
+            CameraKind::Chase => {
+                // Entre l'axe de la voiture et sa trajectoire : la glisse reste lisible.
+                let heading = if speed > 3.0 && car.forward_speed() > 0.0 {
+                    fwd.lerp(car.vel / speed, 0.45)
+                } else {
+                    fwd
+                };
+                let flat = Vec3::new(heading.x, 0.0, heading.z).normalize_or(Vec3::NEG_Z);
+                let current = self.transform.forward();
+                let current = Vec3::new(current.x, 0.0, current.z).normalize_or(flat);
+                let dir = current.lerp(flat, blend(5.5)).normalize_or(flat);
+                let back = 5.9 + 0.022 * speed;
+                let slope = fwd.y.clamp(-0.4, 0.4);
+                let mut eye = pos - dir * back + Vec3::Y * (1.95 - 0.75 * slope * back);
+                let lag = blend(12.0);
+                eye.y = self.transform.translation.y + (eye.y - self.transform.translation.y) * lag;
+                // Marge au-dessus du sol sur tout le trajet caméra-voiture.
+                for k in 0..4 {
+                    let p = eye.lerp(pos, k as f32 * 0.2);
+                    let ground = stage.world.ground(p.x, p.z).height + 0.55;
+                    eye.y += (ground - p.y).max(0.0);
+                }
+                Transform::from_translation(eye)
+                    .looking_at(pos + Vec3::Y * 0.55 + dir * 2.0, Vec3::Y)
+            }
+        };
+    }
+}
+
+fn spawn(mut commands: Commands, quality: Res<Quality>) {
+    let mut camera = commands.spawn((
+        GameCamera,
+        Camera3d::default(),
+        Hdr,
+        Tonemapping::AgX,
+        Projection::Perspective(PerspectiveProjection { near: 0.08, far: 9_000.0, ..default() }),
+        // AgX seul rend les teintes ternes : un peu de contraste et de saturation.
+        ColorGrading::with_identical_sections(
+            ColorGradingGlobal { post_saturation: 1.22, ..default() },
+            ColorGradingSection { contrast: 1.12, ..default() },
+        ),
+        Msaa::Off,
+    ));
+    if *quality > Quality::Low {
+        camera.insert((Bloom { intensity: 0.08, ..Bloom::NATURAL }, Msaa::Sample4));
+    }
+}
+
+fn follow(
+    time: Res<Time>,
+    stage: Res<Stage>,
+    mut rig: ResMut<CameraRig>,
+    camera: Single<(&mut Transform, &mut Projection), With<GameCamera>>,
+) {
+    rig.update(time.delta_secs(), &stage);
+    let (mut transform, mut projection) = camera.into_inner();
+    *transform = rig.transform;
+    if let Projection::Perspective(p) = projection.as_mut() {
+        p.fov = rig.fov;
+    }
+}
