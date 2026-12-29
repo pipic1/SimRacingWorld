@@ -12,8 +12,8 @@ use bevy::camera::Exposure;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::light::{
-    CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, NotShadowReceiver,
-    Skybox,
+    CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster,
+    NotShadowReceiver, Skybox,
 };
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -42,7 +42,6 @@ type Part = (Skin, (Mesh3d, Aabb, VisibilityRange));
 #[derive(Resource, Default)]
 struct GroundTextures(Option<Arrays<Handle<Image>>>);
 
-
 /// Végétation du monde courant.
 #[derive(Resource, Default)]
 struct Flora {
@@ -69,41 +68,55 @@ pub struct ScenePlugin;
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         let quality = *app.world().resource::<Quality>();
-        app.insert_resource(DirectionalLightShadowMap {
-            size: if quality == Quality::High { 2048 } else { 1024 },
-        })
-        .insert_resource(Notice {
-            text: Some("Génération du monde…".into()),
-            details: String::new(),
-        })
-        .init_resource::<Materials>()
-        .init_resource::<GroundTextures>()
-        .init_resource::<Flora>()
-        .init_resource::<Settling>()
-        .add_systems(Startup, spawn_sun)
-        .add_systems(PreUpdate, receive)
-        .add_systems(Update, refresh_flora.in_set(Tick::Show));
+        app.insert_resource(shadow_map(quality))
+            .insert_resource(Notice {
+                text: Some("Génération du monde…".into()),
+                details: String::new(),
+            })
+            .init_resource::<Materials>()
+            .init_resource::<GroundTextures>()
+            .init_resource::<Flora>()
+            .init_resource::<Settling>()
+            .add_systems(Startup, spawn_sun)
+            .add_systems(PreUpdate, receive)
+            .add_systems(Update, refresh_flora.in_set(Tick::Show));
     }
 }
 
 fn spawn_sun(mut commands: Commands, quality: Res<Quality>) {
-    let (cascades, reach) = match *quality {
+    commands.spawn((
+        Sun,
+        DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() },
+        cascades(*quality),
+    ));
+}
+
+fn cascades(quality: Quality) -> CascadeShadowConfig {
+    let (cascades, reach) = match quality {
         Quality::Low => (2, 60.0),
         Quality::Medium => (3, 130.0),
         Quality::High => (4, 260.0),
     };
-    commands.spawn((
-        Sun,
-        DirectionalLight { shadow_maps_enabled: true, illuminance: 0.0, ..default() },
-        CascadeShadowConfigBuilder {
-            num_cascades: cascades,
-            minimum_distance: 0.2,
-            maximum_distance: reach,
-            first_cascade_far_bound: 11.0,
-            overlap_proportion: 0.15,
-        }
-        .build(),
-    ));
+    CascadeShadowConfigBuilder {
+        num_cascades: cascades,
+        minimum_distance: 0.2,
+        maximum_distance: reach,
+        first_cascade_far_bound: 11.0,
+        overlap_proportion: 0.15,
+    }
+    .build()
+}
+
+fn shadow_map(quality: Quality) -> DirectionalLightShadowMap {
+    DirectionalLightShadowMap { size: if quality == Quality::High { 2048 } else { 1024 } }
+}
+
+/// Change la finesse des ombres en cours de jeu.
+pub fn set_shadows(commands: &mut Commands, quality: Quality, suns: impl Iterator<Item = Entity>) {
+    commands.insert_resource(shadow_map(quality));
+    suns.for_each(|sun| {
+        commands.entity(sun).insert(cascades(quality));
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

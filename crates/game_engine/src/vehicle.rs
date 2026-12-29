@@ -5,6 +5,7 @@
 //! droite = +X, haut = +Y ; l'origine est le centre de gravité.
 
 use crate::collision::{ColliderGrid, closest_core};
+use crate::condition::Condition;
 use glam::{Mat3, Quat, Vec2, Vec3};
 use track_core::SurfaceType;
 use world_gen::{Collider, GroundHit, World};
@@ -27,7 +28,7 @@ const ENGINE_INERTIA: f32 = 0.07;
 const MOUNT_Y: f32 = 0.10;
 /// Longueur de suspension détendue, de l'ancrage au centre de la roue.
 const REST_LENGTH: f32 = 0.35;
-const TRAVEL: f32 = 0.22;
+pub const TRAVEL: f32 = 0.22;
 const SPRING: [f32; 2] = [39_000.0, 36_000.0];
 const DAMPER_BUMP: f32 = 3_400.0;
 const DAMPER_REBOUND: f32 = 4_300.0;
@@ -88,6 +89,8 @@ pub struct Controls {
     /// Impulsions, à lever pour un seul appel de [`Vehicle::advance`].
     pub shift_up: bool,
     pub shift_down: bool,
+    /// Impulsion : déclenche une poussée électrique.
+    pub boost: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -140,6 +143,8 @@ pub struct Vehicle {
     pub rpm: f32,
     /// Plus forte vitesse d'impact rigide depuis l'apparition (m/s).
     pub impact: f32,
+    /// Pneus, freins, batterie, carburant.
+    pub condition: Condition,
     boost: f32,
     shift_timer: f32,
     /// Délai minimal entre deux passages automatiques.
@@ -202,12 +207,29 @@ impl Vehicle {
             gear: 1,
             rpm: IDLE_RPM,
             impact: 0.0,
+            condition: Condition::default(),
             boost: 0.0,
             shift_timer: 0.0,
             shift_hold: 0.0,
             reverse_timer: 0.0,
             accumulator: 0.0,
         }
+    }
+
+    /// Pression du turbo, de 0 à 1.
+    pub fn turbo(&self) -> f32 {
+        self.boost
+    }
+
+    /// Enfoncement d'une suspension, de 0 (détendue) à 1 (en butée).
+    pub fn compression(&self, i: usize) -> f32 {
+        ((REST_LENGTH - self.wheels[i].length) / TRAVEL).clamp(0.0, 1.0)
+    }
+
+    /// Adhérence disponible sous les roues, 1 = pneu neuf à température sur asphalte.
+    pub fn grip(&self) -> f32 {
+        let one = |i: usize| self.wheels[i].surface.grip() * self.condition.tyres[i].grip();
+        (0..4).map(one).sum::<f32>() / 4.0
     }
 
     pub fn forward(&self) -> Vec3 {
@@ -268,6 +290,7 @@ impl Vehicle {
             && self.vel.is_finite()
             && self.ang_vel.is_finite()
             && self.rpm.is_finite()
+            && self.condition.is_finite()
             && self.wheels.iter().all(|w| w.spin.is_finite() && w.deflection.is_finite())
     }
 
@@ -327,7 +350,10 @@ impl Vehicle {
         // Moteur et transmission.
         let clutch = if self.shift_timer > 0.0 || input.handbrake { 0.0 } else { 1.0 };
         let ratio = self.ratio();
-        let drive = self.engine(throttle, clutch, ratio, input);
+        let mut drive = self.engine(throttle, clutch, ratio, input);
+        let mean = self.wheels.iter().map(|w| w.spin).sum::<f32>() / 4.0;
+        let able = clutch > 0.0 && self.gear > 0;
+        drive += self.condition.deploy(input.boost, able, throttle, mean, dt);
         let mut wheel_torque: [f32; 4] = std::array::from_fn(|i| {
             0.5 * drive * if i < 2 { FRONT_SPLIT } else { 1.0 - FRONT_SPLIT }
         });
@@ -347,11 +373,13 @@ impl Vehicle {
         let inertia = WHEEL_INERTIA + clutch * ENGINE_INERTIA * ratio * ratio / 4.0;
 
         // Pneus.
+        let mut braking = [0.0f32; 4];
         for (i, wheel) in self.wheels.iter_mut().enumerate() {
-            let mut resist = brake * BRAKE_TORQUE[i / 2];
+            let mut resist = brake * BRAKE_TORQUE[i / 2] * self.condition.brake_fade(i);
             if input.handbrake && i >= 2 {
                 resist += HANDBRAKE_TORQUE;
             }
+            braking[i] = resist * wheel.spin.abs();
             let mut spin = wheel.spin + wheel_torque[i] / inertia * dt;
             if wheel.grounded {
                 let n = hits[i].0;
@@ -360,18 +388,24 @@ impl Vehicle {
                 let along = (heading - n * heading.dot(n)).normalize_or(fwd);
                 let side = along.cross(n);
                 let v = self.vel + self.ang_vel.cross(wheel.contact - pos);
-                let grip = tyre_force(wheel, Vec2::new(v.dot(along), v.dot(side)), dt);
+                let hold = self.condition.tyres[i].grip();
+                let grip = tyre_force(wheel, Vec2::new(v.dot(along), v.dot(side)), hold, dt);
+                let slip = grip.length() * wheel.slip_speed;
+                self.condition.tyre(i, slip, wheel.load * v.length(), speed, dt);
                 spin -= grip.x * WHEEL_RADIUS / inertia * dt;
                 resist += wheel.surface.rolling_resistance() * wheel.load * WHEEL_RADIUS;
                 push(n * wheel.load + along * grip.x + side * grip.y, wheel.contact);
             } else {
                 wheel.deflection = Vec2::ZERO;
                 wheel.slip_speed = 0.0;
+                self.condition.tyre(i, 0.0, 0.0, speed, dt);
             }
             let drop = resist / inertia * dt;
             wheel.spin = if spin.abs() <= drop { 0.0 } else { spin - drop.copysign(spin) };
             wheel.angle = (wheel.angle + wheel.spin * dt) % std::f32::consts::TAU;
         }
+
+        self.condition.brake(braking, speed, dt);
 
         // Carrosserie contre le sol (talonnage, tonneaux).
         for corner in 0..8 {
@@ -507,12 +541,15 @@ impl Vehicle {
         }
 
         if clutch == 0.0 {
+            self.condition.burn(0.0, self.rpm, dt);
             return 0.0;
         }
         let limiter = 1.0 - smoothstep((wheel_rpm - MAX_RPM + 200.0) / 250.0);
         let full = curve(&TORQUE, self.rpm / 1_000.0) * (0.55 + 0.45 * self.boost);
         let friction = 55.0 * (wheel_rpm / 6_000.0) * (1.0 - throttle);
-        (full * throttle * limiter - friction) * ratio * DRIVELINE_EFFICIENCY
+        let combustion = if self.condition.fuel > 0.0 { full * throttle * limiter } else { 0.0 };
+        self.condition.burn(combustion, self.rpm, dt);
+        (combustion - friction) * ratio * DRIVELINE_EFFICIENCY
     }
 
     /// Chocs par impulsions, résolus dans le plan horizontal.
@@ -580,8 +617,9 @@ impl Vehicle {
     }
 }
 
-/// Force longitudinale et latérale du pneu. `v` : vitesse du point de contact.
-fn tyre_force(wheel: &mut Wheel, v: Vec2, dt: f32) -> Vec2 {
+/// Force longitudinale et latérale du pneu. `v` : vitesse du point de contact ;
+/// `hold` : état de la gomme.
+fn tyre_force(wheel: &mut Wheel, v: Vec2, hold: f32, dt: f32) -> Vec2 {
     let curve = tyre_curve(wheel.surface);
     let rolling = wheel.spin * WHEEL_RADIUS;
     let slip = Vec2::new(rolling - v.x, -v.y);
@@ -601,7 +639,7 @@ fn tyre_force(wheel: &mut Wheel, v: Vec2, dt: f32) -> Vec2 {
         return Vec2::ZERO;
     }
     let sensitivity = (1.0 - 0.10 * (wheel.load / NOMINAL_LOAD - 1.0)).clamp(0.6, 1.1);
-    let grip = BASE_GRIP * wheel.surface.grip() * sensitivity * wheel.load;
+    let grip = BASE_GRIP * hold * wheel.surface.grip() * sensitivity * wheel.load;
     s / amount * grip * magic(amount, curve.shape)
 }
 

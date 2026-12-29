@@ -44,12 +44,15 @@ cargo run --bin game_engine -- [options]
 | `--project <fichier>` | Charge un `.rallyproj` (sans l'option : spéciale de démonstration). |
 | `--watch` | Surveille le fichier projet et régénère le monde à chaque modification. |
 | `--autopilot` | Active le pilote automatique (rend la main dès que le joueur touche aux commandes). |
-| `--quality <low\|medium\|high>` | Finesse du rendu et des textures (défaut : `high`). |
+| `--quality <low\|medium\|high>` | Finesse du rendu et des textures (défaut : celle du menu, `high` au départ). |
 | `--camera <chase\|hood\|bumper\|aerial>` | Caméra initiale (défaut : `chase`). |
 | `--screenshot <sortie.png>` | Enregistre une capture PNG puis quitte. |
 | `--at <mètres>` | Place la voiture à cette distance du départ (avec `--screenshot`). |
 | `--time <secondes>` | Simule du pilotage automatique avant la capture (avec `--screenshot`). |
 | `--yaw <degrés>` | Impose l'azimut de visée de la caméra depuis le nord (avec `--screenshot`). |
+| `--menu <pause\|options\|commandes\|photo\|telemetry\|quitter>` | Ouvre une page du menu sur la capture. |
+| `--touch` | Montre les commandes tactiles sur la capture. |
+| `--size <LxH>` | Taille de la fenêtre, par exemple `2340x1080`. |
 
 Exemple de capture sur la spéciale alpine :
 
@@ -85,15 +88,37 @@ Les touches clavier sont repérées par leur position physique (ZQSD sur AZERTY 
 |---|---|---|---|
 | Accélérer / Freiner | `Z` / `S` ou `↑` / `↓` | `RT` / `LT` | `GAZ` / `FREIN` |
 | Tourner | `Q` / `D` ou `←` / `→` | Stick gauche / Croix | `<` / `>` |
-| Frein à main | `Espace` | `A` / `×` (Sud) ou `B` / `○` (Est) | `MAIN` |
+| Frein à main | `Espace` | `A` / `×` (Sud) | `MAIN` |
+| Poussée hybride | `Maj gauche` | `B` / `○` (Est) | `BOOST` |
 | Passer un rapport | `A` / `E` (`Q` / `E` en QWERTY) | `LB` / `RB` | — |
 | Boîte manuelle / auto | `T` | `X` / `□` (Ouest) | — |
 | Changer de caméra | `C` | `Y` / `△` (Nord) | `CAM` |
+| Trajectoire au sol | `L` | Clic stick droit | — |
 | Replacer sur la route | `R` | `Select` / `Back` | `RESET` |
-| Couper / activer le son | `M` | — | — |
+| Couper / activer le son | `,` (`M` en QWERTY) | — | — |
 | Sources des données | `F1` | — | — |
-| Pause / Menu | `Échap` | `Start` | Bouton Retour |
+| Pause / Menu | `Échap` | `Start` | `II` ou bouton Retour |
 | Recommencer (à l'arrivée) | `Entrée` | — | — |
+
+Touches et boutons se réassignent dans **Pause › Commandes et calibration** (les flèches restent
+toujours actives) ; les réglages sont conservés dans `SimRacingWorld/moteur.cfg` du dossier de
+configuration de l'utilisateur.
+
+#### Affichage
+
+Chaque valeur vient de la simulation :
+
+- **Hybride** : une pression donne jusqu'à 3 s de poussée à 100 kW ; lever le pied la coupe. Il faut
+  25 % de charge, regagnés au freinage (60 kW au plus).
+- **Pneus** : ils chauffent avec le glissement et la charge, refroidissent avec la vitesse. Plein
+  rendement entre 60 et 105 °C, jusqu'à 7 % d'adhérence en moins à froid, 12 % en surchauffe, 10 % usés.
+- **Freins** : la barre est pleine à 600 °C, où ils commencent à perdre du mordant.
+- **Classement** : 15 concurrents fictifs, aux temps déduits du temps estimé du tracé et de sa graine.
+  L'écart affiché est celui sur le premier d'entre eux, au même endroit de la spéciale.
+- **Trajectoire** : chevrons verts (libre), blancs (à surveiller) ou rouges (freiner).
+
+*Pause › Options* règle l'affichage (complet, minimal, masqué), la trajectoire, les volumes et la
+qualité. Le mode photo enregistre ses PNG dans `Images/SimRacingWorld` (ou `Pictures`).
 
 ### Éditeur
 

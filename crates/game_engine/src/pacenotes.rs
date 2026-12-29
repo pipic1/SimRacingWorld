@@ -1,6 +1,6 @@
 //! Notes de copilote générées automatiquement depuis la courbure et le profil.
 
-use track_core::Centerline;
+use track_core::{Centerline, SurfaceType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade {
@@ -11,40 +11,37 @@ pub enum Grade {
     Four,
     Five,
     Six,
+    /// Bosse hors virage.
     Crest,
+    /// Changement de revêtement.
+    Surface(SurfaceType),
 }
 
 impl Grade {
-    pub fn badge(self, right: bool) -> &'static str {
-        match (self, right) {
-            (Self::Crest, _) => "BOS",
-            (Self::Hairpin, true) => "ÉP →",
-            (Self::Hairpin, false) => "← ÉP",
-            (Self::One, true) => "1 →",
-            (Self::One, false) => "← 1",
-            (Self::Two, true) => "2 →",
-            (Self::Two, false) => "← 2",
-            (Self::Three, true) => "3 →",
-            (Self::Three, false) => "← 3",
-            (Self::Four, true) => "4 →",
-            (Self::Four, false) => "← 4",
-            (Self::Five, true) => "5 →",
-            (Self::Five, false) => "← 5",
-            (Self::Six, true) => "6 →",
-            (Self::Six, false) => "← 6",
+    /// Chiffre du copilote, pour les virages gradués.
+    pub fn number(self) -> Option<u8> {
+        match self {
+            Self::One => Some(1),
+            Self::Two => Some(2),
+            Self::Three => Some(3),
+            Self::Four => Some(4),
+            Self::Five => Some(5),
+            Self::Six => Some(6),
+            Self::Hairpin | Self::Crest | Self::Surface(_) => None,
         }
     }
 
-    pub fn severity(self) -> u8 {
+    /// Angle de la flèche affichée (degrés).
+    pub fn turn(self) -> f32 {
         match self {
-            Self::Hairpin => 0,
-            Self::One => 1,
-            Self::Two => 2,
-            Self::Three => 3,
-            Self::Four => 4,
-            Self::Five => 5,
-            Self::Six => 6,
-            Self::Crest => 7,
+            Self::Hairpin => 180.0,
+            Self::One => 135.0,
+            Self::Two => 112.0,
+            Self::Three => 88.0,
+            Self::Four => 68.0,
+            Self::Five => 48.0,
+            Self::Six => 28.0,
+            Self::Crest | Self::Surface(_) => 0.0,
         }
     }
 }
@@ -62,50 +59,32 @@ pub struct Note {
 }
 
 impl Note {
+    /// « 5 GAUCHE », « ÉPINGLE », « BOSSE », « GRAVIER »…
     pub fn label(&self) -> String {
-        let mut s = match (self.grade, self.right) {
-            (Grade::Crest, _) => "Bosse".to_owned(),
-            (Grade::Hairpin, true) => "Épingle droite".to_owned(),
-            (Grade::Hairpin, false) => "Épingle gauche".to_owned(),
-            (g, right) => {
-                let dir = if right { "Droite" } else { "Gauche" };
-                format!("{dir} {}", g.severity())
-            }
-        };
-        if self.long {
-            s.push_str(" long");
+        match (self.grade, self.grade.number()) {
+            (_, Some(n)) => format!("{n} {}", if self.right { "DROITE" } else { "GAUCHE" }),
+            (Grade::Surface(s), _) => s.label().to_uppercase(),
+            (Grade::Crest, _) => "BOSSE".into(),
+            _ => "ÉPINGLE".into(),
         }
-        if self.tightens {
-            s.push_str(" serre");
-        }
-        if self.over_crest && self.grade != Grade::Crest {
-            s.push_str(" sur bosse");
-        }
-        s
+    }
+
+    /// Précisions : « long », « serre », « sur bosse ».
+    pub fn detail(&self) -> String {
+        [(self.long, "long"), (self.tightens, "serre"), (self.over_crest, "bosse")]
+            .into_iter()
+            .filter_map(|(on, word)| on.then_some(word))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 }
 
+/// Prochaine note, sa distance, et la suivante.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Callout {
     pub primary: Note,
     pub distance: f32,
     pub then: Option<Note>,
-}
-
-impl Callout {
-    pub fn text(&self) -> String {
-        let d = ((self.distance / 10.0).round() * 10.0).max(0.0) as i32;
-        let mut out = if d <= 15 {
-            self.primary.label()
-        } else {
-            format!("{} · {d} m", self.primary.label())
-        };
-        if let Some(next) = &self.then {
-            out.push_str(" puis ");
-            out.push_str(&next.label().to_lowercase());
-        }
-        out
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -202,42 +181,50 @@ impl Pacenotes {
             }
             i = end_i + 1;
         }
+        // Bosses et changements de revêtement, là où aucun virage ne les annonce déjà.
+        let busy =
+            |notes: &[Note], d: f32| notes.iter().any(|v| d >= v.start - 25.0 && d <= v.end + 25.0);
+        let bends = notes.len();
+        let mark = |d: f32, grade: Grade| Note {
+            start: d,
+            apex: d,
+            end: d,
+            right: false,
+            grade,
+            tightens: false,
+            long: false,
+            over_crest: false,
+        };
+        for i in 1..n {
+            let d = samples[i].distance;
+            if samples[i].surface != samples[i - 1].surface {
+                notes.push(mark(d, Grade::Surface(samples[i].surface)));
+            } else if crest_at(i) && !busy(&notes[..bends], d) && !busy(&notes[bends..], d) {
+                notes.push(mark(d, Grade::Crest));
+            }
+        }
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start));
         Self { notes }
     }
 
-    pub fn callout(&self, distance: f32, speed: f32, closed: bool, length: f32) -> Option<Callout> {
-        let lookahead = (65.0 + speed * 3.5).clamp(75.0, 240.0);
-        let ahead = |note: &Note| {
-            if closed { (note.start - distance).rem_euclid(length) } else { note.start - distance }
-        };
-        let mut best: Option<(usize, f32)> = None;
-        for (idx, note) in self.notes.iter().enumerate() {
-            let d = if !closed && distance > note.start && distance <= note.end {
-                0.0
-            } else {
-                ahead(note)
-            };
-            if d >= 0.0 && d <= lookahead && best.is_none_or(|(_, bd)| d < bd) {
-                best = Some((idx, d));
-            }
+    /// Une note reste annoncée jusqu'à son point de corde, puis laisse place à la suivante.
+    pub fn callout(&self, distance: f32, closed: bool, length: f32) -> Option<Callout> {
+        const REACH: f32 = 400.0;
+        let first = self.notes.iter().position(|n| n.apex > distance);
+        let wrap = closed.then_some(0).filter(|_| !self.notes.is_empty());
+        let i = first.or(wrap)?;
+        let primary = self.notes[i];
+        let lap = if first.is_none() { length } else { 0.0 };
+        let gap = (primary.start + lap - distance).max(0.0);
+        if gap > REACH {
+            return None;
         }
-        let (idx, d) = best?;
-        let primary = self.notes[idx];
-        let then = self
-            .notes
-            .get(idx + 1)
-            .or_else(|| closed.then(|| self.notes.first()).flatten())
-            .filter(|n| **n != primary)
-            .copied()
-            .filter(|next| {
-                let gap = if closed {
-                    (next.start - primary.end).rem_euclid(length)
-                } else {
-                    next.start - primary.end
-                };
-                (0.0..45.0).contains(&gap)
-            });
-        Some(Callout { primary, distance: d, then })
+        let then = match self.notes.get(i + 1) {
+            Some(n) => Some((n, 0.0)),
+            None => wrap.and_then(|_| self.notes.first()).map(|n| (n, length)),
+        };
+        let then = then.filter(|(n, lap)| n.start + lap - primary.end < REACH).map(|(n, _)| *n);
+        Some(Callout { primary, distance: gap, then: then.filter(|n| *n != primary) })
     }
 }
 
@@ -268,10 +255,11 @@ mod tests {
         p.points = pts.map(|xz| SplinePoint::new(proj.to_latlon(xz))).to_vec();
         let line = Centerline::build(&p).unwrap();
         let notes = Pacenotes::build(&line);
-        let call = notes.callout(40.0, 20.0, false, line.length).expect("note attendue");
+        let call = notes.callout(40.0, false, line.length).expect("note attendue");
         assert!(call.primary.right, "{call:?}");
         assert!(matches!(call.primary.grade, Grade::Hairpin | Grade::One), "{call:?}");
-        assert!(call.text().contains("droite"), "{}", call.text());
+        assert!(call.distance > 20.0 && call.distance < 100.0, "{call:?}");
+        assert_eq!(notes.callout(line.length, false, line.length), None);
 
         let sample = Note {
             start: 100.0,
@@ -281,8 +269,23 @@ mod tests {
             grade: Grade::Three,
             tightens: true,
             long: false,
-            over_crest: false,
+            over_crest: true,
         };
-        assert_eq!(sample.label(), "Gauche 3 serre");
+        assert_eq!((sample.label(), sample.detail()), ("3 GAUCHE".into(), "serre · bosse".into()));
+    }
+
+    #[test]
+    fn announces_surface_changes() {
+        let mut p = TrackProject::new("mixte", LatLon::new(45.0, 6.0));
+        let proj = p.projection();
+        p.points = [0.0, -100.0, -200.0, -300.0]
+            .map(|z| SplinePoint::new(proj.to_latlon([0.0, z])))
+            .to_vec();
+        p.points[2].surface = Some(SurfaceType::Gravel);
+        p.points[3].surface = Some(SurfaceType::Gravel);
+        let line = Centerline::build(&p).unwrap();
+        let call = Pacenotes::build(&line).callout(10.0, false, line.length).unwrap();
+        assert_eq!(call.primary.grade, Grade::Surface(SurfaceType::Gravel));
+        assert_eq!(call.primary.label(), "GRAVIER");
     }
 }

@@ -43,20 +43,48 @@ pub struct CameraPlugin {
 
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(CameraRig {
-            kind: self.kind,
+        app.insert_resource(CameraRig::new(self.kind))
+            .add_systems(Startup, spawn)
+            .add_systems(Update, follow.in_set(Tick::Show));
+    }
+}
+
+impl CameraKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chase => "Poursuite",
+            Self::Hood => "Capot",
+            Self::Bumper => "Pare-chocs",
+            Self::Aerial => "Aérienne",
+        }
+    }
+}
+
+impl CameraRig {
+    pub fn new(kind: CameraKind) -> Self {
+        Self {
+            kind,
             transform: Transform::IDENTITY,
             fov: 1.0,
             snap: true,
             last_car: Vec3::ZERO,
             aim: None,
-        })
-        .add_systems(Startup, spawn)
-        .add_systems(Update, follow.in_set(Tick::Show));
+        }
     }
-}
 
-impl CameraRig {
+    pub fn kind(&self) -> CameraKind {
+        self.kind
+    }
+
+    pub fn transform(&self) -> Transform {
+        self.transform
+    }
+
+    /// Reprend la voiture sans balayage, après une caméra libre.
+    pub fn recenter(&mut self) {
+        self.snap = true;
+    }
+
     pub fn next_kind(&mut self) {
         self.kind = match self.kind {
             CameraKind::Chase => CameraKind::Hood,
@@ -149,19 +177,30 @@ fn spawn(mut commands: Commands, quality: Res<Quality>) {
         ),
         Msaa::Off,
     ));
-    if *quality == Quality::Low {
-        camera.insert(ShadowFilteringMethod::Hardware2x2);
+    dress(&mut camera, *quality);
+}
+
+/// Effets d'image de chaque niveau de qualité.
+pub fn dress(camera: &mut EntityCommands, quality: Quality) {
+    if quality == Quality::Low {
+        camera.remove::<Bloom>().insert((ShadowFilteringMethod::Hardware2x2, Msaa::Off));
     } else {
-        camera.insert((Bloom { intensity: 0.08, ..Bloom::NATURAL }, Msaa::Sample4));
+        let bloom = Bloom { intensity: 0.08, ..Bloom::NATURAL };
+        camera.insert((bloom, ShadowFilteringMethod::default(), Msaa::Sample4));
     }
 }
 
 fn follow(
     time: Res<Time>,
     stage: Res<Stage>,
+    photo: Res<crate::menu::Photo>,
     mut rig: ResMut<CameraRig>,
     camera: Single<(&mut Transform, &mut Projection), With<GameCamera>>,
 ) {
+    // Le mode photo tient la caméra.
+    if photo.active {
+        return;
+    }
     rig.update(time.delta_secs(), &stage);
     let (mut transform, mut projection) = camera.into_inner();
     *transform = rig.transform;

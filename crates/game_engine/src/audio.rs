@@ -6,6 +6,7 @@
 //! termine discrètement sans affecter le jeu.
 
 use crate::menu::Paused;
+use crate::settings::Settings;
 use crate::stage::{Frozen, Stage, Tick};
 use crate::vehicle::MAX_RPM;
 use bevy::prelude::*;
@@ -62,6 +63,7 @@ fn sync(
     frozen: Res<Frozen>,
     paused: Res<Paused>,
     mute: Res<AudioMute>,
+    settings: Res<Settings>,
     handle: Res<AudioHandle>,
     mut last_impact: Local<f32>,
 ) {
@@ -103,12 +105,14 @@ fn sync(
         frame.loose_slip = loose_slip;
         frame.loose_roll = loose_roll;
         frame.impact += impact_delta;
+        frame.engine_gain = settings.master * settings.engine;
+        frame.effects_gain = settings.master * settings.effects;
         frame.active = !frozen.0 && !paused.0 && !mute.0;
     }
 }
 
 /// Instantané des paramètres de conduite transmis au thread audio.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct SynthFrame {
     pub rpm: f32,
     pub throttle: f32,
@@ -120,6 +124,27 @@ pub struct SynthFrame {
     /// Cumul d'impacts à consommer par le thread audio.
     pub impact: f32,
     pub active: bool,
+    /// Volumes, de 0 à 1.
+    pub engine_gain: f32,
+    pub effects_gain: f32,
+}
+
+impl Default for SynthFrame {
+    fn default() -> Self {
+        Self {
+            rpm: 0.0,
+            throttle: 0.0,
+            gear: 0,
+            speed: 0.0,
+            asphalt_slip: 0.0,
+            loose_slip: 0.0,
+            loose_roll: 0.0,
+            impact: 0.0,
+            active: false,
+            engine_gain: 1.0,
+            effects_gain: 1.0,
+        }
+    }
 }
 
 /// Synthétiseur pur Rust, sans allocation en cours de lecture.
@@ -132,6 +157,8 @@ pub struct Synth {
     loose_slip: f32,
     loose_roll: f32,
     gain: f32,
+    engine_gain: f32,
+    effects_gain: f32,
     prev_gear: i8,
     phase: f32,
     turbo_env: f32,
@@ -162,6 +189,8 @@ impl Default for Synth {
             loose_slip: 0.0,
             loose_roll: 0.0,
             gain: 0.0,
+            engine_gain: 1.0,
+            effects_gain: 1.0,
             prev_gear: 1,
             phase: 0.0,
             turbo_env: 0.0,
@@ -215,6 +244,8 @@ impl Synth {
             self.loose_roll += (target.loose_roll.clamp(0.0, 1.0) - self.loose_roll) * 0.004;
             let want_gain = if target.active { 1.0 } else { 0.0 };
             self.gain += (want_gain - self.gain) * 0.0012;
+            self.engine_gain += (target.engine_gain - self.engine_gain) * 0.0012;
+            self.effects_gain += (target.effects_gain - self.effects_gain) * 0.0012;
 
             let n = self.noise();
 
@@ -286,7 +317,8 @@ impl Synth {
                 self.impact_env *= (-9.5 * dt).exp();
             }
 
-            let mono = ((engine_out + turbo_out + squeal_out + gravel_out + wind_out + impact_out)
+            let mono = (((engine_out + turbo_out) * self.engine_gain
+                + (squeal_out + gravel_out + wind_out + impact_out) * self.effects_gain)
                 * self.gain
                 * 0.85)
                 .tanh();
@@ -600,6 +632,7 @@ mod tests {
             loose_slip: 5.0,
             impact: 4.0,
             active: true,
+            ..default()
         };
         for _ in 0..20 {
             s.render(&wot, &mut buf);

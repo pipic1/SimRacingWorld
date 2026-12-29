@@ -6,6 +6,8 @@ use crate::input::Driver;
 use crate::menu::Paused;
 use crate::pacenotes::Pacenotes;
 use crate::race::Race;
+use crate::splits::Standings;
+use crate::telemetry::Telemetry;
 use crate::vehicle::{Controls, Vehicle};
 use bevy::prelude::*;
 use std::sync::Arc;
@@ -22,6 +24,10 @@ pub struct Stage {
     pub pacenotes: Pacenotes,
     pub headlight_lumens: f32,
     pub name: String,
+    pub region: String,
+    pub sun: SunPreset,
+    pub standings: Standings,
+    pub telemetry: Telemetry,
     /// Sources des données, texte complet.
     pub attributions: String,
     /// Les mêmes en une ligne courte.
@@ -74,7 +80,8 @@ impl Stage {
             SunPreset::Morning => 140_000.0,
             SunPreset::Noon => 0.0,
         };
-        Self {
+        let standings = Standings::build(&world.line, world.start_distance(), &race, project.seed);
+        let mut stage = Self {
             obstacles: ColliderGrid::new(&world.colliders),
             pilot: Autopilot::new(&world.line),
             pacenotes: Pacenotes::build(&world.line),
@@ -83,10 +90,43 @@ impl Stage {
             car,
             race,
             name: project.name.clone(),
+            region: [&project.region, &project.country]
+                .into_iter()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim())
+                .collect::<Vec<_>>()
+                .join(", "),
+            sun: project.biome.sun,
+            standings,
+            telemetry: Telemetry::default(),
             attributions: project.attributions.join("\n"),
             credits: credits(project),
             controls: Controls::default(),
-        }
+        };
+        stage.car.condition.air = stage.air();
+        stage
+    }
+
+    /// Température de l'air : heure du jour, puis −6,5 °C par kilomètre d'altitude.
+    pub fn air(&self) -> f32 {
+        let sea = match self.sun {
+            SunPreset::Morning => 13.0,
+            SunPreset::Noon => 25.0,
+            SunPreset::GoldenHour => 20.0,
+            SunPreset::Overcast => 12.0,
+        };
+        sea - 0.0065 * self.car.pos.y
+    }
+
+    /// Température du sol, réchauffé par le soleil.
+    pub fn road(&self) -> f32 {
+        let gain = match self.sun {
+            SunPreset::Morning => 3.0,
+            SunPreset::Noon => 14.0,
+            SunPreset::GoldenHour => 6.0,
+            SunPreset::Overcast => 1.0,
+        };
+        self.air() + gain
     }
 
     /// Recommence la spéciale depuis le départ en conservant les records.
@@ -96,6 +136,7 @@ impl Stage {
         let before = self.world.line.nearest(start.pos[0], start.pos[2], 50.0);
         self.race.restart(before.map_or(0.0, |n| n.distance));
         self.controls = Controls::default();
+        self.telemetry = Telemetry::default();
     }
 
     /// Reprend la position de la voiture d'une version précédente du monde, si elle
@@ -111,7 +152,10 @@ impl Stage {
     /// Replace la voiture à l'arrêt, sur l'axe, dans le sens de la course.
     pub fn place(&mut self, distance: f32) {
         let s = self.world.line.sample_at(distance);
+        // Replacer la voiture ne la répare pas.
+        let condition = self.car.condition.clone();
         self.car = Vehicle::spawn(&*self.world, s.pos[0], s.pos[2], s.heading());
+        self.car.condition = condition;
         self.race.relocate(s.distance);
     }
 
@@ -127,11 +171,13 @@ impl Stage {
 
     pub fn advance(&mut self, dt: f32, controls: Controls) {
         self.controls = controls;
+        self.car.condition.air = self.air();
         self.car.advance(dt, &controls, &*self.world, &self.obstacles);
         let p = self.car.pos;
         if let Some(near) = self.world.line.nearest(p.x, p.z, 60.0) {
             self.race.update(near.distance, dt);
         }
+        self.telemetry.record(&self.race, &self.car, &controls);
         if p.y < self.world.ground(p.x, p.z).height - 15.0 {
             self.reset_to_road();
         }

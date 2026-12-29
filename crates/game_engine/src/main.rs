@@ -1,6 +1,6 @@
 use bevy::app::AppExit;
 use clap::Parser;
-use game_engine::{CameraKind, Options, Quality, Shot, run};
+use game_engine::{CameraKind, Options, Page, Quality, Shot, run};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -17,8 +17,9 @@ struct Args {
     /// La voiture suit la route toute seule.
     #[arg(long)]
     autopilot: bool,
-    #[arg(long, value_enum, default_value = "high")]
-    quality: Quality,
+    /// Finesse du rendu ; par défaut, celle choisie dans le menu.
+    #[arg(long, value_enum)]
+    quality: Option<Quality>,
     #[arg(long, value_enum, default_value = "chase")]
     camera: CameraKind,
     /// Enregistre une image PNG puis quitte.
@@ -33,6 +34,22 @@ struct Args {
     /// Azimut de visée de la caméra en degrés depuis le nord ; sinon, dans l'axe de la voiture.
     #[arg(long, requires = "screenshot", allow_negative_numbers = true)]
     yaw: Option<f32>,
+    /// Page de menu ouverte sur l'image.
+    #[arg(long, requires = "screenshot", value_enum)]
+    menu: Option<Page>,
+    /// Montre les commandes tactiles sur l'image.
+    #[arg(long, requires = "screenshot")]
+    touch: bool,
+    /// Taille de la fenêtre, par exemple 2340x1080.
+    #[arg(long, value_parser = size)]
+    size: Option<(u32, u32)>,
+}
+
+fn size(text: &str) -> Result<(u32, u32), String> {
+    text.split_once('x')
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        .filter(|(w, h)| (320..=7680).contains(w) && (240..=4320).contains(h))
+        .ok_or_else(|| "attendu : LARGEURxHAUTEUR".into())
 }
 
 fn main() -> ExitCode {
@@ -56,7 +73,10 @@ fn main() -> ExitCode {
             at: args.at,
             time: args.time,
             yaw: args.yaw,
+            menu: args.menu,
+            touch: args.touch,
         }),
+        size: args.size,
     });
     match exit {
         AppExit::Success => ExitCode::SUCCESS,
