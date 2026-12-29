@@ -26,6 +26,7 @@ mod props;
 mod relief;
 mod road;
 mod roadside;
+mod scanned;
 mod scenery;
 mod site;
 mod structures;
@@ -36,6 +37,7 @@ mod types;
 mod water;
 
 pub use ground::GroundIndex;
+pub use scanned::scanned;
 pub use types::*;
 
 use barriers::Barriers;

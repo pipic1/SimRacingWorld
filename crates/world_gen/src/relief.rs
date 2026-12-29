@@ -160,12 +160,31 @@ impl<'a> Relief<'a> {
         } else {
             self.main_shape(p, side_smooth, buf).smooth
         };
+        let relief = bumps * fade + self.crags(p, side - probe.smooth, probe.outside, outside_road);
         Sample {
-            height: probe.height + bumps * fade,
-            smooth: smooth + bumps * fade,
+            height: probe.height + relief,
+            smooth: smooth + relief,
             outside: probe.outside,
             outside_road,
         }
+    }
+
+    /// Arêtes et creux d'un talus entaillé : `carved` mètres ont été retirés au terrain.
+    /// Nul au ras des chaussées, pour ne rien changer à la conduite.
+    fn crags(&self, p: V2, carved: f32, outside: f32, outside_road: f32) -> f32 {
+        let mask = smoothstep(0.6, 3.0, carved)
+            * smoothstep(1.5, 3.0, outside)
+            * smoothstep(1.0, 3.0, outside_road)
+            * (1.0 - smoothstep(10.0, 15.0, outside));
+        if mask <= 0.0 {
+            return 0.0;
+        }
+        let ridge = |seed: u64, scale: f32| {
+            1.0 - (2.0 * fbm(self.project.seed ^ seed, p[0] / scale, p[1] / scale, 0, 2))
+                .abs()
+                .min(1.0)
+        };
+        mask * (0.9 * (ridge(0xC1, 4.5) - 0.6) + 0.4 * (ridge(0xC2, 1.8) - 0.6))
     }
 
     /// Applique les ruisseaux et plans d'eau au relief.
@@ -264,7 +283,7 @@ fn shape(path: &Path, reach: f32, margin: f32, p: V2, natural: f32, buf: &mut Bu
         let y = n.pos[1] + n.drop(sec, l);
         let d = hit.outside.max(0.0);
         let fill = 0.5 * (d - 0.5).max(0.0) + 0.012 * d * d;
-        let cut = 0.72 * (d - 0.6).max(0.0) + 0.02 * d * d;
+        let cut = 0.9 * (d - 0.6).max(0.0) + 0.02 * d * d;
         // Raccord adouci en limite de portée.
         let far = smoothstep(0.6 * reach, reach, hit.gap);
         let y = lerp(natural.clamp(y - fill, y + cut), natural, far);

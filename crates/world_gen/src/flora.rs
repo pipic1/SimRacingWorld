@@ -3,7 +3,7 @@
 use crate::geom::{Polygon, V2, chunk_of, smoothstep};
 use crate::landscape::Climate;
 use crate::models::Model;
-use crate::noise::{Rng, fbm, mix};
+use crate::noise::{Rng, fbm, hash2, mix};
 use crate::site::Site;
 use crate::terrain::{LandCover, nearby};
 use crate::{CHUNK_SIZE, Collider, ColliderShape, Instance, InstanceBatch, Marker, World};
@@ -14,7 +14,8 @@ use track_core::{LeafKind, PropKind, SurfaceType, TrackProject};
 
 /// Arbres au plus dans un monde.
 const MAX_TREES: usize = 60_000;
-const MAX_TUFTS: f32 = 66_000.0;
+const MAX_TUFTS: f32 = 90_000.0;
+const MAX_STONES: f32 = 45_000.0;
 const CELL: f32 = CHUNK_SIZE / 26.0;
 /// Distance à la spéciale au-delà de laquelle le décor n'a plus de collision.
 const COLLIDER_REACH: f32 = 120.0;
@@ -276,6 +277,8 @@ pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
     let mountain = path.nodes.iter().map(|n| n.pos[1]).fold(f32::MIN, f32::max) > 850.0;
     let climate = Climate::new(project);
     let mut last_post = [f32::MIN; 2];
+    // Sur une longue spéciale, tout s'éclaircit d'autant : aucune fin de parcours nue.
+    let thin = (MAX_STONES / (14.0 * nodes as f32)).min(1.0);
     for i in 0..path.segments() {
         let node = &path.nodes[i];
         let (a, b) = (i.saturating_sub(3), (i + 3).min(nodes - 1));
@@ -284,38 +287,44 @@ pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
             / (path.nodes[b].dist - path.nodes[a].dist).abs().max(1.0);
         for (which, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let edge = node.half + sec.extra();
-            let mut put =
-                |model: &'static str, l: f32, along: f32, yaw: f32, scale: f32, margin: f32| {
-                    let q = node.at(sec, side * l);
-                    let p = [q[0] + node.forward[0] * along, q[2] + node.forward[1] * along];
-                    let hit = path.nearest(p, 40.0)?;
-                    // Jamais sur la chaussée, y compris celle d'un autre tronçon.
-                    if hit.gap - hit.node.half < 0.2
-                        || site.road_outside(p) < 0.3 + margin
-                        || site.building(p) < 0.4
-                        || site.stream(p) < 0.1
-                        || site.barrier(p) < margin
-                    {
-                        return None;
-                    }
-                    let ground = site.ground.hit(p[0], p[1])?;
-                    if (model.starts_with("grass") || model == "fern")
-                        && (ground.surface != SurfaceType::Grass
+            let mut put = |model: &'static str,
+                           l: f32,
+                           along: f32,
+                           yaw: f32,
+                           scale: f32,
+                           margin: f32| {
+                let q = node.at(sec, side * l);
+                let p = [q[0] + node.forward[0] * along, q[2] + node.forward[1] * along];
+                let hit = path.nearest(p, 40.0)?;
+                // Jamais sur la chaussée, y compris celle d'un autre tronçon.
+                if hit.gap - hit.node.half < 0.2
+                    || site.road_outside(p) < 0.3 + margin
+                    || site.building(p) < 0.4
+                    || site.stream(p) < 0.1
+                    || site.barrier(p) < margin
+                {
+                    return None;
+                }
+                let ground = site.ground.hit(p[0], p[1])?;
+                if (model.starts_with("grass") || model == "fern")
+                    && (ground.surface != SurfaceType::Grass
                             || cover.parkings.iter().any(|r| r.near(p, 1.0) && r.sdf(p) < 0.5)
-                            || cover.residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0))
-                    {
-                        return None;
-                    }
-                    // Ni buisson suspendu à une paroi, ni planté dans la roche nue.
-                    if model.starts_with("bush")
-                        && (ground.surface != SurfaceType::Grass || ground.normal[1] < 0.74)
-                    {
-                        return None;
-                    }
-                    let y = ground.height;
-                    out.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
-                    Some(())
-                };
+                            // En village, des touffes éparses seulement.
+                            || (hash2(0x71F7, (p[0] * 8.0) as i32, (p[1] * 8.0) as i32) > 0.45
+                                && cover.residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0)))
+                {
+                    return None;
+                }
+                // Ni buisson suspendu à une paroi, ni planté dans la roche nue.
+                if model.starts_with("bush")
+                    && (ground.surface != SurfaceType::Grass || ground.normal[1] < 0.74)
+                {
+                    return None;
+                }
+                let y = ground.height;
+                out.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
+                Some(())
+            };
             let count = (tufts + rng.unit()) as usize;
             let bank = node.at(sec, side * (node.half + 9.0));
             let at = [bank[0], bank[2]];
@@ -345,6 +354,39 @@ pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
                 let model = if rng.unit() < 0.5 { "rock_a" } else { "rock_b" };
                 let (l, yaw) = (edge + rng.range(1.2, 6.0), rng.range(0.0, TAU));
                 put(model, l, 0.0, yaw, rng.range(0.5, 1.5), 0.6);
+            }
+            // Détail dense contre la route, clairsemé au-delà de 6 m, rien après 15 m.
+            // Herbe serrée qui mord sur la lisière.
+            for _ in 0..3 {
+                if rng.unit() < biome.undergrowth_density * thin {
+                    let (l, along) = (node.half + rng.range(0.22, 1.4), rng.range(0.0, 2.0));
+                    put("grass_a", l, along, rng.range(0.0, TAU), rng.range(0.35, 0.7), 0.0);
+                }
+            }
+            // Gravillons chassés hors de la chaussée.
+            for _ in 0..5 {
+                if rng.unit() < 0.7 * thin {
+                    let out_by = 1.6 * rng.unit().powi(2);
+                    let (l, along) = (node.half + 0.25 + out_by, rng.range(0.0, 2.0));
+                    let model = if rng.unit() < 0.5 { "stone_a" } else { "stone_b" };
+                    let (yaw, scale) = (rng.range(0.0, TAU), rng.range(0.05, 0.14));
+                    put(model, l, along, yaw, scale, 0.0);
+                }
+            }
+            // Pierres et blocs sur les pentes et à leur pied, d'autant plus que c'est raide.
+            for _ in 0..7 {
+                let away = 0.6 + 14.0 * rng.unit().powf(2.2);
+                let (l, along) = (edge + away, rng.range(0.0, 2.0));
+                let q = node.at(sec, side * l);
+                let at = [q[0] + node.forward[0] * along, q[2] + node.forward[1] * along];
+                let steep = site.ground.terrain(at[0], at[1]).map_or(0.0, |g| 1.0 - g.normal[1]);
+                let chance =
+                    smoothstep(0.06, 0.25, steep) * (1.0 - 0.8 * smoothstep(6.0, 15.0, away));
+                if rng.unit() < chance * thin {
+                    let model = if rng.unit() < 0.5 { "stone_a" } else { "stone_b" };
+                    let (yaw, big) = (rng.range(0.0, TAU), rng.unit().powi(3));
+                    put(model, l, along, yaw, 0.14 + 0.55 * big, 0.2);
+                }
             }
             let heading = -node.forward[0].atan2(-node.forward[1]);
             let outer = -turn * side > 1.0 / 90.0;

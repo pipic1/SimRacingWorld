@@ -1,0 +1,98 @@
+//! Matières scannées (Poly Haven, CC0), à la place des textures calculées pour le sol
+//! minéral. Voir `assets/textures/SOURCES.md`.
+//!
+//! La couleur moyenne reste celle de la matière calculée : les teintes par sommet, le
+//! fond lointain et le mélange du sol s'y raccordent sans autre réglage.
+
+use crate::MaterialId;
+use crate::textures::{PbrTextures, synthesize};
+use image::imageops::{FilterType, resize};
+
+#[cfg(not(target_os = "android"))]
+macro_rules! scan {
+    ($name:literal) => {
+        [
+            include_bytes!(concat!("../assets/textures/", $name, "_diff.jpg")).as_slice(),
+            include_bytes!(concat!("../assets/textures/", $name, "_nor_gl.jpg")).as_slice(),
+            include_bytes!(concat!("../assets/textures/", $name, "_arm.jpg")).as_slice(),
+        ]
+    };
+}
+
+/// Fichiers et part de la couleur d'origine conservée autour de sa clarté.
+fn source(material: MaterialId) -> Option<([&'static [u8]; 3], f32)> {
+    // Absentes de l'APK, qui garde les matières calculées.
+    #[cfg(target_os = "android")]
+    {
+        let _ = material;
+        None
+    }
+    #[cfg(not(target_os = "android"))]
+    match material {
+        MaterialId::Rock => Some((scan!("rock"), 0.45)),
+        MaterialId::Gravel => Some((scan!("gravel"), 0.7)),
+        MaterialId::Dirt => Some((scan!("dirt"), 0.85)),
+        MaterialId::Asphalt => Some((scan!("asphalt"), 0.6)),
+        _ => None,
+    }
+}
+
+/// Matière scannée en `size × size`, ou `None` s'il n'y en a pas pour `material`.
+pub fn scanned(material: MaterialId, size: u32, seed: u64) -> Option<PbrTextures> {
+    let ([color, normal, arm], saturation) = source(material)?;
+    let read = |bytes: &[u8]| {
+        let full = image::load_from_memory(bytes).ok()?.into_rgba8();
+        Some(if full.width() == size && full.height() == size {
+            full.into_raw()
+        } else {
+            resize(&full, size, size, FilterType::Triangle).into_raw()
+        })
+    };
+    let mut albedo = read(color)?;
+    recolor(&mut albedo, mean(&synthesize(material, 64, seed).albedo), saturation);
+    Some(PbrTextures { size, albedo, normal: read(normal)?, orm: read(arm)? })
+}
+
+fn linear(v: u8) -> f32 {
+    (v as f32 / 255.0).powf(2.2)
+}
+
+/// Couleur linéaire moyenne d'une image RGBA.
+fn mean(rgba: &[u8]) -> [f32; 3] {
+    let n = (rgba.len() / 4) as f32;
+    [0, 1, 2].map(|k| rgba.iter().skip(k).step_by(4).map(|v| linear(*v)).sum::<f32>() / n)
+}
+
+fn recolor(rgba: &mut [u8], target: [f32; 3], saturation: f32) {
+    let now = mean(rgba);
+    let grey = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let light = grey(target) / grey(now).max(1e-4);
+    // Moyenne visée : la teinte du scan, rapprochée de celle de la matière calculée.
+    let gain: [f32; 3] = std::array::from_fn(|k| target[k] / grey(target).max(1e-4));
+    for p in rgba.chunks_exact_mut(4) {
+        let c = [0, 1, 2].map(|k| linear(p[k]));
+        let l = grey(c);
+        for k in 0..3 {
+            // Variation de teinte propre au scan, atténuée.
+            let own = (c[k] / l.max(1e-4)) / (now[k] / grey(now).max(1e-4)).max(1e-4);
+            let v = l * light * gain[k] * (1.0 + (own - 1.0) * saturation);
+            p[k] = (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_keep_the_palette() {
+        for m in [MaterialId::Rock, MaterialId::Gravel, MaterialId::Dirt, MaterialId::Asphalt] {
+            let t = scanned(m, 256, 1).expect("matière scannée absente");
+            assert_eq!(t.albedo.len(), 256 * 256 * 4);
+            assert_eq!(t.normal.len(), t.orm.len());
+            let (a, b) = (mean(&t.albedo), mean(&synthesize(m, 64, 1).albedo));
+            assert!(a.iter().zip(b).all(|(a, b)| (0.85..1.18).contains(&(a / b))), "{m:?} {a:?}");
+        }
+    }
+}

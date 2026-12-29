@@ -290,7 +290,11 @@ fn build(
         };
         let anisotropy = if detailed { 8 } else { 1 };
         *texture_seed = Some(project.seed);
-        let synthesize = |id: &MaterialId| world_gen::textures::synthesize(*id, size, project.seed);
+        let synthesize = |id: &MaterialId| {
+            // Sol minéral scanné, sauf en qualité basse.
+            let scan = detailed.then(|| world_gen::scanned(*id, size, project.seed)).flatten();
+            scan.unwrap_or_else(|| world_gen::textures::synthesize(*id, size, project.seed))
+        };
         let soils: Vec<_> = ground::LAYERS.par_iter().map(synthesize).collect();
         ground_textures = Some(Arrays::new(&soils, detailed));
         MaterialId::ALL

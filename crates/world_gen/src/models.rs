@@ -286,6 +286,11 @@ pub fn library(span: f32) -> Vec<Model> {
         let lods = vec![(60.0, boulder(seed, 2, squash)), (260.0, boulder(seed, 1, squash))];
         out.push(model(name, lods, Some((0.52, 0.65)), 0.0));
     }
+    // Cailloux des talus et du bord de route : sans collision.
+    for (name, seed, squash) in [("stone_a", 340, 0.55), ("stone_b", 341, 0.8)] {
+        let lods = vec![(30.0, boulder(seed, 1, squash)), (80.0, boulder(seed, 0, squash))];
+        out.push(model(name, lods, None, 0.0));
+    }
     out.push(model(
         "marker_post",
         vec![(160.0, embedded(include_bytes!("../assets/models/marker_post.glb")))],

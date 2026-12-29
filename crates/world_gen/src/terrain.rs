@@ -87,7 +87,7 @@ impl Detail {
         };
         let main = d(&self.main) - self.edge;
         let by_road = match main {
-            d if d < 4.0 => 1.0,
+            d if d < 10.0 => 1.0,
             d if d < 22.0 => 2.0,
             d if d < 90.0 => 4.0,
             d if d < 280.0 => 8.0,
@@ -205,7 +205,12 @@ fn leaf(relief: &Relief, soil: &Soil, min: V2, cell: f32, n: usize, buf: &mut Bu
                 0.0
             };
             let c = soil.climate.cover(p, h, g, hollow, cell);
-            let bank = g[0].hypot(g[1]) - 0.78 + 0.3 * rough;
+            // Au bord de la route, une pente raide est un pan de cailloux puis de roche ;
+            // plus loin, les versants gardent leur herbe et leurs bois.
+            let near = 1.0 - smoothstep(15.0, 50.0, s.outside);
+            let slope = g[0].hypot(g[1]) + 0.3 * rough;
+            let bank = slope - lerp(0.95, 0.70, near);
+            let loose = slope - lerp(0.80, 0.52, near);
             let edge = clear * 0.3;
             let mapped = smoothstep(-6.0, 4.0, depth(&soil.forests, p));
             let away = soil.line.iter().map(|q| dist2(p, *q)).fold(f32::MAX, f32::min);
@@ -214,7 +219,7 @@ fn leaf(relief: &Relief, soil: &Soil, min: V2, cell: f32, n: usize, buf: &mut Bu
                 if soil.fields.is_empty() { -24.0 } else { depth(&soil.fields, p).min(clear) },
                 (c.snow - 0.5).min(edge),
                 bank.max(c.rock - 0.5).min(edge),
-                (c.scree - 0.55 + 0.12 * rough).min(edge),
+                (c.scree - 0.55 + 0.12 * rough).max(loose).min(edge),
             ];
             let open = smoothstep(0.0, 6.0, clear);
             verts.push(GridVertex {

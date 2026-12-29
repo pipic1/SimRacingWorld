@@ -108,6 +108,14 @@ fn grid(path: &Path, cols: &[Column]) -> Vec<Vec<V3>> {
             cols.iter()
                 .map(|c| {
                     let mut l = c.half * node.half + c.offset;
+                    // Lisière cassée : le revêtement déborde par endroits, jamais en retrait.
+                    if node.surface == SurfaceType::Asphalt
+                        && c.offset == 0.0
+                        && c.half.abs() == 1.0
+                    {
+                        let ragged = fbm(0xED6E, node.dist / 1.3, c.half, 0, 3);
+                        l += c.half * 0.22 * ragged.max(0.0);
+                    }
                     if l * k > 0.0 {
                         l = l.clamp(-limit, limit);
                     }

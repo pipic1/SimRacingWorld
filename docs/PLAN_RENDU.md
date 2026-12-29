@@ -46,6 +46,8 @@ Travaux, dans `world_gen` sauf mention :
 5. Matières : textures scannées CC0 (ambientCG, Poly Haven) pour roche, éboulis, gravier, asphalte et terre,
    à la place du procédural sur PC. À valider : quelques dizaines de Mo en plus.
 
+Densité : forte au bord du tracé, réduite au-delà de 6 m, presque nulle après 15 m.
+
 Contrôle : un virage en déblai, de face et en rasant. La silhouette du talus doit être irrégulière.
 
 ## Étape 1 : lumière, atmosphère, image (fort impact, coût moyen)

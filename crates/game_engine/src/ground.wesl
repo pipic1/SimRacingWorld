@@ -236,7 +236,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         if earthy > 0.01 {
             var earth = cliff_layer(DIRT, 3.0, spot, normal);
             earth.color *= vec3(1.15, 1.05, 0.95);
-            layer = blend(layer, earth, earthy);
+            layer = blend(layer, earth, 0.6 * earthy);
         }
         ground = blend(ground, layer, presence(rock, ragged, layer.height, softness));
     }
@@ -283,6 +283,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         if along_road {
             cover *= (1.0 - coarse) * smoothstep(0.4, 1.4, abs(in.uv.x + 40.0) - in.uv.y);
         }
+        // Sur une pente, la photo vue du dessus s'étire : la pierre reste visible.
+        let stony = smoothstep(0.35, 0.65, max(rock, scree) + 0.2 * ragged);
+        let steep = 1.0 - smoothstep(0.74, 0.86, normal.y);
+        cover *= 1.0 - max(stony * (1.0 - smoothstep(80.0, 250.0, distance)), 0.9 * steep);
         // Une photo d'été ne montre pas la neige que le projet demande.
         cover *= 1.0 - 0.85 * smoothstep(0.4, 0.7, snow);
         var shown = grain;
