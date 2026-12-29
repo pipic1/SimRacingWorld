@@ -1,8 +1,109 @@
-use crate::{SCHEMA_VERSION, TrackProject};
+use crate::{
+    BiomeSettings, BuildingKind, ElevationProfile, FeatureKind, LatLon, LeafKind, MapFeature,
+    Panorama, PlacedProp, RoofKind, SCHEMA_VERSION, SplinePoint, SurfaceType, TerrainGrid,
+    TrackProject,
+};
+use serde::Deserialize;
 use std::{fs, io, path::Path};
 
 /// En-tête du format binaire : signature puis version (u32 petit-boutiste).
 const MAGIC: &[u8; 4] = b"RLYB";
+
+/// Disposition binaire `postcard` du schéma v1 (rétro-compatibilité lecture).
+#[derive(Deserialize)]
+struct TrackProjectV1 {
+    #[allow(dead_code)]
+    schema_version: u32,
+    name: String,
+    author: String,
+    description: String,
+    country: String,
+    region: String,
+    origin: LatLon,
+    points: Vec<SplinePoint>,
+    closed: bool,
+    elevation: ElevationProfile,
+    biome: BiomeSettings,
+    props: Vec<PlacedProp>,
+    features: Vec<MapFeatureV1>,
+    terrain: Option<TerrainGrid>,
+    panorama: Option<Panorama>,
+    seed: u64,
+    attributions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct MapFeatureV1 {
+    osm_id: i64,
+    kind: FeatureKindV1,
+    geometry: Vec<LatLon>,
+}
+
+#[derive(Deserialize)]
+enum FeatureKindV1 {
+    Road { width: f32, surface: SurfaceType },
+    Building { height: f32, roof: RoofKind },
+    Hedge,
+    Wall { height: f32 },
+    Forest { leaf: LeafKind },
+    Field,
+    Meadow,
+    Water,
+    Stream { width: f32 },
+    Tree,
+}
+
+impl From<TrackProjectV1> for TrackProject {
+    fn from(v: TrackProjectV1) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            name: v.name,
+            author: v.author,
+            description: v.description,
+            country: v.country,
+            region: v.region,
+            origin: v.origin,
+            points: v.points,
+            closed: v.closed,
+            elevation: v.elevation,
+            biome: v.biome,
+            props: v.props,
+            features: v
+                .features
+                .into_iter()
+                .map(|f| MapFeature {
+                    osm_id: f.osm_id,
+                    kind: match f.kind {
+                        FeatureKindV1::Road { width, surface } => {
+                            FeatureKind::Road { width, surface }
+                        }
+                        FeatureKindV1::Building { height, roof } => FeatureKind::Building {
+                            height,
+                            roof,
+                            kind: BuildingKind::default(),
+                            wall_color: None,
+                            roof_color: None,
+                        },
+                        FeatureKindV1::Hedge => FeatureKind::Hedge,
+                        FeatureKindV1::Wall { height } => FeatureKind::Wall { height },
+                        FeatureKindV1::Forest { leaf } => FeatureKind::Forest { leaf },
+                        FeatureKindV1::Field => FeatureKind::Field,
+                        FeatureKindV1::Meadow => FeatureKind::Meadow,
+                        FeatureKindV1::Water => FeatureKind::Water,
+                        FeatureKindV1::Stream { width } => FeatureKind::Stream { width },
+                        FeatureKindV1::Tree => FeatureKind::Tree,
+                    },
+                    geometry: f.geometry,
+                })
+                .collect(),
+            terrain: v.terrain,
+            panorama: v.panorama,
+            imagery: None,
+            seed: v.seed,
+            attributions: v.attributions,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProjectFormat {
@@ -48,8 +149,13 @@ impl TrackProject {
         let project: Self = if let Some(rest) = bytes.strip_prefix(MAGIC) {
             let (version, body) =
                 rest.split_first_chunk::<4>().ok_or(ProjectError::Corrupt("en-tête tronqué"))?;
-            check(u32::from_le_bytes(*version))?;
-            postcard::from_bytes(body)?
+            let found = u32::from_le_bytes(*version);
+            check(found)?;
+            if found == 1 {
+                postcard::from_bytes::<TrackProjectV1>(body)?.into()
+            } else {
+                postcard::from_bytes(body)?
+            }
         } else {
             // La version est lue seule d'abord : un schéma futur donne une erreur claire.
             #[derive(serde::Deserialize)]
@@ -64,6 +170,9 @@ impl TrackProject {
         }
         if project.panorama.as_ref().is_some_and(|p| !p.is_consistent()) {
             return Err(ProjectError::Corrupt("panorama"));
+        }
+        if project.imagery.as_ref().is_some_and(|i| !i.is_consistent()) {
+            return Err(ProjectError::Corrupt("imagerie aérienne"));
         }
         Ok(project)
     }
@@ -124,5 +233,48 @@ mod tests {
         p.terrain.as_mut().unwrap().heights.pop();
         let bytes = p.to_bytes(ProjectFormat::Binary).unwrap();
         assert!(matches!(TrackProject::from_bytes(&bytes), Err(ProjectError::Corrupt(_))));
+    }
+
+    #[test]
+    fn loads_legacy_v1_alpes_project() {
+        let bytes = include_bytes!("../../../examples/alpes.rallyproj");
+        let p = TrackProject::from_bytes(bytes).expect("alpes.rallyproj v1 lisible");
+        assert!(p.points.len() >= 2);
+        assert!(p.terrain.is_some());
+        assert!(p.panorama.is_some());
+        assert!(!p.features.is_empty());
+        assert!(p.imagery.is_none());
+    }
+
+    #[test]
+    fn round_trips_v2_with_imagery_and_urban_features() {
+        let mut p = demo_project();
+        p.imagery = Some(crate::AerialImagery {
+            min: [-500.0, -500.0],
+            size: [1000.0, 1000.0],
+            dimensions: [64, 64],
+            jpeg: vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10],
+        });
+        let o = p.origin;
+        p.features.push(MapFeature {
+            osm_id: 42,
+            kind: FeatureKind::Building {
+                height: 11.0,
+                roof: RoofKind::Flat,
+                kind: BuildingKind::Industrial,
+                wall_color: Some([210, 200, 185]),
+                roof_color: Some([90, 95, 100]),
+            },
+            geometry: vec![o, LatLon::new(o.lat + 0.001, o.lon), LatLon::new(o.lat, o.lon + 0.001)],
+        });
+        p.features.push(MapFeature {
+            osm_id: 43,
+            kind: FeatureKind::StreetLamp,
+            geometry: vec![o],
+        });
+        for f in [ProjectFormat::Json, ProjectFormat::Binary] {
+            let decoded = TrackProject::from_bytes(&p.to_bytes(f).unwrap()).unwrap();
+            assert_eq!(decoded, p, "{f:?}");
+        }
     }
 }

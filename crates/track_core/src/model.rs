@@ -1,7 +1,7 @@
-use crate::{LatLon, Panorama, Projection, TerrainGrid};
+use crate::{AerialImagery, LatLon, Panorama, Projection, TerrainGrid};
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackProject {
@@ -27,6 +27,9 @@ pub struct TrackProject {
     /// Sommets à l'horizon, au-delà de `terrain`.
     #[serde(default)]
     pub panorama: Option<Panorama>,
+    /// Orthophoto aérienne drappée sur le terrain autour de la spéciale.
+    #[serde(default)]
+    pub imagery: Option<AerialImagery>,
     /// Graine de toute la génération procédurale.
     pub seed: u64,
     /// Mentions de source des données (ex. « © OpenStreetMap contributors »).
@@ -51,6 +54,7 @@ impl TrackProject {
             features: Vec::new(),
             terrain: None,
             panorama: None,
+            imagery: None,
             seed: 1,
             attributions: Vec::new(),
         }
@@ -301,33 +305,92 @@ pub struct MapFeature {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum FeatureKind {
-    Road { width: f32, surface: SurfaceType },
-    Building { height: f32, roof: RoofKind },
+    Road {
+        width: f32,
+        surface: SurfaceType,
+    },
+    Building {
+        height: f32,
+        roof: RoofKind,
+        #[serde(default)]
+        kind: BuildingKind,
+        /// Couleur sRGB de façade (`building:colour`), si renseignée dans OSM.
+        #[serde(default)]
+        wall_color: Option<[u8; 3]>,
+        /// Couleur sRGB de toiture (`roof:colour` / matériau), si renseignée dans OSM.
+        #[serde(default)]
+        roof_color: Option<[u8; 3]>,
+    },
     Hedge,
-    Wall { height: f32 },
-    Forest { leaf: LeafKind },
+    Wall {
+        height: f32,
+    },
+    Forest {
+        leaf: LeafKind,
+    },
     Field,
     Meadow,
     Water,
-    Stream { width: f32 },
+    Stream {
+        width: f32,
+    },
     Tree,
+    /// Aire de stationnement (`amenity=parking`).
+    Parking,
+    /// Zone bâtie / résidentielle / commerciale (`landuse=residential|...`).
+    Residential,
+    /// Clôture légère ou grillage (`barrier=fence`).
+    Fence {
+        height: f32,
+    },
+    /// Voie ferrée ou tramway (`railway=rail|light_rail|tram`).
+    Railway,
+    StreetLamp,
+    TrafficSignal,
+    StopSign,
+    BusStop,
+    Crossing,
+    UtilityPole,
 }
 
 impl FeatureKind {
     pub fn is_area(self) -> bool {
         matches!(
             self,
-            Self::Building { .. } | Self::Forest { .. } | Self::Field | Self::Meadow | Self::Water
+            Self::Building { .. }
+                | Self::Forest { .. }
+                | Self::Field
+                | Self::Meadow
+                | Self::Water
+                | Self::Parking
+                | Self::Residential
         )
     }
 
     pub fn min_points(self) -> usize {
         match self {
-            Self::Tree => 1,
+            Self::Tree
+            | Self::StreetLamp
+            | Self::TrafficSignal
+            | Self::StopSign
+            | Self::BusStop
+            | Self::Crossing
+            | Self::UtilityPole => 1,
             k if k.is_area() => 3,
             _ => 2,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BuildingKind {
+    #[default]
+    House,
+    Apartments,
+    Commercial,
+    Industrial,
+    Church,
+    Garage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
