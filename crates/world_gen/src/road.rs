@@ -374,6 +374,77 @@ impl Paving<'_> {
         }
     }
 
+    /// Trottoirs en ville, de part et d'autre des chaussées revêtues : bordure de pierre
+    /// et dalle d'enrobé clair, franchissables.
+    pub fn sidewalks(
+        &self,
+        towns: &[Sidewalk],
+        bank: &mut MeshBank,
+        ground: &mut Vec<GroundTriangle>,
+    ) {
+        let tile = MaterialId::Asphalt.tile_size();
+        let paths = std::iter::once(&self.relief.main).chain(&self.relief.roads);
+        for (path, town) in paths.zip(towns) {
+            for (side, nodes) in [-1.0f32, 1.0].into_iter().zip(&town.sides) {
+                for i in 0..path.segments() {
+                    let j = path.next(i);
+                    if !(nodes[i] && nodes[j]) {
+                        continue;
+                    }
+                    let (a, b) = (&path.nodes[i], &path.nodes[j]);
+                    // Pied de bordure, arête, puis fond du trottoir.
+                    let at = |node: &Node, out: f32, lift: f32| {
+                        let mut p = node.at(&path.section, side * (node.half + out));
+                        p[1] += lift;
+                        p
+                    };
+                    let strip = |from: (f32, f32), to: (f32, f32)| {
+                        [
+                            at(a, from.0, from.1),
+                            at(a, to.0, to.1),
+                            at(b, to.0, to.1),
+                            at(b, from.0, from.1),
+                        ]
+                    };
+                    let mid = [(a.pos[0] + b.pos[0]) * 0.5, (a.pos[2] + b.pos[2]) * 0.5];
+                    let (inner, outer) = (CURB_AT, CURB_AT + SIDEWALK);
+                    for (family, quad, shade, walkable) in [
+                        ("curb", strip((inner, -0.02), (inner + 0.02, CURB)), 1.3, false),
+                        ("curb", strip((inner + 0.02, CURB), (inner + 0.16, CURB)), 2.3, true),
+                        ("sidewalk", strip((inner + 0.16, CURB), (outer, CURB)), 1.6, true),
+                        ("sidewalk", strip((outer, CURB), (outer + 0.05, -0.15)), 1.1, false),
+                    ] {
+                        let mut quad = quad.map(|p| Vertex {
+                            p,
+                            n: [0.0, 1.0, 0.0],
+                            // Loin de l'axe en `u` : ni gomme ni poussière de chaussée.
+                            uv: [(p[0] + 4_000.0) / tile, p[2] / tile],
+                            c: [shade, shade * 0.99, shade * 0.96],
+                        });
+                        let mut n = cross(sub(quad[1].p, quad[0].p), sub(quad[3].p, quad[0].p));
+                        if n[1] < 0.0 {
+                            quad.reverse();
+                            n = n.map(|v| -v);
+                        }
+                        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+                        quad.iter_mut().for_each(|v| v.n = n.map(|c| c / len));
+                        let class = PhysicsClass::Ground(SurfaceType::Asphalt);
+                        let mesh =
+                            bank.mesh(family, MaterialId::Asphalt, class, chunk_of(mid[0], mid[1]));
+                        mesh.push_fan(&quad);
+                        if walkable {
+                            ground.extend(upward(&quad).map(|(_, v)| GroundTriangle {
+                                p: v.map(|v| v.p),
+                                n: v.map(|v| v.n),
+                                surface: SurfaceType::Asphalt,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Aires de stationnement en enrobé léger, roulables.
     pub fn parkings(
         &self,
@@ -554,6 +625,64 @@ impl Paving<'_> {
             }
         }
     }
+}
+
+/// Du bord de chaussée au caniveau, largeur et hauteur du trottoir (m).
+const CURB_AT: f32 = 0.2;
+pub const SIDEWALK: f32 = 1.7;
+const CURB: f32 = 0.13;
+
+/// Nœuds bordés d'un trottoir, à gauche puis à droite d'une chaussée.
+pub struct Sidewalk {
+    pub sides: [Vec<bool>; 2],
+}
+
+/// Repère la ville : zone résidentielle ou maisons proches, sur un revêtement en dur et
+/// hors de l'emprise des autres routes. La spéciale vient en premier.
+pub fn towns(
+    relief: &Relief,
+    residential: &[crate::geom::Polygon],
+    buildings: &[&crate::geom::Polygon],
+) -> Vec<Sidewalk> {
+    let paths: Vec<&Path> = std::iter::once(&relief.main).chain(&relief.roads).collect();
+    let dense = |p: V2| {
+        residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0)
+            || buildings.iter().filter(|b| b.near(p, 14.0) && b.sdf(p) < 14.0).count() >= 2
+    };
+    paths
+        .iter()
+        .enumerate()
+        .map(|(k, path)| {
+            let sides = [-1.0f32, 1.0].map(|side| {
+                let mut nodes: Vec<bool> = path
+                    .nodes
+                    .iter()
+                    .map(|node| {
+                        let p = node.at(&path.section, side * (node.half + CURB_AT + 1.0));
+                        let p = [p[0], p[2]];
+                        node.surface == SurfaceType::Asphalt
+                            && dense(p)
+                            && !paths.iter().enumerate().any(|(o, other)| {
+                                o != k && other.nearest(p, 14.0).is_some_and(|h| h.outside < 1.2)
+                            })
+                            && !buildings.iter().any(|b| b.near(p, 0.5) && b.sdf(p) < 0.5)
+                    })
+                    .collect();
+                // Les tronçons trop courts disparaissent.
+                let mut start = 0;
+                for i in 0..=nodes.len() {
+                    if i == nodes.len() || !nodes[i] {
+                        if i - start < 8 {
+                            nodes[start..i].fill(false);
+                        }
+                        start = i + 1;
+                    }
+                }
+                nodes
+            });
+            Sidewalk { sides }
+        })
+        .collect()
 }
 
 /// Rustines : bitume plus sombre et net sur une portion de la largeur.

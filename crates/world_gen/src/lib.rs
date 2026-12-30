@@ -127,6 +127,9 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         paving.side(road, lift, &mut bank, &mut triangles);
     }
     paving.parkings(&map.cover.parkings, &mut bank, &mut triangles);
+    let footprints: Vec<_> = map.buildings.iter().map(|b| &b.ring).collect();
+    let towns = road::towns(&relief, &cover.residential, &footprints);
+    paving.sidewalks(&towns, &mut bank, &mut triangles);
     paving.railways(&map.railways, &mut bank);
     paving.crossings(&map.crossings, &mut bank);
     water::build(&relief, &mut bank);
