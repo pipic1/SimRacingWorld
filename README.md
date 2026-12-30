@@ -45,7 +45,7 @@ cargo run --bin game_engine -- [options]
 | `--watch` | Surveille le fichier projet et régénère le monde à chaque modification. |
 | `--autopilot` | Active le pilote automatique (rend la main dès que le joueur touche aux commandes). |
 | `--quality <low\|medium\|high>` | Finesse du rendu et des textures (défaut : celle du menu, `high` au départ). |
-| `--camera <chase\|hood\|bumper\|aerial>` | Caméra initiale (défaut : `chase`). |
+| `--camera <chase\|cockpit\|hood\|bumper\|aerial>` | Caméra initiale (défaut : `chase`). |
 | `--screenshot <sortie.png>` | Enregistre une capture PNG puis quitte. |
 | `--at <mètres>` | Place la voiture à cette distance du départ (avec `--screenshot`). |
 | `--time <secondes>` | Simule du pilotage automatique avant la capture (avec `--screenshot`). |
@@ -93,6 +93,7 @@ Les touches clavier sont repérées par leur position physique (ZQSD sur AZERTY 
 | Passer un rapport | `A` / `E` (`Q` / `E` en QWERTY) | `LB` / `RB` | — |
 | Boîte manuelle / auto | `T` | `X` / `□` (Ouest) | — |
 | Changer de caméra | `C` | `Y` / `△` (Nord) | `CAM` |
+| Regarder autour de soi | — | Stick droit | — |
 | Trajectoire au sol | `L` | Clic stick droit | — |
 | Replacer sur la route | `R` | `Select` / `Back` | `RESET` |
 | Couper / activer le son | `,` (`M` en QWERTY) | — | — |

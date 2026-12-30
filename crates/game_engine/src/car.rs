@@ -7,6 +7,7 @@
 
 use crate::Quality;
 use crate::camera::CameraRig;
+use crate::cockpit;
 use crate::mud::{MudCoat, MudMaterial};
 use crate::shape::{Shape, sample};
 use crate::stage::{Stage, Tick};
@@ -68,6 +69,18 @@ struct Lamps {
 /// Enveloppe de la voiture pour le fantôme du meilleur temps.
 pub fn ghost_mesh() -> Mesh {
     hull(true)
+}
+
+/// Tôles qui cachent le ciel à l'habitacle, en triangles.
+#[cfg(test)]
+pub fn shell() -> Vec<[Vec3; 3]> {
+    let mut out = Vec::new();
+    for mesh in [hull(false), cabin().0, trim()] {
+        let points = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+        let indices: Vec<usize> = mesh.indices().unwrap().iter().collect();
+        out.extend(indices.as_chunks::<3>().0.iter().map(|t| t.map(|i| Vec3::from(points[i]))));
+    }
+    out
 }
 
 macro_rules! parts {
@@ -278,7 +291,25 @@ fn spawn(
         NotShadowCaster,
         ChildOf(body),
     ));
-    for (id, mesh) in parts!("car_aero").into_iter().chain(parts!("car_cockpit")) {
+    let bytes = include_bytes!("../../world_gen/assets/models/car_cockpit.glb");
+    for (id, data) in world_gen::glb::load(bytes).expect("modèle de voiture invalide") {
+        let (keep, replaced) = cockpit::split(&data, id == MaterialId::Rubber);
+        for (part, outside) in [(keep, false), (replaced, true)] {
+            if part.indices.is_empty() {
+                continue;
+            }
+            let mut piece = commands.spawn((
+                Mesh3d(meshes.add(crate::assets::mesh(&part, false).0)),
+                MeshMaterial3d(finish.of(id)),
+                ChildOf(body),
+            ));
+            if outside {
+                piece.insert(cockpit::OutsideOnly);
+            }
+        }
+    }
+    cockpit::spawn(&mut commands, body, *quality, &mut meshes, &mut images, &mut materials);
+    for (id, mesh) in parts!("car_aero") {
         let material = if id == MaterialId::Water { head.clone() } else { finish.of(id) };
         commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), ChildOf(body)));
     }
@@ -545,7 +576,7 @@ fn hull(closed: bool) -> Mesh {
         })
         .collect();
     shape.grid(&deck, top_uv, |i, j| {
-        closed || j < 2 || !(-0.72..1.72).contains(&(0.5 * (zs[i] + zs[i + 1])))
+        closed || j < 1 || !(-0.72..1.72).contains(&(0.5 * (zs[i] + zs[i + 1])))
     });
 
     // Faces avant et arrière, bombées.
@@ -632,6 +663,8 @@ fn cabin() -> (Mesh, Mesh) {
         .collect();
     let is_glass = |i: usize, j: usize| {
         let side_window = matches!(zone[i], 3 | 5) && (2..6).contains(&j);
+        // Déflecteur devant la portière, là où le pare-brise laisse assez de hauteur.
+        let side_window = side_window || zone[i] == 1 && zs[i] > -0.60 && (2..6).contains(&j);
         let quarter = zone[i] == 7 && (2..5).contains(&j);
         let screen = matches!(zone[i], 1 | 9) && j >= 9;
         side_window || quarter || screen

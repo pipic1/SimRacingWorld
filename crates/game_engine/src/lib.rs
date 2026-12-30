@@ -5,6 +5,7 @@ mod audio;
 mod autopilot;
 mod camera;
 mod car;
+mod cockpit;
 mod collision;
 mod condition;
 mod dust;
@@ -117,7 +118,7 @@ pub fn run(options: Options) -> AppExit {
         stage::StagePlugin { autopilot: options.autopilot },
         camera::CameraPlugin { kind: options.camera },
         input::InputPlugin,
-        car::CarPlugin,
+        (car::CarPlugin, cockpit::CockpitPlugin),
         (marks::MarksPlugin, guide::GuidePlugin),
         ghost::GhostPlugin,
         audio::AudioPlugin { enabled: !shooting },

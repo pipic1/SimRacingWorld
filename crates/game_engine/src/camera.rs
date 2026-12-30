@@ -23,6 +23,8 @@ use track_core::SurfaceType;
 pub enum CameraKind {
     /// Poursuite dynamique.
     Chase,
+    /// Yeux du pilote, dans l'habitacle.
+    Cockpit,
     /// Au-dessus du capot.
     Hood,
     /// Pare-chocs avant.
@@ -42,6 +44,10 @@ pub struct CameraRig {
     last_car: Vec3,
     /// Azimut de visée imposé, au lieu de l'axe de la voiture.
     pub aim: Option<f32>,
+    /// Regard demandé au stick droit : gauche-droite et bas-haut, de −1 à 1.
+    pub look: Vec2,
+    /// Le même, amorti.
+    gaze: Vec2,
     /// Décentrage (m) et roulis (rad) du moment, ajoutés à la vue sans toucher à son amorti.
     lean: Vec2,
     /// Amplitude et horloge des secousses.
@@ -72,6 +78,7 @@ impl CameraKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Chase => "Poursuite",
+            Self::Cockpit => "Pilote",
             Self::Hood => "Capot",
             Self::Bumper => "Pare-chocs",
             Self::Aerial => "Aérienne",
@@ -88,6 +95,8 @@ impl CameraRig {
             snap: true,
             last_car: Vec3::ZERO,
             aim: None,
+            look: Vec2::ZERO,
+            gaze: Vec2::ZERO,
             lean: Vec2::ZERO,
             shake: 0.0,
             clock: 0.0,
@@ -109,7 +118,8 @@ impl CameraRig {
 
     pub fn next_kind(&mut self) {
         self.kind = match self.kind {
-            CameraKind::Chase => CameraKind::Hood,
+            CameraKind::Chase => CameraKind::Cockpit,
+            CameraKind::Cockpit => CameraKind::Hood,
             CameraKind::Hood => CameraKind::Bumper,
             CameraKind::Bumper => CameraKind::Aerial,
             CameraKind::Aerial => CameraKind::Chase,
@@ -150,6 +160,8 @@ impl CameraRig {
             SurfaceType::Grass => 0.8,
             SurfaceType::Gravel | SurfaceType::Dirt => 1.0,
         });
+        // Le regard suit le stick et revient de lui-même dans l'axe.
+        self.gaze = self.gaze.lerp(self.look.clamp_length_max(1.0), blend(7.0));
         self.shake = 0.01 * rough.sum::<f32>() / 4.0 * (speed / 40.0).min(1.0);
         self.clock = (self.clock + dt) % 1000.0;
 
@@ -157,11 +169,19 @@ impl CameraRig {
             + match self.kind {
                 CameraKind::Chase => 46.0 + 14.0 * (speed / 50.0).min(1.0),
                 CameraKind::Hood | CameraKind::Bumper => 54.0 + 8.0 * (speed / 50.0).min(1.0),
+                CameraKind::Cockpit => 68.0 + 5.0 * (speed / 50.0).min(1.0),
                 CameraKind::Aerial => 45.0,
             };
         self.fov += (target_fov.to_radians() - self.fov) * blend(4.0);
 
         self.transform = match self.kind {
+            CameraKind::Cockpit => {
+                // La tête encaisse les efforts et le regard cherche la corde.
+                let sway = vec3(-0.0022 * lateral, 0.0, 0.0);
+                let apex = Quat::from_rotation_y(-0.22 * car.steer_angle);
+                Transform::from_translation(pos + car.rot * (crate::cockpit::EYE + sway))
+                    .looking_to(car.rot * apex * vec3(0.0, -0.10, -1.0), up)
+            }
             CameraKind::Hood => Transform::from_translation(pos + car.rot * vec3(0.0, 0.60, -0.45))
                 .looking_to(fwd - 0.05 * up, up),
             CameraKind::Bumper => {
@@ -204,20 +224,41 @@ impl CameraRig {
 }
 
 impl CameraRig {
-    /// La vue à afficher : en poursuite, décentrée vers l'intérieur du virage, inclinée
-    /// et secouée.
-    fn view(&self) -> Transform {
+    /// La vue à afficher : le regard du pilote et, en poursuite, un décentrage vers
+    /// l'intérieur du virage, du roulis et des secousses.
+    fn view(&self, stage: &Stage) -> Transform {
         let mut view = self.transform;
-        if self.kind != CameraKind::Chase {
-            return view;
-        }
         let t = self.clock * std::f32::consts::TAU;
         let jolt = vec2(
             (t * 13.0).sin() + 0.6 * (t * 23.0).sin(),
             (t * 17.0).sin() + 0.6 * (t * 29.0).sin(),
         ) * (self.shake / 1.6);
-        view.translation += view.right() * (self.lean.x + jolt.x) + view.up() * jolt.y;
-        view.rotate_local_z(self.lean.y);
+        let Vec2 { x, y } = self.gaze;
+        match self.kind {
+            CameraKind::Chase => {
+                view.translation += view.right() * (self.lean.x + jolt.x) + view.up() * jolt.y;
+                view.rotate_local_z(self.lean.y);
+                if self.gaze.length() > 1e-3 {
+                    // Tour complet de la voiture, un peu de plongée vers le haut.
+                    let center = self.last_car + Vec3::Y * 0.5;
+                    let turn = Quat::from_rotation_y(-x * 3.0);
+                    let arm = turn * (view.translation - center);
+                    let side = Vec3::Y.cross(arm).normalize_or(Vec3::X);
+                    let rise = Quat::from_axis_angle(side, (-0.75 * y).clamp(-0.75, 0.16));
+                    view.translation = center + rise * arm;
+                    let ground = stage.world.ground(view.translation.x, view.translation.z).height;
+                    view.translation.y = view.translation.y.max(ground + 0.5);
+                    view.rotation = rise * turn * view.rotation;
+                }
+            }
+            CameraKind::Cockpit | CameraKind::Hood | CameraKind::Bumper => {
+                // La tête tourne avant de se lever : l'horizon ne bascule pas.
+                view.rotate_local_y(-x * if self.kind == CameraKind::Cockpit { 2.0 } else { 3.0 });
+                view.rotate_local_x(0.6 * y);
+                view.translation += view.up() * (0.35 * jolt.y);
+            }
+            CameraKind::Aerial => {}
+        }
         view
     }
 }
@@ -307,8 +348,39 @@ fn follow(
     }
     rig.update(time.delta_secs(), &stage);
     let (mut transform, mut projection) = camera.into_inner();
-    *transform = rig.view();
+    *transform = rig.view(&stage);
     if let Projection::Perspective(p) = projection.as_mut() {
         p.fov = rig.fov;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn right_stick_turns_the_view_and_releases_it() {
+        let project = track_core::demo_project();
+        let world = Arc::new(world_gen::generate(&project).unwrap());
+        let stage = Stage::new(world, &project);
+        for kind in [CameraKind::Chase, CameraKind::Cockpit, CameraKind::Hood, CameraKind::Bumper] {
+            let mut rig = CameraRig::new(kind);
+            let mut settle = |look: Vec2| {
+                rig.look = look;
+                (0..240).for_each(|_| rig.update(1.0 / 60.0, &stage));
+                rig.view(&stage).rotation
+            };
+            let ahead = settle(Vec2::ZERO);
+            let right = settle(Vec2::X);
+            assert!(ahead.angle_between(right) > 1.2, "{kind:?} ne tourne pas");
+            let up = settle(Vec2::Y);
+            assert!(ahead.angle_between(up) > 0.3, "{kind:?} ne se lève pas");
+            assert!(ahead.angle_between(settle(Vec2::ZERO)) < 0.05, "{kind:?} ne revient pas");
+            // Stick à droite en vue embarquée : on regarde à droite.
+            if kind != CameraKind::Chase {
+                assert!((right * Vec3::NEG_Z).dot(ahead * Vec3::X) > 0.0);
+            }
+        }
     }
 }

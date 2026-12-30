@@ -313,9 +313,8 @@ impl Deck<'_> {
             }
             Action::Camera => {
                 if dir < 0 {
-                    // Quatre vues : trois pas en avant valent un pas en arrière.
-                    self.rig.next_kind();
-                    self.rig.next_kind();
+                    // Cinq vues : quatre pas en avant valent un pas en arrière.
+                    (0..3).for_each(|_| self.rig.next_kind());
                 }
                 self.rig.next_kind();
             }

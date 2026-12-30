@@ -200,7 +200,13 @@ fn read(
     let mut brake = held(Act::Brake, Some(KeyCode::ArrowDown));
     let mut handbrake = keys.pressed(settings.key(Act::Handbrake));
 
+    let mut look = Vec2::ZERO;
     for pad in &pads {
+        // Stick droit : regarder autour de soi.
+        let stick = pad.right_stick();
+        let far = stick.length();
+        let reach = ((far - settings.deadzone) / (1.0 - settings.deadzone)).clamp(0.0, 1.0);
+        look += stick.normalize_or_zero() * reach.powf(1.3);
         let get = |act| settings.pad(act).and_then(|b| pad.get(b)).unwrap_or(0.0);
         let x = pad.left_stick().x;
         // Zone morte puis réponse progressive autour du centre.
@@ -215,6 +221,7 @@ fn read(
         brake = brake.max(get(Act::Brake));
         handbrake |= get(Act::Handbrake) > 0.5;
     }
+    rig.look = look;
     let tap = |act: Act| {
         keys.just_pressed(settings.key(act))
             || settings.pad(act).is_some_and(|b| pads.iter().any(|p| p.just_pressed(b)))

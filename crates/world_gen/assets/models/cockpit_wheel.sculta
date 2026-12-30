@@ -1,0 +1,46 @@
+# Volant de rallye et mains gantees, centres sur l'axe ; -Y regarde le pilote.
+# Matieres : rubber = suedine, straw = carbone, white_paint = plastique teinte, metal = metal.
+_R = 0.170
+def low_flat(z) = z if z > -0.128 else -0.128 + 0.16*(z + 0.128)
+rim = sweep(circle2d(0.0162, segs=18), [(_R*cos(i*pi/45), 0, low_flat(_R*sin(i*pi/45))) for i in range(90)], closed=true) | mat("rubber+rim", color=(0.115, 0.115, 0.12))
+band = sweep(circle2d(0.0172, segs=20), [(_R*sin((i - 5)*pi/220), 0, _R*cos((i - 5)*pi/220)) for i in range(11)]) | mat("rubber+band", color=(0.60, 0.46, 0.25))
+stitch = union([box(0.0014, 0.0030, 0.0060) | rot(0, 35, 0) | move(0, -0.0085, -(_R - 0.0142)) | rot(0, a, 0) for a in range(60, 301, 5)]) | mat("white_paint+stitch", color=(0.42, 0.38, 0.30))
+
+# Moyeu : platine noire a trois branches, percee et vissee
+_hub = fillet2d([(-0.158, 0.020, 0.004), (-0.100, 0.034, 0.02), (-0.052, 0.050, 0.02), (0.052, 0.050, 0.02), (0.100, 0.034, 0.02), (0.158, 0.020, 0.004), (0.160, -0.016, 0.004), (0.088, -0.030, 0.03), (0.052, -0.070, 0.03), (0.046, -0.131, 0.004), (-0.046, -0.131, 0.004), (-0.052, -0.070, 0.03), (-0.088, -0.030, 0.03), (-0.160, -0.016, 0.004)], segs=6)
+_slots = [circle2d(0.0085, at=(s*0.072, -0.012), segs=20) for s in [-1, 1]] + [slot2d(0.040, 0.013, at=(0, -0.100), segs=12)]
+hub = extrude2d(_hub, -0.004, 0.003, holes=_slots, plane="xz") | mat("metal+hub", color=(0.085, 0.085, 0.092))
+boss = union([pipe(0.027, 0.0165, 0.014, segs=36) | rot(90, 0, 0) | move(0, -0.004, 0), pipe(0.036, 0.029, 0.005, segs=36) | rot(90, 0, 0) | move(0, -0.004, 0), cyl(0.017, 0.006, segs=28, axis="y", at=(0, 0.002, 0))]) | mat("metal+boss", color=(0.11, 0.11, 0.12))
+gold = union([pipe(0.0465, 0.037, 0.020, segs=40) | rot(90, 0, 0) | move(0, 0.022, 0.0), torus(0.047, 0.004, segs=40, rings=8) | rot(90, 0, 0) | move(0, 0.012, 0)]) | mat("metal+gold", color=(0.72, 0.50, 0.14))
+shaft = cyl(0.024, 0.100, segs=24, axis="y", at=(0, 0.060, 0)) | mat("metal+shaft", color=(0.16, 0.16, 0.17))
+_bolt = cyl(0.0042, 0.0045, segs=6, axis="y") 
+bolts = union([_bolt | move(0.0405*cos(a), -0.0055, 0.0405*sin(a)) for a in [pi/6 + k*pi/3 for k in range(6)]] + [_bolt | move(x, -0.0055, z) for (x, z) in [(-0.146, 0.002), (0.146, 0.002), (-0.032, -0.120), (0.032, -0.120)]]) | mat("metal+bolt", color=(0.50, 0.51, 0.53))
+
+# Boitiers de boutons
+_pod = fillet2d([(-0.030, -0.017, 0.010), (0.030, -0.017, 0.010), (0.034, 0.019, 0.012), (-0.034, 0.019, 0.012)], segs=5)
+pods = union([extrude2d(_pod, -0.016, -0.002, plane="xz") | rot(0, -s*12, 0) | move(s*0.092, 0, 0.030) for s in [-1, 1]]) | mat("straw+pod", color=(0.13, 0.13, 0.14))
+_btn = cyl(0.0088, 0.012, segs=22, axis="y") | bevel("sharp", 0.0022, segs=2)
+def ring(x, z, r) = torus(r, 0.0018, segs=22, rings=6) | rot(90, 0, 0) | move(x, -0.0165, z)
+green = _btn | move(-0.108, -0.018, 0.034) | mat("white_paint+green", color=(0.38, 0.62, 0.10))
+red = _btn | move(0.108, -0.018, 0.034) | mat("white_paint+red", color=(0.72, 0.05, 0.04))
+teal = _btn | scale(0.8, 1, 0.8) | move(-0.080, -0.017, 0.030) | mat("white_paint+teal", color=(0.05, 0.33, 0.33))
+grey = _btn | scale(0.8, 1, 0.8) | move(0.080, -0.017, 0.030) | mat("white_paint+grey", color=(0.22, 0.22, 0.24))
+low = union([_btn | scale(0.72, 1, 0.72) | move(s*0.105, -0.007, -0.004) for s in [-1, 1]]) | mat("white_paint+low", color=(0.07, 0.20, 0.13))
+rings = union([ring(s*0.108, 0.034, 0.0104) for s in [-1, 1]] + [ring(s*0.080, 0.030, 0.0086) for s in [-1, 1]]) | mat("metal+ring", color=(0.45, 0.46, 0.48))
+ink = union([text3d(t[0], height=0.0060, depth=0.0010) | rot(90, 0, 0) | move(t[1], -0.0163, t[2]) for t in [("RADIO", -0.100, 0.0165), ("PIT", 0.100, 0.0165)]]) | mat("white_paint+ink", color=(0.72, 0.72, 0.70))
+paddles = union([extrude2d(fillet2d([(s*0.050, 0.004, 0.006), (s*0.128, 0.040, 0.012), (s*0.142, 0.085, 0.010), (s*0.112, 0.082, 0.012), (s*0.050, 0.030, 0.006)], segs=4), 0.026, 0.030, plane="xz") for s in [-1, 1]]) | mat("straw+paddle", color=(0.16, 0.16, 0.17))
+
+# Mains gantees : paume, dos, quatre doigts replies et pouce sur la branche
+def finger(k) = tube([(0.185, -0.026, 0.030 - 0.0215*k), (0.168, -0.034, 0.030 - 0.0215*k), (0.148, -0.027, 0.029 - 0.0210*k), (0.142, -0.008, 0.028 - 0.0210*k), (0.150, 0.010, 0.028 - 0.0210*k)], r=0.0108 - 0.0006*k, segs=12)
+_palm = ellipsoid(0.024, 0.030, 0.050, segs=22) | move(0.194, -0.004, -0.004)
+_wrist = tube([(0.198, -0.010, -0.030), (0.206, -0.030, -0.068)], r=0.026, segs=16)
+_thumb = tube([(0.190, -0.024, 0.030), (0.164, -0.034, 0.046), (0.138, -0.026, 0.050)], r=0.0118, segs=12)
+_hand = smooth_add(smooth_add(smooth_add(_palm, _wrist, 0.012, 0.0045), union([finger(k) for k in range(4)]), 0.004, 0.0030), _thumb, 0.008, 0.0035)
+def place(m) = m | rot(0, 14, 0)
+_r = place(_hand)
+glove_right = _r | mat("rubber+glove", color=(0.135, 0.135, 0.145))
+glove_left = _r | mirror("x") | mat("rubber+glove", color=(0.135, 0.135, 0.145))
+_k = place(union([ellipsoid(0.0095, 0.0060, 0.0078, segs=12) | move(0.178, -0.0445, 0.030 - 0.0215*k) for k in range(4)]))
+guards = union([_k, _k | mirror("x")]) | mat("rubber+guard", color=(0.62, 0.45, 0.13))
+_c = place(tube([(0.2040, -0.0240, -0.058), (0.2065, -0.0310, -0.072)], r=0.0295, segs=22))
+cuffs = union([_c, _c | mirror("x")]) | mat("rubber+cuff", color=(0.55, 0.40, 0.12))
