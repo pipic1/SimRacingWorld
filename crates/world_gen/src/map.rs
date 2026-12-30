@@ -3,6 +3,7 @@
 use crate::geom::{Polygon, V2, dist2, lerp, smoothstep};
 use crate::path::{Node, Path, Section};
 use crate::relief::{Lake, Relief};
+use crate::survey::Survey;
 use crate::terrain::LandCover;
 use track_core::{BuildingKind, FeatureKind, LeafKind, RoofKind, SurfaceType, TrackProject};
 
@@ -49,6 +50,7 @@ impl MapData {
     pub fn new(project: &TrackProject) -> Self {
         let proj = project.projection();
         let mut m = Self::default();
+        m.cover.survey = project.imagery.as_ref().and_then(Survey::read);
         for f in &project.features {
             let pts: Vec<V2> = f.geometry.iter().map(|p| proj.to_local(*p)).collect();
             if pts.len() < f.kind.min_points() || pts.iter().flatten().any(|v| !v.is_finite()) {

@@ -66,10 +66,18 @@ pub fn build(barriers: &mut Barriers, relief: &Relief, map: &MapData) {
             .and_then(|p| barriers.site.ground.terrain(p[0], p[1]))
             .is_some_and(|g| g.height > 1700.0);
         let kind = if high { Edge::Wall } else { kind };
+        // Sur une photo, les arbres des limites se voient : la lecture les plante elle-même.
+        let photographed = points.first().is_some_and(|p| map.cover.seen(*p).is_some());
+        let kind = match kind {
+            Edge::Ash if photographed => continue,
+            Edge::Both if photographed => Edge::Wall,
+            k => k,
+        };
         for run in runs(barriers, relief, map, &climate, &line, &points, kind != Edge::Wall) {
             if kind != Edge::Ash {
                 let height = 0.72 + 0.25 * hash2(seed ^ 0xB1, run[0].p[0] as i32, 0);
                 barriers.field_wall(&run, height);
+                cairn(barriers, run[0].p, seed);
             }
             if kind != Edge::Wall {
                 ashes(barriers, &run, seed, kind == Edge::Both);
@@ -161,7 +169,7 @@ fn runs(
             clear
                 && g.height < top
                 && slope[0].hypot(slope[1]) < if bank { 0.45 } else { 0.60 }
-                && climate.forest(p, g.height, slope, 6.0) < 0.2
+                && map.cover.woods(climate, p, g.height, slope, 6.0) < 0.2
         });
         match ground {
             Some(g) => out.last_mut().expect("non vide").push(Post { p, y: g.height }),
@@ -170,6 +178,28 @@ fn runs(
     }
     out.retain(|r| r.len() >= 5);
     out
+}
+
+/// Tas d'épierrement, au bout d'un muret sur trois : les cailloux sortis du champ.
+fn cairn(barriers: &mut Barriers, at: V2, seed: u64) {
+    let r = |k: u64| hash2(seed ^ k, (at[0] * 4.0) as i32, (at[1] * 4.0) as i32);
+    if r(0xCA) > 0.34 {
+        return;
+    }
+    let count = 9 + (12.0 * r(0xCB)) as u64;
+    for k in 0..count {
+        let (a, d) = (r(0x100 + k) * TAU, 1.5 * r(0x200 + k).sqrt());
+        let p = [at[0] + a.cos() * d, at[1] + a.sin() * d];
+        let Some(g) = barriers.site.ground.terrain(p[0], p[1]) else { continue };
+        if barriers.site.main_outside(p) < 3.0 || barriers.site.road_outside(p) < 1.0 {
+            continue;
+        }
+        let model = if r(0x300 + k) < 0.5 { "rock_a" } else { "rock_b" };
+        let pile = 0.35 * (1.0 - d / 1.5);
+        let pos = [p[0], g.height - 0.08 + pile, p[1]];
+        let scale = 0.35 + 0.5 * r(0x400 + k);
+        barriers.plants.push(Placement { model, pos, yaw: r(0x500 + k) * TAU, scale });
+    }
 }
 
 /// Alignement de frênes, têtards et grands sujets mêlés, les pieds dans les buissons.

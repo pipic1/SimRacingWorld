@@ -75,7 +75,9 @@ fn hedge(seed: u64, cards: usize) -> Parts {
     for k in 0..slices {
         let x = |k: usize| -1.05 + 2.1 * k as f32 / slices as f32;
         let (near, far) = (ring(shapes[k]), ring(shapes[k + 1]));
-        let (u0, u1) = if k % 2 == 0 { (0.38, 0.62) } else { (0.62, 0.38) };
+        // Un morceau de feuillage différent, dans un sens ou l'autre, à chaque tranche.
+        let from = rng.range(0.30, 0.44);
+        let (u0, u1) = if rng.unit() < 0.5 { (from, from + 0.26) } else { (from + 0.26, from) };
         for i in 0..6 {
             let n = |r: &[V2; 7]| {
                 let (a, b) = (r[i], r[i + 1]);
@@ -105,7 +107,7 @@ fn hedge(seed: u64, cards: usize) -> Parts {
         // Flancs, dessus, puis quelques pousses qui dépassent de la silhouette.
         let place = k % 4;
         let size = if place == 3 { rng.range(0.45, 0.75) } else { rng.range(0.7, 1.15) };
-        let spin = rng.range(-0.6, 0.6);
+        let spin = rng.range(-1.2, 1.2);
         let (p, n) = match place {
             0 => ([x, rng.range(0.3, h * 0.85), w], [0.0, 0.35, 1.0]),
             1 => ([x, rng.range(0.3, h * 0.85), -w], [0.0, 0.35, -1.0]),
@@ -400,7 +402,7 @@ pub fn library(span: f32) -> Vec<Model> {
     }
     let lods = vec![(30.0, trees::fern(320, 7, 0.85)), (75.0, trees::fern(320, 4, 0.9))];
     out.push(model("fern", lods, None, 1.0));
-    for (name, seed) in [("hedge_a", 320), ("hedge_b", 321)] {
+    for (name, seed) in [("hedge_a", 320), ("hedge_b", 321), ("hedge_c", 322), ("hedge_d", 323)] {
         let lods = vec![(45.0, hedge(seed, 28)), (130.0, hedge(seed, 10)), (450.0, hedge(seed, 0))];
         out.push(model(name, lods, None, 0.75));
     }

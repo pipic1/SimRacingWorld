@@ -504,3 +504,48 @@ fn fields_are_bounded_by_walls_and_ash_trees() {
     high.heights.iter_mut().for_each(|h| *h += 1600.0);
     assert_eq!(count(&p, "ash"), 0, "frênes en haute montagne");
 }
+
+/// Photo synthétique : bois grumeleux au nord, chaume à l'est, pré ailleurs, une haie.
+fn photographed() -> TrackProject {
+    let mut p = at("photo", &[[-150.0, 0.0], [0.0, 3.0], [150.0, 0.0]], false);
+    p.biome.forest_density = 0.5;
+    let (n, half) = (800u32, 400.0f32);
+    let img = image::RgbImage::from_fn(n, n, |i, j| {
+        let (x, z) = (i as f32 - half, j as f32 - half);
+        let lump = ((x * 0.9).sin() * (z * 0.8).cos() * 22.0) as i32;
+        let tree = [38 + lump, 58 + lump, 44 + lump].map(|v| v.max(8) as u8);
+        image::Rgb(match () {
+            _ if z < -40.0 => tree,
+            _ if (60.0..66.0).contains(&z) && x < 0.0 => tree,
+            _ if x > 20.0 && z > 15.0 => [186, 168, 140],
+            _ => [120, 142, 96],
+        })
+    });
+    let mut jpeg = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+    p.imagery =
+        Some(AerialImagery { min: [-half; 2], size: [2.0 * half; 2], dimensions: [n; 2], jpeg });
+    p
+}
+
+#[test]
+fn aerial_photo_places_woods_hedges_and_bales() {
+    let w = generate(&photographed()).unwrap();
+    let count = |tall: bool, name: &str, inside: &dyn Fn(f32, f32) -> bool| -> usize {
+        let of = |b: &&InstanceBatch| {
+            let a = &w.archetypes[b.archetype];
+            a.name.starts_with(name) && (!tall || a.radius > 5.0)
+        };
+        let all = w.batches.iter().filter(of).flat_map(|b| &b.instances);
+        all.filter(|i| inside(i.pos[0], i.pos[2])).count()
+    };
+    let wood = count(true, "", &|x, z| x.abs() < 150.0 && (-150.0..-50.0).contains(&z));
+    let meadow = count(true, "", &|x, z| (-150.0..0.0).contains(&x) && (80.0..180.0).contains(&z));
+    let hedge = count(false, "", &|x, z| (-150.0..0.0).contains(&x) && (58.0..68.0).contains(&z));
+    assert!(wood > 700, "bois clairsemé : {wood}");
+    assert!(meadow < 12, "arbres dans le pré : {meadow}");
+    assert!(hedge > 12, "haie absente : {hedge}");
+    let stubble = |x: f32, z: f32| x > 20.0 && z > 15.0;
+    assert!(count(false, "hay_bale", &stubble) > 15, "bottes absentes");
+    assert_eq!(count(false, "hay_bale", &|x, z| !stubble(x, z) && z > 25.0), 0);
+}

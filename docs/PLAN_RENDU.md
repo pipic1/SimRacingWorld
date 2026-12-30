@@ -138,6 +138,14 @@ cargo run --release -p game_engine --locked -- --project examples\alpes.rallypro
 - **Bosses** (`dents.rs`) : usure de départ, puis un enfoncement par choc au-dessus de 2 m/s.
 - **Bocage** (`parcels.rs`) : murets et haies de frênes en limite de parcelle. À partir de 25 haies
   ou murs relevés par OpenStreetMap, ou avec une photo aérienne, rien n'est inventé.
+- **Lecture de la photo aérienne** (`survey.rs`) : arbres, haies et chaumes repérés sur l'orthophoto
+  du projet. Elle prime sur les bois supposés ; les bottes, elles, sont semées dans les chaumes. La
+  photo est importée jusqu'à 3072 px : un projet plus ancien gagne à être réimporté.
+- **Forêts** (`flora.rs`) : lisières basses et fournies, fûts élancés au cœur, étage bas d'aubépines,
+  de noisetiers, de perches, de blocs et de bois mort à moins de 48 m de la route.
+- **Variété** (`flora::quirks`) : inclinaison et étirement propres à chaque objet posé.
+- **Exposition** (`exposure.rs`) : l'image s'éclaircit sous les arbres, en une à deux secondes.
+- **Affichage** (`HudLevel`) : complet, léger, minimal, masqué ; `H` ou croix haut en jeu.
 - **Ciel visible** (`openness.rs`) : carte calculée au chargement, qui assombrit l'ambiance au sol.
 - **Vernis** (`clearcoat`) : à ne pas remettre sans contrôle, il délavait la livrée et le carbone.
 - **À mesurer sur une vraie carte graphique** : coût du rétroviseur, de la poussière et des cailloux.

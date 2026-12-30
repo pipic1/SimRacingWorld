@@ -173,6 +173,8 @@ pub fn build(closed: bool) -> (TrackProject, World) {
             center: [0.0, 0.0, side * 130.0],
             instances: (0..30)
                 .map(|i| Instance {
+                    lean: [0.0; 2],
+                    stretch: [1.0; 3],
                     pos: [i as f32 * 8.0 - 120.0, 0.0, side * (90.0 + (i % 5) as f32)],
                     yaw: i as f32,
                     scale: 0.8 + 0.01 * i as f32,

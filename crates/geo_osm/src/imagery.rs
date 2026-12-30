@@ -18,8 +18,10 @@ pub const WORLD_ORTHO_ATTRIBUTION: &str =
 
 /// Marge autour du tracé, en mètres.
 pub const MARGIN_M: f32 = 350.0;
-const MAX_TILES: usize = 64;
-const MAX_DIM: u32 = 2048;
+// Une haie fait quatre à huit mètres : la photo doit rester sous deux mètres par pixel pour que
+// le jeu la lise, sur une spéciale de plusieurs kilomètres.
+const MAX_TILES: usize = 144;
+const MAX_DIM: u32 = 3072;
 const JPEG_QUALITY: u8 = 82;
 const MIN_ZOOM: u8 = 13;
 const MAX_ZOOM: u8 = 18;
@@ -55,7 +57,7 @@ pub fn fetch_imagery(
         let last = [tile(b[0] + 1.0), tile(b[1] + 1.0)];
         let (cols, rows) = ((last[0] - first[0] + 1) as usize, (last[1] - first[1] + 1) as usize);
         let px_m = w_m as f64 / (b[0] - a[0]).max(1e-9);
-        // Environ 0,35 à 1,2 m/px suffit largement pour la texture 2048 px.
+        // Environ 0,35 à 1,2 m/px suffit largement pour la texture.
         let too_fine = px_m < 0.35;
         if zoom <= MIN_ZOOM || (cols * rows <= MAX_TILES && !too_fine) {
             break (first, cols, rows);

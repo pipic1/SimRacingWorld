@@ -49,7 +49,7 @@ pub fn decode(imagery: &AerialImagery, max_size: u32) -> Option<DecodedAerial> {
     })
 }
 
-fn light(c: V3) -> f32 {
+pub fn light(c: V3) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
@@ -104,7 +104,7 @@ fn albedo(pixels: &mut [u8], width: usize, radius: usize) {
 }
 
 /// Moyenne glissante séparable, bords prolongés.
-fn blur(source: &[V3], width: usize, radius: usize) -> Vec<V3> {
+pub fn blur(source: &[V3], width: usize, radius: usize) -> Vec<V3> {
     let run = |line: &mut dyn Iterator<Item = V3>, n: usize| -> Vec<V3> {
         let mut sums = Vec::with_capacity(n + 1);
         let mut sum = [0.0f64; 3];

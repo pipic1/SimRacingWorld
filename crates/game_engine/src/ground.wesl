@@ -309,7 +309,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         ground = blend(ground, layer, presence(rock, ragged, layer.height, softness));
     }
     if field > 0.02 {
-        let layer = flat_layer(FIELD, 5.0, spot);
+        var layer = flat_layer(FIELD, 5.0, spot);
+        // Culture : chaume doré, blé vert ou terre labourée.
+        layer.color *= in.color.rgb;
         ground = blend(ground, layer, presence(field, 0.6 * ragged, layer.height, softness));
     }
     if snow > 0.02 {
@@ -341,12 +343,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         var turf = grass;
         turf.color /= vec3(0.058, 0.08, 0.021);
         grain = blend(turf, grain, coarse);
+        if field > 0.02 {
+            var stubble = flat_layer(FIELD, 5.0, spot);
+            stubble.color /= vec3(0.135, 0.088, 0.048);
+            grain = blend(grain, stubble, smoothstep(0.35, 0.65, field));
+        }
         let tone = clamp(luminance(grain.color), 0.25, 2.4);
         let close = 1.0 - smoothstep(25.0, 260.0, distance);
         // Tout près, un peu de la couleur propre de la texture évite l'aplat.
         let hue = clamp(grain.color / max(luminance(grain.color), 0.05), vec3(0.6), vec3(1.6));
         var painted = seen * mix(1.0, tone, mix(0.35, 0.95, close)) * mix(vec3(1.0), hue, 0.35 * close);
         painted *= 1.0 + 0.1 * patchy;
+        // Chaume : blond pâle, que la correction de la photo pousserait vers l'orange.
+        let blond = smoothstep(0.35, 0.65, field) * smoothstep(-0.02, 0.06, (seen.r - seen.g) / max(light, 0.01));
+        painted = mix(painted, vec3(1.24, 1.0, 0.60) * 1.45 * luminance(painted), 0.8 * blond);
         // Bord de route : la photo y montre souvent la chaussée réelle, seul le vert compte.
         if along_road {
             cover *= (1.0 - coarse) * smoothstep(0.4, 1.4, abs(in.uv.x + 40.0) - in.uv.y);

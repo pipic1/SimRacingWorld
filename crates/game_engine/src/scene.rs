@@ -436,11 +436,7 @@ fn refresh_flora(
         let group =
             commands.spawn((Transform::default(), Visibility::default(), ChildOf(root))).id();
         for (model, i) in &cell.instances {
-            let at = Transform {
-                translation: i.pos.into(),
-                rotation: Quat::from_rotation_y(i.yaw),
-                scale: Vec3::splat(i.scale),
-            };
+            let at = crate::assets::pose(i);
             for (skin, part) in &models[*model] {
                 skin.dress(&mut commands.spawn((part.clone(), at, ChildOf(group))));
             }

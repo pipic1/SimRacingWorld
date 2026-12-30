@@ -6,9 +6,10 @@ use crate::geom::{
 };
 use crate::ground::{GridVertex, Leaf, TILE, edge_vertex, leaf_at, leaf_table};
 use crate::landscape::{Climate, GRASS, GRAVEL, ROCK, SNOW};
-use crate::noise::fbm;
+use crate::noise::{fbm, hash2};
 use crate::path::Path;
 use crate::relief::{Buffers, Relief};
+use crate::survey::{Seen, Survey};
 use crate::{CHUNK_SIZE, GroundPatch, MaterialId, PhysicsClass};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
@@ -22,6 +23,66 @@ pub struct LandCover {
     pub forests: Vec<Polygon>,
     pub residential: Vec<Polygon>,
     pub parkings: Vec<Polygon>,
+    /// Lecture de la photo aérienne, qui prime sur les bois supposés.
+    pub survey: Option<Survey>,
+}
+
+/// Ce qui pousse dans un champ.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Crop {
+    /// Moissonné : chaume doré et bottes de paille.
+    Stubble,
+    Green,
+    Ploughed,
+}
+
+impl Crop {
+    /// Facteur appliqué à la texture de terre labourée.
+    fn tint(self) -> V3 {
+        match self {
+            Crop::Stubble => [2.1, 2.5, 2.3],
+            Crop::Green => [0.62, 1.55, 0.80],
+            Crop::Ploughed => [1.0; 3],
+        }
+    }
+}
+
+impl LandCover {
+    pub fn seen(&self, p: V2) -> Option<Seen> {
+        self.survey.as_ref().and_then(|s| s.at(p))
+    }
+
+    /// Part boisée hors des bois de la carte : lue sur la photo, sinon supposée par le climat.
+    pub fn woods(&self, climate: &Climate, p: V2, h: f32, gradient: V2, grain: f32) -> f32 {
+        match self.seen(p) {
+            Some(seen) => smoothstep(0.35, 0.55, seen.wood),
+            None => climate.forest(p, h, gradient, grain),
+        }
+    }
+
+    /// Chaume visible sur la photo. L'herbe rase d'altitude et les pentes nues, blondes elles
+    /// aussi, n'en sont pas.
+    fn harvested(&self, p: V2, h: f32, gradient: V2) -> f32 {
+        if h > 1350.0 || gradient[0].hypot(gradient[1]) > 0.3 {
+            return 0.0;
+        }
+        self.seen(p).map_or(0.0, |s| s.straw)
+    }
+
+    pub fn crop(&self, p: V2, h: f32, gradient: V2) -> Option<Crop> {
+        if self.harvested(p, h, gradient) > 0.5 {
+            return Some(Crop::Stubble);
+        }
+        let k = self.fields.iter().position(|f| f.near(p, 0.0) && f.sdf(p) < 0.0)?;
+        if self.seen(p).is_some() {
+            return Some(Crop::Green);
+        }
+        Some(match hash2(0xC809, k as i32, self.fields[k].ring[0][0] as i32) {
+            v if v < 0.45 => Crop::Stubble,
+            v if v < 0.8 => Crop::Green,
+            _ => Crop::Ploughed,
+        })
+    }
 }
 
 pub fn nearby(polys: &[Polygon], min: V2, margin: f32) -> Vec<&Polygon> {
@@ -140,6 +201,7 @@ pub fn build(relief: &Relief, cover: &LandCover) -> Vec<Leaf> {
             }
             let soil = Soil {
                 climate: Climate::new(relief.project),
+                cover,
                 fields: nearby(&cover.fields, min, 30.0),
                 forests: nearby(&cover.forests, min, 30.0),
                 line: line
@@ -166,6 +228,7 @@ pub fn build(relief: &Relief, cover: &LandCover) -> Vec<Leaf> {
 /// Ce qui décide du sol d'une case.
 struct Soil<'a> {
     climate: Climate,
+    cover: &'a LandCover,
     fields: Vec<&'a Polygon>,
     forests: Vec<&'a Polygon>,
     /// Points de la spéciale proches et portée des arbres posés.
@@ -204,7 +267,11 @@ fn leaf(relief: &Relief, soil: &Soil, min: V2, cell: f32, n: usize, buf: &mut Bu
             } else {
                 0.0
             };
-            let c = soil.climate.cover(p, h, g, hollow, cell);
+            let mut c = soil.climate.cover(p, h, g, hollow, cell);
+            if soil.cover.survey.is_some() {
+                c.forest = soil.cover.woods(&soil.climate, p, h, g, cell);
+            }
+            let straw = 8.0 * (soil.cover.harvested(p, h, g) - 0.5);
             // Au bord de la route, une pente raide est un pan de cailloux puis de roche ;
             // plus loin, les versants gardent leur herbe et leurs bois.
             let near = 1.0 - smoothstep(15.0, 50.0, s.outside);
@@ -216,7 +283,7 @@ fn leaf(relief: &Relief, soil: &Soil, min: V2, cell: f32, n: usize, buf: &mut Bu
             let away = soil.line.iter().map(|q| dist2(p, *q)).fold(f32::MAX, f32::min);
             let far = smoothstep(soil.reach - 170.0, soil.reach - 20.0, away);
             let land = [
-                if soil.fields.is_empty() { -24.0 } else { depth(&soil.fields, p).min(clear) },
+                depth(&soil.fields, p).max(straw).min(clear),
                 (c.snow - 0.5).min(edge),
                 bank.max(c.rock - 0.5).min(edge),
                 (c.scree - 0.55 + 0.12 * rough).max(loose).min(edge),
@@ -389,11 +456,17 @@ pub fn patches(relief: &Relief, cover: &LandCover, leaves: &[Leaf]) -> Vec<Groun
                     let [_, _, rock, _, grass] = tint.land(p, v, leaf.cell);
                     out.positions.push(std::array::from_fn(|a| p[a] - origin[a]));
                     out.normals.push(v.n);
-                    out.tints.push([grass[0], grass[1], grass[2], lerp(rock[1], 1.0, v.cut)]);
                     let [field, others @ ..] = v.land;
+                    let sown = (0.5 + 0.25 * field).clamp(0.0, 1.0);
+                    let q = [p[0], p[2]];
+                    let up = v.n[1].max(0.05);
+                    let slope = [-v.n[0] / up, -v.n[2] / up];
+                    let crop = if sown > 0.0 { cover.crop(q, p[1], slope) } else { None };
+                    let c = crop.map_or(grass, Crop::tint);
+                    out.tints.push([c[0], c[1], c[2], lerp(rock[1], 1.0, v.cut)]);
                     let [snow, rock, scree] = others.map(|w| (0.5 + w).clamp(0.0, 1.0));
                     // Lisière des cultures nette à un ou deux mètres près.
-                    out.weights.push([(0.5 + 0.25 * field).clamp(0.0, 1.0), snow, rock, scree]);
+                    out.weights.push([sown, snow, rock, scree]);
                 }
                 for j in 0..leaf.n {
                     for i in 0..leaf.n {

@@ -391,6 +391,57 @@ fn specimens() -> Vec<Specimen> {
             },
             253,
         ),
+        // Aubépine : petit arbre dense et trapu des haies et des lisières.
+        c(
+            "hawthorn",
+            Crown {
+                height: 4.6,
+                axes: [1.9, 1.75],
+                lobes: 9,
+                lobe: 0.5,
+                fork: 0.24,
+                cards: 260,
+                size: 0.85,
+                droop: 0.3,
+                leaf: (LEAVES, foliage::LOBED),
+                tint: [0.82, 0.92, 0.78],
+                ..oak
+            },
+            261,
+        ),
+        // Noisetier : gerbe large et claire, presque sans tronc.
+        c(
+            "hazel",
+            Crown {
+                height: 5.4,
+                axes: [2.4, 2.3],
+                lobes: 10,
+                lobe: 0.46,
+                fork: 0.13,
+                cards: 270,
+                size: 1.05,
+                droop: 0.35,
+                tint: [1.18, 1.16, 0.88],
+                ..beech
+            },
+            262,
+        ),
+        // Vieux chêne au houppier étalé.
+        c(
+            "oak_old",
+            Crown {
+                height: 20.0,
+                axes: [8.4, 7.6],
+                lobes: 18,
+                lobe: 0.38,
+                fork: 0.2,
+                cards: 720,
+                size: 2.2,
+                tint: [0.86, 0.9, 0.84],
+                ..oak
+            },
+            263,
+        ),
     ]
 }
 

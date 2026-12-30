@@ -44,7 +44,16 @@ const MAPLE: [&str; 3] = ["maple_a", "maple_b", "maple_c"];
 const BIRCH: [&str; 3] = ["birch_a", "birch_b", "birch_c"];
 
 /// Essence d'un arbre : des peuplements dominés par une espèce, mêlés de quelques autres.
-fn species(seed: u64, p: V2, height: f32, broad: bool, open: bool, r: &mut Rng) -> &'static str {
+/// `deep` : profondeur dans le bois, 0 en lisière et 1 au cœur, où dominent les fûts élancés.
+fn species(
+    seed: u64,
+    p: V2,
+    height: f32,
+    broad: bool,
+    open: bool,
+    deep: f32,
+    r: &mut Rng,
+) -> &'static str {
     let stand = fbm(seed ^ 0x57A4D, p[0] / 110.0, p[1] / 110.0, 0, 2) * 0.9 + 0.5;
     let pick =
         stand + r.range(-0.24, 0.24) + if r.unit() < 0.12 { r.range(-0.6, 0.6) } else { 0.0 };
@@ -67,7 +76,7 @@ fn species(seed: u64, p: V2, height: f32, broad: bool, open: bool, r: &mut Rng) 
             _ => PINE,
         }
     };
-    kinds[(r.unit() * 3.0) as usize]
+    if r.unit() < 0.6 * deep { kinds[2] } else { kinds[(r.unit() * 3.0) as usize] }
 }
 
 struct Candidate {
@@ -124,7 +133,7 @@ pub fn trees(site: &Site, cover: &LandCover, leaves: &[LeafKind], single: &[V2])
         if let (true, Some(g)) = (free, site.ground.terrain(p[0], p[1])) {
             let mut rng = Rng::new(mix(p[0].to_bits() as u64) ^ p[1].to_bits() as u64);
             // Alignements et arbres de plein champ : le frêne domine jusqu'en moyenne montagne.
-            let kind = species(site.relief.project.seed, *p, g.height, true, true, &mut rng);
+            let kind = species(site.relief.project.seed, *p, g.height, true, true, 0.0, &mut rng);
             let town = cover.residential.iter().any(|r| r.near(*p, 0.0) && r.sdf(*p) < 0.0);
             let ash = !town && g.height < 1600.0 && rng.unit() < 0.6;
             out.push(Placement {
@@ -189,8 +198,16 @@ fn scatter(
         let limit = climate.tree_line(p, slope, CELL);
         let timber = smoothstep(limit + 40.0, limit - 200.0, g.height);
         let scrub = smoothstep(limit + 260.0, limit, g.height);
+        let seen = cover.seen(p);
+        let dense = 0.62 + 0.34 * biome.forest_density;
         let chance = match forest {
-            Some(_) => 0.5 + 0.35 * biome.forest_density,
+            // Clairière ou coupe visible dans un bois de la carte.
+            Some(_) if seen.is_some_and(|s| s.straw > 0.5) => 0.0,
+            Some(_) => dense,
+            None if seen.is_some() => {
+                let sparse = 0.004 * biome.forest_density * timber;
+                (dense * cover.woods(&climate, p, g.height, slope, CELL)).max(sparse)
+            }
             None if biome.forest_density <= 0.0 => 0.0,
             None => {
                 let core = climate.forest(p, g.height, slope, CELL) * 0.68;
@@ -231,12 +248,27 @@ fn scatter(
         }
         let kind =
             fbm(seed ^ 0x62, p[0] / 45.0, p[1] / 45.0, 0, 3) * 0.5 + 0.5 + r.range(-0.12, 0.12);
+        // La lisière et le bord de route, en pleine lumière, restent bas ; au cœur du bois,
+        // les arbres montent chercher le soleil.
+        let inner = match (seen, forest) {
+            (Some(s), _) => 1.0 - s.narrow,
+            (None, Some(_)) => {
+                let depth = forests.iter().map(|(f, _)| -f.sdf(p)).fold(0.0, f32::max);
+                smoothstep(4.0, 30.0, depth)
+            }
+            (None, None) => smoothstep(0.42, 0.68, climate.forest(p, g.height, slope, CELL) * 0.68),
+        };
+        let deep =
+            if d < 70.0 { inner * smoothstep(3.0, 16.0, site.main_outside(p)) } else { inner }
+                * timber;
+        // Haie, bosquet ou arbre de plein champ aperçu sur la photo.
+        let hedge = open && chance > 0.3 && seen.is_some_and(|s| s.narrow > 0.5);
         let ratio = match forest {
             Some(LeafKind::Broadleaved) => 1.1,
             Some(LeafKind::Needleleaved) => -0.1,
             // Les feuillus cèdent la place aux conifères en altitude.
             _ => (biome.broadleaf_ratio - 0.5) * 1.25 + 0.5 - smoothstep(900.0, 1700.0, g.height),
-        };
+        } + seen.map_or(0.0, |s| 0.7 * (s.leafy - 0.5));
         let broad = kind < ratio;
         let young = if broad { "beech_young" } else { "spruce_young" };
         let gap = if d < 70.0 { site.main_outside(p) } else { f32::MAX };
@@ -247,17 +279,38 @@ fn scatter(
                 v if v < 0.78 => "bush_c",
                 _ => young,
             }
+        } else if hedge && g.height < 1600.0 {
+            match r.unit() {
+                v if v < 0.22 => "hawthorn",
+                v if v < 0.38 => "hazel",
+                v if v < 0.52 => "ash_a",
+                v if v < 0.66 => "ash_b",
+                v if v < 0.74 => "ash_c",
+                _ => species(seed, p, g.height, true, open, 0.0, &mut r),
+            }
         } else if gap < 6.0 && r.unit() < 0.55 {
             // Lisière de la route : jeunes sujets sous les grands arbres.
             young
-        } else if broad && r.unit() < 0.22 {
+        } else if broad && r.unit() < 0.12 {
             // Les houppiers larges réclament plus de place.
             continue;
         } else {
-            species(seed, p, g.height, broad, open, &mut r)
+            species(seed, p, g.height, broad, open, deep, &mut r)
         };
-        // Lisières et arbres isolés plus bas que le cœur des bois.
+        // Lisières et arbres isolés plus bas que le cœur des bois, où se côtoient vieux
+        // sujets, arbres faits et perches qui attendent la lumière.
+        let age = if bush { 0.5 } else { r.unit() };
+        let model = match model {
+            "oak_a" | "oak_b" | "oak_c" if age > 0.80 => "oak_old",
+            m => m,
+        };
         let size = if open && chance < 0.3 { 0.72 } else { 0.9 };
+        let size =
+            size * match age {
+                v if v < 0.2 => 0.58,
+                v if v > 0.88 && model != "oak_old" => 1.25,
+                _ => 1.0,
+            } * if bush { 1.0 } else { 1.0 + 0.38 * deep };
         out.push(Candidate {
             item: Placement {
                 model,
@@ -269,7 +322,108 @@ fn scatter(
             draw: r.unit(),
         });
     }
+    understory(site, cover, &climate, &line, min, &mut out);
     out
+}
+
+/// Étage bas des bois et cailloux des prés, là où le pilote les voit : aubépines et noisetiers
+/// en lisière, perches, bois mort et blocs dessous.
+fn understory(
+    site: &Site,
+    cover: &LandCover,
+    climate: &Climate,
+    line: &[V2],
+    min: V2,
+    out: &mut Vec<Candidate>,
+) {
+    const STEP: f32 = 3.2;
+    const REACH: f32 = 48.0;
+    let biome = &site.relief.project.biome;
+    let n = (CHUNK_SIZE / STEP) as usize;
+    let mut rng = Rng::new(
+        mix(site.relief.project.seed ^ 0x05E5)
+            ^ mix(min[0].to_bits() as u64 ^ (min[1].to_bits() as u64) << 32),
+    );
+    for k in 0..n * n {
+        let p = [
+            min[0] + ((k % n) as f32 + rng.unit()) * STEP,
+            min[1] + ((k / n) as f32 + rng.unit()) * STEP,
+        ];
+        let (what, size, turn, keep) = (rng.unit(), rng.unit(), rng.range(0.0, TAU), rng.unit());
+        let d = line.iter().map(|q| crate::geom::dist2(p, *q)).fold(f32::MAX, f32::min);
+        if d > REACH + 14.0 {
+            continue;
+        }
+        let gap = site.main_outside(p);
+        // Moins fourni en s'éloignant de la route.
+        if !(1.6..REACH).contains(&gap) || keep > 1.0 - 0.6 * smoothstep(15.0, REACH, gap) {
+            continue;
+        }
+        let inside = |areas: &[Polygon]| areas.iter().any(|a| a.near(p, 1.0) && a.sdf(p) < 1.0);
+        let Some(g) = site.ground.terrain(p[0], p[1]) else { continue };
+        if g.surface != SurfaceType::Grass
+            || g.normal[1] < 0.72
+            || site.road_outside(p) < 1.0
+            || site.building(p) < 2.0
+            || site.stream(p) < 0.8
+            || site.barrier(p) < 0.5
+            || inside(&cover.fields)
+            || inside(&cover.residential)
+            || inside(&cover.parkings)
+        {
+            continue;
+        }
+        let up = g.normal[1].max(0.05);
+        let slope = [-g.normal[0] / up, -g.normal[2] / up];
+        let wood = if inside(&cover.forests) {
+            1.0
+        } else {
+            cover.woods(climate, p, g.height, slope, STEP)
+        };
+        // Beaucoup de petits blocs, quelques gros.
+        let block = 0.35 + 1.5 * size.powi(3);
+        let low = g.height < 1500.0;
+        let (model, scale) = if wood > 0.5 {
+            if what > 0.62 * biome.undergrowth_density + 0.06 {
+                continue;
+            }
+            let edge = smoothstep(16.0, 4.0, gap);
+            match keep_share(what, 0.62 * biome.undergrowth_density + 0.06) {
+                v if low && v < 0.10 + 0.10 * edge => ("hawthorn", 0.55 + 0.5 * size),
+                v if low && v < 0.24 + 0.12 * edge => ("hazel", 0.5 + 0.55 * size),
+                v if v < 0.42 => ("spruce_young", 0.35 + 0.9 * size),
+                v if v < 0.56 => ("beech_young", 0.4 + 0.8 * size),
+                v if v < 0.66 => ("bush_a", 0.5 + 0.6 * size),
+                v if v < 0.76 => ("bush_c", 0.5 + 0.6 * size),
+                v if v < 0.93 => (if v < 0.85 { "rock_a" } else { "rock_b" }, block),
+                v if v < 0.95 => ("stump", 0.8 + 0.5 * size),
+                v if v < 0.975 => ("log_a", 0.8 + 0.5 * size),
+                _ => ("log_b", 0.8 + 0.5 * size),
+            }
+        } else {
+            // Pierres affleurantes, groupées par taches dans les prés.
+            let seed = site.relief.project.seed;
+            let patch = fbm(seed ^ 0x57E, p[0] / 26.0, p[1] / 26.0, 0, 2);
+            if what > 0.10 * smoothstep(0.05, 0.35, patch) + 0.004 {
+                continue;
+            }
+            (if size < 0.5 { "rock_a" } else { "rock_b" }, 0.8 * block)
+        };
+        if model.starts_with("log") && gap < 5.0 {
+            continue;
+        }
+        let sunk = if model.starts_with("rock") { 0.10 * scale } else { 0.04 };
+        out.push(Candidate {
+            item: Placement { model, pos: [p[0], g.height - sunk, p[1]], yaw: turn, scale },
+            dist: d,
+            draw: rng.unit(),
+        });
+    }
+}
+
+/// Ramène un tirage retenu sous `limit` à l'intervalle entier.
+fn keep_share(draw: f32, limit: f32) -> f32 {
+    (draw / limit.max(1e-3)).min(1.0)
 }
 
 /// Bas-côtés : touffes d'herbe, rochers, balises de virage et jalons à neige.
@@ -352,7 +506,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
             let bank = node.at(sec, side * (node.half + 9.0));
             let at = [bank[0], bank[2]];
             let woody = cover.forests.iter().any(|f| f.near(at, 0.0) && f.sdf(at) < 0.0)
-                || climate.forest(at, bank[1], [0.0; 2], 8.0) > 0.4;
+                || cover.woods(&climate, at, bank[1], [0.0; 2], 8.0) > 0.4;
             for _ in 0..count {
                 let o = 0.35 + 11.0 * rng.unit().powi(2);
                 // Herbe rase au bord, hautes herbes et fougères en retrait.
@@ -555,10 +709,13 @@ pub fn batches(models: &[Model], items: &[Placement]) -> Vec<InstanceBatch> {
     let mut map: BTreeMap<(usize, (i32, i32)), Vec<Instance>> = BTreeMap::new();
     for p in items {
         let Some(k) = models.iter().position(|m| m.archetype.name == p.model) else { continue };
+        let (lean, stretch) = quirks(p);
         map.entry((k, chunk_of(p.pos[0], p.pos[2]))).or_default().push(Instance {
             pos: p.pos,
             yaw: p.yaw,
             scale: p.scale,
+            lean,
+            stretch,
         });
     }
     map.into_iter()
@@ -568,6 +725,32 @@ pub fn batches(models: &[Model], items: &[Placement]) -> Vec<InstanceBatch> {
             InstanceBatch { archetype, center, instances }
         })
         .collect()
+}
+
+/// Aucun objet naturel n'est posé deux fois pareil : une pierre roule sur n'importe quelle
+/// face, un arbre penche et s'étire un peu, un piquet n'est jamais tout à fait droit.
+/// Renvoie l'inclinaison (rad) et l'étirement sur chaque axe.
+fn quirks(p: &Placement) -> (V2, [f32; 3]) {
+    let (lean, stretch) = match p.model.split('_').next().unwrap_or(p.model) {
+        "rock" => (0.55, 0.24),
+        "coping" => (0.22, 0.22),
+        "crag" => (0.10, 0.14),
+        "bush" | "fern" => (0.14, 0.16),
+        "grass" | "flower" => (0.13, 0.18),
+        "hedge" => (0.05, 0.07),
+        "stump" | "log" => (0.05, 0.12),
+        "spruce" | "fir" | "larch" => (0.03, 0.10),
+        "pine" | "oak" | "beech" | "maple" | "birch" | "ash" | "hawthorn" | "hazel" => (0.05, 0.12),
+        "marker" | "snow" | "utility" => (0.03, 0.0),
+        _ => return ([0.0; 2], [1.0; 3]),
+    };
+    let at = p.pos.map(|v| (v * 32.0) as i32);
+    let r = |k: u64| 2.0 * hash2(k, at[0], at[2]) - 1.0;
+    let wide = 1.0 + stretch * r(0x73);
+    // Un arbre monté chercher la lumière s'élance sans s'élargir d'autant.
+    let tree = lean <= 0.05 && (0.10..0.13).contains(&stretch) && !p.model.starts_with("log");
+    let slim = if tree { 1.0 - 0.34 * smoothstep(1.05, 1.55, p.scale) } else { 1.0 };
+    ([lean * r(0x71), lean * r(0x72)], [slim * wide, 1.0 / wide, slim * (2.0 - wide)])
 }
 
 /// Collisions des objets proches de la spéciale.

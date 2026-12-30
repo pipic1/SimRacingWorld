@@ -5,12 +5,12 @@ use crate::flora::Placement;
 use crate::geom::{MeshBank, V2, V3, add, chunk_of, dist2, lerp, sub};
 use crate::landscape::Climate;
 use crate::map::MapData;
-use crate::noise::{Rng, mix};
+use crate::noise::{Rng, hash2, mix};
 use crate::path::Node;
 use crate::props::{CARS, CRAGS, FANS, FLOWERS, WIRE_HOOKS};
 use crate::roadside::{bends, heading};
 use crate::site::Site;
-use crate::terrain::LandCover;
+use crate::terrain::{Crop, LandCover};
 use crate::{Collider, ColliderShape, MaterialId, PhysicsClass};
 use std::f32::consts::{PI, TAU};
 use track_core::{BuildingKind, SurfaceType};
@@ -431,6 +431,7 @@ impl Scenery<'_, '_> {
     pub fn countryside(&mut self, map: &MapData) {
         self.power_lines(map);
         self.village(map);
+        self.bales(&map.cover);
         self.pastures(&map.cover);
         self.landmarks(&map.cover);
         self.outcrops();
@@ -444,7 +445,7 @@ impl Scenery<'_, '_> {
         }
         self.site.ground.terrain(p[0], p[1]).map_or(1.0, |g| {
             let k = g.normal[1].max(0.05);
-            climate.forest(p, g.height, [-g.normal[0] / k, -g.normal[2] / k], 5.0)
+            cover.woods(climate, p, g.height, [-g.normal[0] / k, -g.normal[2] / k], 5.0)
         })
     }
 
@@ -673,6 +674,51 @@ impl Scenery<'_, '_> {
                 next = node.dist + rng.range(280.0, 520.0);
                 break;
             }
+        }
+    }
+
+    /// Bottes de paille rondes laissées dans les chaumes, à la densité vue sur les photos.
+    fn bales(&mut self, cover: &LandCover) {
+        const STEP: f32 = 15.0;
+        const REACH: f32 = 190.0;
+        let relief = self.site.relief;
+        let seed = relief.project.seed;
+        let mut cells = std::collections::BTreeSet::new();
+        let r = (REACH / STEP) as i32;
+        for p in relief.main.outline(24.0) {
+            let (i, j) = ((p[0] / STEP).floor() as i32, (p[1] / STEP).floor() as i32);
+            cells.extend((-r..=r).flat_map(|b| (-r..=r).map(move |a| (i + a, j + b))));
+        }
+        for (i, j) in cells {
+            let v = |k: u64| hash2(seed ^ k, i, j);
+            // Certains champs sont déjà ramassés.
+            let gathered = hash2(seed ^ 0xBA1, i.div_euclid(9), j.div_euclid(9)) < 0.25;
+            if gathered || v(0xBA2) > 0.55 {
+                continue;
+            }
+            let p = [
+                (i as f32 + 0.1 + 0.8 * v(0xBA3)) * STEP,
+                (j as f32 + 0.1 + 0.8 * v(0xBA4)) * STEP,
+            ];
+            let inside =
+                [[0.0, 0.0], [5.0, 0.0], [-5.0, 0.0], [0.0, 5.0], [0.0, -5.0]].iter().all(|d| {
+                    let q = [p[0] + d[0], p[1] + d[1]];
+                    self.site.ground.terrain(q[0], q[1]).is_some_and(|g| {
+                        let up = g.normal[1].max(0.05);
+                        let slope = [-g.normal[0] / up, -g.normal[2] / up];
+                        cover.crop(q, g.height, slope) == Some(Crop::Stubble)
+                            && slope[0].hypot(slope[1]) < 0.2
+                    })
+                });
+            let town = cover.residential.iter().any(|t| t.near(p, 0.0) && t.sdf(p) < 0.0);
+            if town || !inside {
+                continue;
+            }
+            let Some((y, _)) = self.free(p, 4.0, 0.6) else { continue };
+            // La presse suit les rangs : les bottes s'alignent à peu près.
+            let yaw = 0.9 + 0.5 * (v(0xBA5) - 0.5);
+            self.push("hay_bale", p, y - 0.03, yaw, 1.05 + 0.15 * v(0xBA6));
+            self.site.block(p, p, 1.0);
         }
     }
 

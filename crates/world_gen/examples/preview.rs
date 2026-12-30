@@ -473,6 +473,8 @@ fn orchard(dir: &std::path::Path, textures: &HashMap<MaterialId, Texture>) {
                     archetype: *k,
                     center: [0.0; 3],
                     instances: vec![Instance {
+                        lean: [0.0; 2],
+                        stretch: [1.0; 3],
                         pos: [(i as f32 - 1.0) * pitch, 0.0, 0.0],
                         yaw: 0.6 + i as f32,
                         scale: 1.0,
@@ -636,7 +638,13 @@ fn main() {
                 for k in group {
                     let r = world.archetypes[*k].radius.min(9.0);
                     let pos = [x + r, 0.0, 0.0];
-                    let one = Instance { pos, yaw: std::f32::consts::PI - 0.6, scale: 1.0 };
+                    let one = Instance {
+                        pos,
+                        yaw: std::f32::consts::PI - 0.6,
+                        scale: 1.0,
+                        lean: [0.0; 2],
+                        stretch: [1.0; 3],
+                    };
                     stand.batches.push(InstanceBatch {
                         archetype: *k,
                         center: pos,

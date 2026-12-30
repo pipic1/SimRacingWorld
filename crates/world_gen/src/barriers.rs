@@ -229,11 +229,15 @@ impl Barriers<'_, '_> {
     fn stone(&mut self, run: &[Post], height: f32, wear: f32) {
         let tile = MaterialId::DryStone.tile_size();
         let sides = offsets(run);
-        let mut along = 0.0;
+        // Chaque muret commence ailleurs dans la texture et s'éclaircit par endroits.
+        let mut along =
+            tile * 7.0 * hash2(77, (run[0].p[0] * 4.0) as i32, (run[0].p[1] * 4.0) as i32);
+        let raise = hash2(78, (run[0].p[0] * 4.0) as i32, (run[0].p[1] * 4.0) as i32);
         let tops = crests(run, height, wear);
         for i in 0..run.len() - 1 {
             let (a, b) = (&run[i], &run[i + 1]);
             let next = along + dist2(a.p, b.p);
+            let tone = 0.92 + 0.17 * value(73, a.p[0] * 0.3, a.p[1] * 0.3, 0);
             let mesh = self.bank.mesh(
                 "wall",
                 MaterialId::DryStone,
@@ -250,14 +254,14 @@ impl Barriers<'_, '_> {
             for s in [-1.0, 1.0] {
                 let (pa, pb) = (at(a, da, s, None), at(b, db, s, None));
                 let (qa, qb) = (at(a, da, s, Some(ta)), at(b, db, s, Some(tb)));
-                let v = |p: V3, u: f32| [u / tile, -(p[1] - a.y) / tile];
+                let v = |p: V3, u: f32| [u / tile, raise - (p[1] - a.y) / tile];
                 // Côté droit (s > 0) : le sens de marche va de droite à gauche.
                 let (ps, uvs) = if s > 0.0 {
                     ([pa, pb, qb, qa], [v(pa, along), v(pb, next), v(qb, next), v(qa, along)])
                 } else {
                     ([pb, pa, qa, qb], [v(pb, next), v(pa, along), v(qa, along), v(qb, next)])
                 };
-                mesh.push_facet(&ps, &uvs, [0.95; 3]);
+                mesh.push_facet(&ps, &uvs, [tone; 3]);
             }
             let top = [
                 at(a, da, -1.0, Some(ta)),
@@ -293,14 +297,30 @@ impl Barriers<'_, '_> {
             let len = dist2(a.p, b.p);
             let mid = [(a.p[0] + b.p[0]) * 0.5, (a.p[1] + b.p[1]) * 0.5];
             let r = hash2(81, (mid[0] * 8.0) as i32, (mid[1] * 8.0) as i32);
-            let flip = if r > 0.5 { std::f32::consts::PI } else { 0.0 };
+            let v = |k: u64| hash2(k, (mid[0] * 8.0) as i32, (mid[1] * 8.0) as i32);
+            let flip = if v(82) > 0.5 { std::f32::consts::PI } else { 0.0 };
+            let across = [-(b.p[1] - a.p[1]) / len.max(0.1), (b.p[0] - a.p[0]) / len.max(0.1)];
+            let aside = |d: f32| [mid[0] + across[0] * d, mid[1] + across[1] * d];
+            let (p, y) = (aside(0.24 * (v(83) - 0.5)), (a.y + b.y) * 0.5 - 0.08);
             self.plants.push(Placement {
-                model: if (r * 10.0) as i32 % 2 == 0 { "hedge_a" } else { "hedge_b" },
-                pos: [mid[0], (a.y + b.y) * 0.5 - 0.08, mid[1]],
-                // Module étendu selon X.
-                yaw: (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]) + flip,
-                scale: (len / 2.0).max(0.9) * lerp(0.94, 1.08, r),
+                model: ["hedge_a", "hedge_b", "hedge_c", "hedge_d"][(r * 4.0) as usize % 4],
+                pos: [p[0], y, p[1]],
+                // Module étendu selon X, jamais tout à fait dans l'alignement.
+                yaw: (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]) + flip + 0.22 * (v(84) - 0.5),
+                scale: (len / 2.0).max(0.9) * lerp(0.86, 1.14, v(85)),
             });
+            // Arbustes mêlés à la haie, tournés au hasard : ils en cassent la silhouette.
+            let (model, scale) = match v(86) {
+                k if k < 0.20 => ("bush_a", 0.75 + 0.45 * v(87)),
+                k if k < 0.42 => ("bush_c", 0.60 + 0.35 * v(87)),
+                k if k < 0.54 => ("hawthorn", 0.40 + 0.25 * v(87)),
+                k if k < 0.64 => ("hazel", 0.36 + 0.22 * v(87)),
+                k if k < 0.72 => ("beech_young", 0.45 + 0.4 * v(87)),
+                _ => continue,
+            };
+            let p = aside(0.5 * (v(88) - 0.5));
+            let yaw = v(89) * std::f32::consts::TAU;
+            self.plants.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
         }
         self.collide(run, 1.5, 0.45, 0.75);
     }

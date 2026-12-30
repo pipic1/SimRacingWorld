@@ -176,6 +176,10 @@ pub struct InstanceBatch {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Instance {
+    /// Inclinaison autour de X et Z (rad), appliquée après le cap.
+    pub lean: [f32; 2],
+    /// Étirement propre à l'objet, multiplié par `scale`.
+    pub stretch: [f32; 3],
     /// Position monde.
     pub pos: [f32; 3],
     /// Rotation autour de +Y en radians (main droite).

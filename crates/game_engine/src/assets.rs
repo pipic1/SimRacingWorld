@@ -29,15 +29,32 @@ pub fn mesh(data: &MeshData, tangents: bool) -> (Mesh, Aabb) {
     (mesh, aabb)
 }
 
+/// Place d'une instance, avec l'inclinaison et l'étirement qui la distinguent des autres.
+pub fn pose(i: &Instance) -> Transform {
+    let lean = Quat::from_euler(EulerRot::XZY, i.lean[0], i.lean[1], 0.0);
+    Transform {
+        translation: i.pos.into(),
+        rotation: lean * Quat::from_rotation_y(i.yaw),
+        scale: i.scale * Vec3::from(i.stretch),
+    }
+}
+
 /// Ajoute une instance à un maillage fusionné relatif à `origin`.
 pub fn merge_instance(out: &mut MeshData, source: &MeshData, i: &Instance, origin: Vec3) {
     let base = out.positions.len() as u32;
-    let rot = Quat::from_rotation_y(i.yaw);
-    let at = Vec3::from(i.pos) - origin;
+    let pose = pose(i);
+    let at = pose.translation - origin;
     out.positions.extend(
-        source.positions.iter().map(|p| (at + rot * (Vec3::from(*p) * i.scale)).to_array()),
+        source
+            .positions
+            .iter()
+            .map(|p| (at + pose.rotation * (Vec3::from(*p) * pose.scale)).to_array()),
     );
-    out.normals.extend(source.normals.iter().map(|n| (rot * Vec3::from(*n)).to_array()));
+    out.normals.extend(
+        source.normals.iter().map(|n| {
+            (pose.rotation * (Vec3::from(*n) / pose.scale)).normalize_or(Vec3::Y).to_array()
+        }),
+    );
     out.uvs.extend_from_slice(&source.uvs);
     out.colors.extend_from_slice(&source.colors);
     out.indices.extend(source.indices.iter().map(|k| k + base));
@@ -326,7 +343,13 @@ mod tests {
             colors: Vec::new(),
             indices: vec![0, 1, 2],
         };
-        let i = Instance { pos: [10.0, 0.0, 5.0], yaw: std::f32::consts::FRAC_PI_2, scale: 2.0 };
+        let i = Instance {
+            pos: [10.0, 0.0, 5.0],
+            yaw: std::f32::consts::FRAC_PI_2,
+            scale: 2.0,
+            lean: [0.0; 2],
+            stretch: [1.0; 3],
+        };
         let mut merged = MeshData::default();
         for _ in 0..2 {
             merge_instance(&mut merged, &source, &i, Vec3::new(10.0, 0.0, 0.0));

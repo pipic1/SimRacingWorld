@@ -31,6 +31,7 @@ mod scanned;
 mod scenery;
 mod site;
 mod structures;
+mod survey;
 mod terrain;
 pub mod textures;
 mod trees;
