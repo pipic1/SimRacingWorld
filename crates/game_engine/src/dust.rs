@@ -24,6 +24,8 @@ struct Puff {
     size: f32,
     color: Vec3,
     opacity: f32,
+    /// Orientation de la volute (rad), pour ne jamais montrer deux fois la même.
+    spin: f32,
 }
 
 #[derive(Resource)]
@@ -90,8 +92,8 @@ impl Dust {
         for (i, wheel) in car.wheels.iter().enumerate() {
             let (rate, color, opacity) = match wheel.surface {
                 SurfaceType::Asphalt => (0.0, Vec3::ZERO, 0.0),
-                SurfaceType::Gravel => (1.0, Vec3::new(0.52, 0.48, 0.42), 0.34),
-                SurfaceType::Dirt => (1.1, Vec3::new(0.42, 0.31, 0.21), 0.38),
+                SurfaceType::Gravel => (1.0, Vec3::new(0.46, 0.405, 0.33), 0.42),
+                SurfaceType::Dirt => (1.1, Vec3::new(0.44, 0.33, 0.23), 0.50),
                 SurfaceType::Grass => (0.25, Vec3::new(0.30, 0.27, 0.17), 0.22),
             };
             if !wheel.grounded || rate == 0.0 {
@@ -105,7 +107,10 @@ impl Dust {
                     continue;
                 }
                 let spread = Vec3::from([(); 3].map(|_| self.random() - 0.5));
-                let (life, size) = (0.9 + 1.3 * self.random(), 0.25 + 0.25 * self.random());
+                // Quelques volutes traînent bien après le passage.
+                let lazy = self.random();
+                let (life, size) = (1.1 + 2.9 * lazy * lazy, 0.26 + 0.30 * self.random());
+                let spin = std::f32::consts::TAU * self.random();
                 self.puffs.push(Puff {
                     pos: wheel.contact + Vec3::Y * 0.12 + spread * 0.25,
                     vel: car.vel * 0.22 + spread * 1.6 + Vec3::Y * 0.9,
@@ -114,6 +119,7 @@ impl Dust {
                     size,
                     color,
                     opacity,
+                    spin,
                 });
             }
         }
@@ -140,12 +146,25 @@ fn spawn(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<DustMaterial>>,
 ) {
-    // Tache douce : opacité décroissante depuis le centre.
-    let n = 32;
+    // Volute : opacité décroissante depuis le centre, rongée par un bruit.
+    let n = 128;
+    let puff = |p: Vec2| {
+        let value = |p: Vec2| {
+            let (cell, f) = (p.floor(), p - p.floor());
+            let f = f * f * (3.0 - 2.0 * f);
+            let at =
+                |o: Vec2| ((cell + o).dot(vec2(127.1, 311.7)).sin() * 43_758.547).rem_euclid(1.0);
+            let top = at(Vec2::ZERO).lerp(at(Vec2::X), f.x);
+            top.lerp(at(Vec2::Y).lerp(at(Vec2::ONE), f.x), f.y)
+        };
+        (0..4).map(|o| value(p * 2f32.powi(o) + 9.0) * 0.5f32.powi(o + 1)).sum::<f32>() / 0.94
+    };
     let data = (0..n * n)
         .flat_map(|i| {
             let d = vec2((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32 * 2.0 - 1.0;
-            let a = (1.0 - d.length()).clamp(0.0, 1.0);
+            let ragged = 0.9 * (puff(d * 2.6) - 0.5);
+            let rim = ((1.0 - d.length()) * 5.0).clamp(0.0, 1.0);
+            let a = (1.0 - d.length() + ragged).clamp(0.0, 1.0) * rim;
             [255, 255, 255, (a * a * (3.0 - 2.0 * a) * 255.0) as u8]
         })
         .collect();
@@ -215,9 +234,11 @@ fn show(
     let mut uvs = Vec::with_capacity(4 * count);
     for p in &order {
         let t = p.age / p.life;
-        let size = p.size * (1.0 + 3.2 * t.sqrt());
+        let size = p.size * (1.0 + 4.6 * t.sqrt());
         let near = ((eye.distance(p.pos) - 0.8) / 2.0).clamp(0.0, 1.0);
-        let alpha = p.opacity * (1.0 - t).powi(2) * near;
+        let alpha = p.opacity * (1.0 - t).powi(2) * (p.age / 0.08).min(1.0) * near;
+        let (s, c) = (p.spin + 0.35 * p.age).sin_cos();
+        let (right, up) = (right * c + up * s, up * c - right * s);
         for (u, v) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             positions.push(p.pos - origin + right * (u * size) + up * (v * size));
             uvs.push(vec2(u * 0.5 + 0.5, v * 0.5 + 0.5));

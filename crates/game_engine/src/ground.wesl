@@ -162,6 +162,28 @@ fn ruts(q: vec2<f32>, l: f32, half: f32) -> f32 {
     return max(main_rut, second);
 }
 
+// Cailloux : inclinaison de la facette, part de pierre visible, tirage par pierre.
+fn aggregate(p: vec2<f32>) -> vec4<f32> {
+    let cell = floor(p);
+    var best = 9.0;
+    var towards = vec2(0.0);
+    var draw = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let c = vec2<i32>(cell) + vec2(i, j);
+            let r = hash(c);
+            let at = vec2<f32>(c) + 0.5 + 0.8 * (vec2(r, hash(c + vec2(57, 113))) - 0.5);
+            let d = p - at;
+            if dot(d, d) < best {
+                best = dot(d, d);
+                towards = d;
+                draw = fract(r * 7.31);
+            }
+        }
+    }
+    return vec4(towards, smoothstep(0.62, 0.3, sqrt(best)), draw);
+}
+
 // Bord de route et chaussées meubles, de l'axe vers la prairie : gravier tassé en ornières
 // plus claires, pierres libres au milieu et sur les bords, terre, puis herbe.
 fn roadside(meadow: Layer, spot: Spot, l: f32, half: f32, kind: f32, gravel: f32, ragged: f32) -> Layer {
@@ -189,6 +211,22 @@ fn roadside(meadow: Layer, spot: Spot, l: f32, half: f32, kind: f32, gravel: f32
     let packed = clamp(0.3 + 0.6 * rut - 0.35 * loose + 0.35 * ragged + 0.2 * (kind - 1.0), 0.0, 1.0);
     var track = blend(stones, earth, smoothstep(0.25, 0.8, packed + 0.35 * (0.5 - stones.height)));
     track.color *= mix(vec3(1.0), vec3(1.28, 1.22, 1.15), rut) * (1.0 - 0.2 * loose);
+    // Terre de montagne : grise plutôt qu'orange.
+    track.color = mix(vec3(luminance(track.color)) * vec3(1.06, 1.0, 0.90), track.color, 0.50);
+    // Cailloux roulés : gros au milieu et sur les bords, gravillon jusque dans les ornières.
+    if spot.detailed {
+        let footprint = max(length(spot.dx.xz), length(spot.dy.xz));
+        let big = aggregate(q / 0.085 + 0.3 * ragged);
+        let small = aggregate(q / 0.026);
+        let keep = smoothstep(0.62 - 0.45 * loose, 0.72 - 0.45 * loose, big.w);
+        let see_big = (1.0 - smoothstep(0.35, 1.3, footprint / 0.085)) * keep;
+        let see_small = (1.0 - smoothstep(0.35, 1.3, footprint / 0.026)) * (1.0 - 0.45 * rut);
+        track.color *= mix(1.0, mix(0.62, 0.85 + 0.6 * small.w, small.z), 0.75 * see_small);
+        let stone = luminance(track.color) * vec3(1.02, 1.0, 0.95) * (0.75 + 0.9 * fract(big.w * 13.7));
+        track.color = mix(track.color, stone, 0.85 * big.z * see_big);
+        track.color *= 1.0 - 0.45 * see_big * smoothstep(0.05, 0.5, big.z) * (1.0 - big.z);
+        track.tilt += 0.9 * see_big * big.z * vec3(big.x, 0.0, big.y) + 0.45 * see_small * vec3(small.x, 0.0, small.y);
+    }
     track.tilt *= mix(1.0, 0.45, rut);
     track.occlusion *= 1.0 - 0.12 * loose;
     return blend(out, track, smoothstep(0.3, -0.2, edge));
