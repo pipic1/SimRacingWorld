@@ -14,6 +14,7 @@ mod dust;
 mod exposure;
 mod foliage;
 mod ghost;
+mod gloss;
 mod ground;
 mod guide;
 mod hud;
@@ -71,6 +72,8 @@ pub struct Options {
     pub camera: CameraKind,
     /// `None` : celui des réglages du joueur.
     pub hud: Option<HudLevel>,
+    /// Rendu des couleurs AgX au lieu du réglage du joueur.
+    pub agx: bool,
     /// Rend une image puis quitte.
     pub shot: Option<Shot>,
     /// Taille de la fenêtre.
@@ -99,6 +102,7 @@ pub fn run(options: Options) -> AppExit {
     let mut settings = saved.unwrap_or_default();
     settings.quality = options.quality.unwrap_or(settings.quality);
     settings.hud = options.hud.unwrap_or(settings.hud);
+    settings.aces &= !options.agx;
 
     let mut app = App::new();
     app.add_plugins(
@@ -126,6 +130,7 @@ pub fn run(options: Options) -> AppExit {
             ground::GroundPlugin,
             tarmac::TarmacPlugin,
             mud::MudPlugin,
+            gloss::GlossPlugin,
             clouds::CloudsPlugin,
             dents::DentsPlugin,
         ),

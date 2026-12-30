@@ -25,6 +25,9 @@ struct Args {
     /// Affichage à l'écran ; par défaut, celui choisi dans le menu.
     #[arg(long, value_enum)]
     hud: Option<HudLevel>,
+    /// Rendu des couleurs AgX ; sinon, celui choisi dans le menu.
+    #[arg(long)]
+    agx: bool,
     /// Enregistre une image PNG puis quitte.
     #[arg(long)]
     screenshot: Option<PathBuf>,
@@ -72,6 +75,7 @@ fn main() -> ExitCode {
         quality: args.quality,
         camera: args.camera,
         hud: args.hud,
+        agx: args.agx,
         shot: args.screenshot.map(|path| Shot {
             path,
             at: args.at,

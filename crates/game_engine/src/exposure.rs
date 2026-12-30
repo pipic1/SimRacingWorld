@@ -11,12 +11,17 @@ use world_gen::World;
 
 /// Exposition en plein jour (diaphragmes), et ce que gagne une forêt fermée.
 pub const OPEN: f32 = 0.45;
+pub const OPEN_AGX: f32 = 0.35;
 const DEEP: f32 = 1.25;
 /// Maille de la carte et rayon regardé autour de la voiture (m).
 const CELL: f32 = 12.0;
 const REACH: f32 = 26.0;
 /// Temps d'adaptation (s).
 const PACE: f32 = 1.4;
+
+/// Voûte au-dessus de la voiture, adoucie dans le temps : 0 en plein ciel, 1 en forêt fermée.
+#[derive(Resource, Default)]
+pub struct Shade(pub f32);
 
 /// Part du ciel fermée par les houppiers, par maille.
 #[derive(Default)]
@@ -86,6 +91,7 @@ fn adapt(
     settings: Res<Settings>,
     stage: Option<Res<Stage>>,
     mut canopy: Local<Canopy>,
+    mut shade: ResMut<Shade>,
     mut grading: Single<&mut ColorGrading, With<GameCamera>>,
 ) {
     let Some(stage) = stage else { return };
@@ -95,12 +101,11 @@ fn adapt(
         *canopy = Canopy { world, ..Canopy::new(&stage.world) };
     }
     let p = stage.car.visual_pos();
-    let base = if settings.aces { OPEN } else { 0.0 };
-    let wanted = base + DEEP * canopy.at(vec2(p.x, p.z));
-    let now = grading.global.exposure;
+    let base = if settings.aces { OPEN } else { OPEN_AGX };
     let step = if fresh || frozen.0 { 1.0 } else { 1.0 - (-time.delta_secs() / PACE).exp() };
-    let next = now + (wanted - now) * step;
-    if (next - now).abs() > 1e-4 {
+    shade.0 += (canopy.at(vec2(p.x, p.z)) - shade.0) * step;
+    let next = base + DEEP * shade.0;
+    if (next - grading.global.exposure).abs() > 1e-4 {
         grading.global.exposure = next;
     }
 }
@@ -109,7 +114,7 @@ pub struct ExposurePlugin;
 
 impl Plugin for ExposurePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, adapt.after(Tick::Show));
+        app.init_resource::<Shade>().add_systems(Update, adapt.after(Tick::Show));
     }
 }
 

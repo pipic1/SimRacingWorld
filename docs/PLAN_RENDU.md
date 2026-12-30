@@ -145,6 +145,11 @@ cargo run --release -p game_engine --locked -- --project examples\alpes.rallypro
   d'OpenStreetMap à l'import.
 - **Murets de pré** (`barriers.rs`) : vrais murs couronnés ou petits murets de pierre sèche, moussus
   et enherbés, tirés au sort par tronçon.
+- **Reflets** (`gloss.rs`, `gloss.wesl`) : une caméra au-dessus du toit filme cinq directions, une par
+  image, que la peinture et les vitres reflètent (qualités moyenne et haute).
+- **Habitacle** (`cabin.wesl`) : lumière gravée dans l'alpha des sommets, réduite sous les arbres. La
+  brume volumétrique n'a plus d'ambiance : Bevy en voilait tout ce qui est proche de l'objectif.
+- **Feux** (`car.rs::lights`) : jour, projecteurs automatiques (heure, sous-bois), stop, recul.
 - **Essences** (`flora.rs`) : feuillus ou conifères selon `leaf_type` d'OpenStreetMap ; la photo ne
   tranche que pour les bois sans précision.
 - **Forêts** (`flora.rs`) : lisières basses et fournies, fûts élancés au cœur, étage bas d'aubépines,

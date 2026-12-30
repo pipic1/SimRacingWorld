@@ -25,8 +25,9 @@ pub struct Shot {
     pub touch: bool,
 }
 
-/// Images rendues avant la capture : textures envoyées, ombres et végétation stables.
-const WARMUP: u32 = 3;
+/// Images rendues avant la capture : textures envoyées, ombres et végétation stables, et décor
+/// filmé dans les cinq directions pour les reflets.
+const WARMUP: u32 = 7;
 
 pub struct ShotPlugin {
     pub shot: Shot,

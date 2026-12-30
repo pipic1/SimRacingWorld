@@ -8,6 +8,7 @@
 
 use crate::Quality;
 use crate::camera::{CameraKind, CameraRig, GameCamera};
+use crate::gloss::{Cabin, CabinMaterial};
 use crate::shape::Shape;
 use crate::stage::{Stage, Tick};
 use crate::vehicle::MAX_RPM;
@@ -161,17 +162,33 @@ fn refine(id: MaterialId, mut data: MeshData) -> MeshData {
 const LIGHT: &[u8] = include_bytes!("../../world_gen/assets/models/cockpit_light.bin");
 
 /// Habitacle rendu plus clair que nature, comme l'œil adapté le verrait.
-const GAIN: f32 = 6.5;
+const GAIN: f32 = 19.0;
 
-/// Assombrit les teintes selon la lumière gravée ; `at` avance dans [`LIGHT`].
+/// La gravure a un plancher : sans ce creux, tous les recoins seraient du même gris.
+fn deepen(light: f32) -> f32 {
+    let t = ((light - 0.13) / 0.32).clamp(0.0, 1.0);
+    GAIN * light * (0.55 + 0.45 * t * t * (3.0 - 2.0 * t))
+}
+
+/// Pose la lumière gravée dans l'alpha, que lit `cabin.wesl` ; `at` avance dans [`LIGHT`].
 fn shade(data: &mut MeshData, at: &mut usize) {
     for (k, c) in data.colors.iter_mut().enumerate() {
         let light = LIGHT.get(*at + k).map_or(1.0, |v| *v as f32 / 255.0);
-        for v in &mut c[..3] {
-            *v *= GAIN * light;
-        }
+        c[3] = deepen(light);
     }
     *at += data.positions.len();
+}
+
+/// Même chose pour les pièces vues de l'extérieur, à travers les vitres : la lumière baisse de
+/// la ceinture de caisse au plancher.
+pub fn dusk(data: &mut MeshData) {
+    if data.colors.len() != data.positions.len() {
+        data.colors = vec![[1.0; 4]; data.positions.len()];
+    }
+    for (c, p) in data.colors.iter_mut().zip(&data.positions) {
+        let t = ((p[1] - 0.05) / 0.75).clamp(0.0, 1.0);
+        c[3] = 0.14 + 0.56 * t * t;
+    }
 }
 
 /// Textures raccordables calculées ici : `f(x, y)` rend (clarté, hauteur en texels, rugosité).
@@ -238,7 +255,9 @@ pub fn spawn(
     meshes: &mut Assets<Mesh>,
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
+    cabins: &mut Assets<CabinMaterial>,
 ) {
+    let inner = |base| CabinMaterial { base, extension: Cabin::default() };
     let fine = quality > Quality::Low;
     // Le ciel n'éclaire que par la lumière gravée ; les reflets restent donc mesurés.
     let mut woven = |source: PbrTextures, size: f32, reflectance: f32| {
@@ -255,24 +274,24 @@ pub fn spawn(
         }
     };
     let weave = woven(fabric(128, carbon), 0.032, 0.16);
-    let weave = materials.add(weave);
+    let weave = cabins.add(inner(weave));
     let nap = woven(fabric(256, suede), 0.11, 0.08);
-    let nap = materials.add(nap);
+    let nap = cabins.add(inner(nap));
     let mut plain = |roughness: f32, metallic: f32, reflectance: f32| {
-        materials.add(StandardMaterial {
+        cabins.add(inner(StandardMaterial {
             perceptual_roughness: roughness,
             metallic,
             reflectance,
             ..default()
-        })
+        }))
     };
     let (plastic, metal) = (plain(0.55, 0.0, 0.16), plain(0.34, 0.85, 0.5));
-    let suit = materials.add(StandardMaterial {
+    let suit = cabins.add(inner(StandardMaterial {
         base_color: Color::srgb(0.05, 0.075, 0.095),
         perceptual_roughness: 0.92,
         reflectance: 0.12,
         ..default()
-    });
+    }));
     let mirror = if fine {
         // Lumière linéaire, avant développement : la caméra principale s'en charge.
         let format = TextureFormat::Rgba16Float;

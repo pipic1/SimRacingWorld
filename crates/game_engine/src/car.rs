@@ -9,6 +9,8 @@ use crate::Quality;
 use crate::camera::CameraRig;
 use crate::cockpit;
 use crate::dents::{self, Panel};
+use crate::exposure::Shade;
+use crate::gloss::{self, Cabin, CabinMaterial, GlossMaterial};
 use crate::mud::{MudCoat, MudMaterial};
 use crate::shape::{Shape, sample};
 use crate::stage::{Stage, Tick};
@@ -58,14 +60,26 @@ struct Mud {
     shown: Vec4,
 }
 
+/// Projecteurs allumés en pleine forêt, même à midi (lumens).
+const FOREST_BEAM: f32 = 900_000.0;
+
 /// Distance sur piste donnant une zone entièrement crottée (m).
 const MUD_DISTANCE: f32 = 4000.0;
 
 #[derive(Resource)]
 struct Lamps {
+    /// Bandeau arrière, toujours allumé.
+    tail: Handle<StandardMaterial>,
     brake: Handle<StandardMaterial>,
+    reverse: Handle<StandardMaterial>,
+    /// Anneaux de jour autour des projecteurs.
+    day: Handle<StandardMaterial>,
     head: Handle<StandardMaterial>,
 }
+
+/// Lueur rouge des feux stop sur la route.
+#[derive(Component)]
+struct BrakeGlow;
 
 /// Enveloppe de la voiture pour le fantôme du meilleur temps.
 pub fn ghost_mesh() -> Mesh {
@@ -97,14 +111,14 @@ fn kit(bytes: &[u8]) -> Vec<(MaterialId, Mesh)> {
 }
 
 /// Matières des pièces rapportées ; la couleur vient des sommets.
-struct Finish {
-    paint: Handle<StandardMaterial>,
-    metal: Handle<StandardMaterial>,
-    matte: Handle<StandardMaterial>,
+struct Finish<M: Asset> {
+    paint: Handle<M>,
+    metal: Handle<M>,
+    matte: Handle<M>,
 }
 
-impl Finish {
-    fn of(&self, id: MaterialId) -> Handle<StandardMaterial> {
+impl<M: Asset> Finish<M> {
+    fn of(&self, id: MaterialId) -> Handle<M> {
         match id {
             MaterialId::Metal => self.metal.clone(),
             MaterialId::Rubber => self.matte.clone(),
@@ -117,7 +131,8 @@ pub struct CarPlugin;
 
 impl Plugin for CarPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn).add_systems(Update, (animate, soil).in_set(Tick::Show));
+        app.add_systems(Startup, spawn)
+            .add_systems(Update, (animate, soil, lights).in_set(Tick::Show));
     }
 }
 
@@ -178,39 +193,51 @@ fn solid(color: Color, roughness: f32, metallic: f32) -> StandardMaterial {
     StandardMaterial { base_color: color, perceptual_roughness: roughness, metallic, ..default() }
 }
 
+#[allow(clippy::type_complexity)]
 fn spawn(
     mut commands: Commands,
     quality: Res<Quality>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut muds: ResMut<Assets<MudMaterial>>,
+    (mut muds, mut glosses, mut cabins): (
+        ResMut<Assets<MudMaterial>>,
+        ResMut<Assets<GlossMaterial>>,
+        ResMut<Assets<CabinMaterial>>,
+    ),
 ) {
-    let paint = materials.add(StandardMaterial {
+    let around = gloss::spawn(&mut commands, &mut images);
+    // Pas de `clearcoat` : il ne refléterait que le ciel dégagé et délavait la livrée.
+    let paint = StandardMaterial {
         base_color_texture: Some(images.add(livery())),
-        // Pas de couche de vernis (`clearcoat`) : elle délavait toute la livrée.
         perceptual_roughness: 0.27,
         reflectance: 0.5,
         ..default()
-    });
+    };
+    let paint = glosses.add(around.coat(paint, 0.17, 0.6));
     let plate = materials.add(StandardMaterial {
         base_color_texture: Some(images.add(plate_image())),
         perceptual_roughness: 0.5,
         ..default()
     });
     // Reflets mesurés : le ciel ne doit pas éclaircir les pièces noires.
-    let mut tinted = |roughness: f32, metallic: f32, reflectance: f32| {
-        materials.add(StandardMaterial {
-            perceptual_roughness: roughness,
-            metallic,
-            reflectance,
-            ..default()
-        })
+    let tinted = |roughness: f32, metallic: f32, reflectance: f32| StandardMaterial {
+        perceptual_roughness: roughness,
+        metallic,
+        reflectance,
+        ..default()
     };
     let finish = Finish {
-        paint: tinted(0.4, 0.0, 0.3),
-        metal: tinted(0.32, 0.9, 0.5),
-        matte: tinted(0.9, 0.0, 0.1),
+        paint: glosses.add(around.coat(tinted(0.4, 0.0, 0.3), 0.045, 3.0)),
+        metal: glosses.add(around.coat(tinted(0.32, 0.9, 0.5), 0.30, 3.0)),
+        matte: glosses.add(around.coat(tinted(0.9, 0.0, 0.1), 0.0, 6.0)),
+    };
+    // Vu à travers les vitres, l'habitacle reste dans la pénombre.
+    let mut inner = |base| cabins.add(CabinMaterial { base, extension: Cabin::default() });
+    let inner = Finish {
+        paint: inner(tinted(0.5, 0.0, 0.2)),
+        metal: inner(tinted(0.4, 0.8, 0.4)),
+        matte: inner(tinted(0.9, 0.0, 0.1)),
     };
     // Roues poudrées de terre.
     let mut dusty = |roughness: f32, metallic: f32, tint: Color| {
@@ -235,26 +262,36 @@ fn spawn(
     let black = trim_paint(Face::Back);
     // Envers des tôles, vu à travers les vitres et les passages de roue.
     let lining = trim_paint(Face::Front);
-    let glass = materials.add(StandardMaterial {
+    let glass = StandardMaterial {
         base_color: Color::srgba(0.035, 0.05, 0.06, 0.42),
         perceptual_roughness: 0.06,
         reflectance: 0.6,
         alpha_mode: AlphaMode::Blend,
         ..default()
-    });
+    };
+    let glass = glosses.add(around.coat(glass, 0.15, 0.4));
     let steel = materials.add(solid(Color::srgb(0.55, 0.55, 0.57), 0.35, 0.9));
     let accent = materials.add(solid(Color::srgb(0.93, 0.40, 0.07), 0.45, 0.0));
     let mut lamp = |color: Color| {
         materials.add(StandardMaterial {
             base_color: color,
             perceptual_roughness: 0.15,
-            emissive_exposure_weight: 1.0,
+            // Éclat réglé à l'écran : en plein jour, une lampe réelle disparaîtrait.
+            emissive_exposure_weight: 0.0,
             ..default()
         })
     };
-    let brake = lamp(Color::srgb(0.45, 0.02, 0.02));
-    let head = lamp(Color::srgb(0.92, 0.93, 0.95));
-    commands.insert_resource(Lamps { brake: brake.clone(), head: head.clone() });
+    let red = Color::srgb(0.40, 0.02, 0.02);
+    let (tail, brake) = (lamp(red), lamp(red));
+    let clear = Color::srgb(0.75, 0.77, 0.80);
+    let (reverse, day, head) = (lamp(clear), lamp(clear), lamp(clear));
+    commands.insert_resource(Lamps {
+        tail: tail.clone(),
+        brake: brake.clone(),
+        reverse: reverse.clone(),
+        day: day.clone(),
+        head: head.clone(),
+    });
 
     let body = commands.spawn((CarBody, Transform::default(), Visibility::Hidden)).id();
     let cabin = cabin();
@@ -264,7 +301,10 @@ fn spawn(
         (accents(), accent),
         (sockets(), black.clone()),
         (headlights(), head.clone()),
-        (taillights(), brake),
+        (day_rings(), day),
+        (tail_band(), tail),
+        (stop_lights(), brake),
+        (reverse_lights(), reverse),
         (exhaust(), steel.clone()),
     ];
     for (mesh, material) in parts {
@@ -286,14 +326,13 @@ fn spawn(
         coat: coat.clone(),
         angles: [0.0; 4],
         // Une voiture en plein rallye n'arrive pas propre au départ.
-        levels: vec4(0.24, 0.32, 0.30, 0.16),
+        levels: vec4(0.07, 0.10, 0.08, 0.04),
         shown: Vec4::ZERO,
     });
     for mesh in [hull(false), cabin.0] {
         let mesh = Mesh3d(meshes.add(dents::used(mesh)));
-        for material in [&paint, &lining] {
-            commands.spawn((Panel, mesh.clone(), MeshMaterial3d(material.clone()), ChildOf(body)));
-        }
+        commands.spawn((Panel, mesh.clone(), MeshMaterial3d(paint.clone()), ChildOf(body)));
+        commands.spawn((Panel, mesh.clone(), MeshMaterial3d(lining.clone()), ChildOf(body)));
         commands.spawn((Panel, mesh, MeshMaterial3d(coat.clone()), ChildOf(body)));
     }
     let panes = meshes.add(cabin.1);
@@ -317,13 +356,14 @@ fn spawn(
     let bytes = include_bytes!("../../world_gen/assets/models/car_cockpit.glb");
     for (id, data) in world_gen::glb::load(bytes).expect("modèle de voiture invalide") {
         let (keep, replaced) = cockpit::split(&data, id == MaterialId::Rubber);
-        for (part, outside) in [(keep, false), (replaced, true)] {
+        for (mut part, outside) in [(keep, false), (replaced, true)] {
             if part.indices.is_empty() {
                 continue;
             }
+            cockpit::dusk(&mut part);
             let mut piece = commands.spawn((
                 Mesh3d(meshes.add(crate::assets::mesh(&part, false).0)),
-                MeshMaterial3d(finish.of(id)),
+                MeshMaterial3d(inner.of(id)),
                 ChildOf(body),
             ));
             if outside {
@@ -331,12 +371,36 @@ fn spawn(
             }
         }
     }
-    cockpit::spawn(&mut commands, body, *quality, &mut meshes, &mut images, &mut materials);
+    cockpit::spawn(
+        &mut commands,
+        body,
+        *quality,
+        &mut meshes,
+        &mut images,
+        &mut materials,
+        &mut cabins,
+    );
     for (id, mesh) in parts!("car_aero") {
-        let material = if id == MaterialId::Water { head.clone() } else { finish.of(id) };
         let mesh = Mesh3d(meshes.add(mesh));
-        commands.spawn((Panel, mesh, MeshMaterial3d(material), ChildOf(body)));
+        let mut piece = commands.spawn((Panel, mesh, ChildOf(body)));
+        if id == MaterialId::Water {
+            piece.insert(MeshMaterial3d(head.clone()));
+        } else {
+            piece.insert(MeshMaterial3d(finish.of(id)));
+        }
     }
+    commands.spawn((
+        BrakeGlow,
+        PointLight {
+            color: Color::srgb(1.0, 0.05, 0.03),
+            intensity: 0.0,
+            range: 7.0,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(0.0, 0.25, 2.35),
+        ChildOf(body),
+    ));
     for side in [-1.0f32, 1.0] {
         commands.spawn((
             Headlight,
@@ -464,7 +528,6 @@ fn soil(stage: Res<Stage>, mut mud: ResMut<Mud>, mut materials: ResMut<Assets<Mu
 fn animate(
     stage: Res<Stage>,
     rig: Res<CameraRig>,
-    lamps: Res<Lamps>,
     body: Single<(&mut Transform, &mut Visibility), With<CarBody>>,
     shade: Single<
         (&mut Transform, &mut Visibility),
@@ -475,10 +538,6 @@ fn animate(
         Query<(&Spinner, &mut Transform), Without<CarBody>>,
         Query<(&Strut, &mut Transform), Without<CarBody>>,
     )>,
-    mut headlights: Query<&mut SpotLight, With<Headlight>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut braking: Local<Option<bool>>,
-    mut beam: Local<Option<f32>>,
 ) {
     let car = &stage.car;
     let (mut transform, mut visible) = body.into_inner();
@@ -510,23 +569,46 @@ fn animate(
         t.rotation = Quat::from_rotation_arc(Vec3::X, d.normalize_or(Vec3::X));
         t.scale.x = d.length();
     }
+}
 
-    let on = stage.controls.brake > 0.05 && car.gear > 0;
-    if *braking != Some(on) {
-        *braking = Some(on);
-        if let Some(mut m) = materials.get_mut(&lamps.brake) {
-            m.emissive = LinearRgba::rgb(if on { 9.0 } else { 0.5 }, 0.03, 0.02);
-        }
-        if let Some(mut m) = materials.get_mut(&lamps.head) {
-            m.emissive = LinearRgba::rgb(1.6, 1.6, 1.45);
-        }
+/// Éclat des lampes : feux de jour et bandeau arrière toujours allumés, stop au freinage,
+/// recul en marche arrière, projecteurs à la tombée du jour et sous les arbres.
+#[allow(clippy::too_many_arguments)]
+fn lights(
+    stage: Res<Stage>,
+    shade: Res<Shade>,
+    lamps: Res<Lamps>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut beams: Query<&mut SpotLight, With<Headlight>>,
+    mut glow: Single<&mut PointLight, With<BrakeGlow>>,
+    mut shown: Local<Option<(bool, bool, u32)>>,
+) {
+    let gear = stage.car.gear;
+    let (stop, back) = (stage.controls.brake > 0.05 && gear > 0, gear < 0);
+    let power = stage.headlight_lumens.max(FOREST_BEAM * shade.0);
+    // Par crans : inutile de retoucher les matières à chaque image.
+    let now = (stop, back, (power / 20_000.0).round() as u32);
+    if *shown == Some(now) {
+        return;
     }
-    if *beam != Some(stage.headlight_lumens) {
-        *beam = Some(stage.headlight_lumens);
-        for mut light in &mut headlights {
-            light.intensity = stage.headlight_lumens;
+    *shown = Some(now);
+    let lit = (power / 300_000.0).min(1.0);
+    let mut set = |lamp: &Handle<StandardMaterial>, light: LinearRgba| {
+        if let Some(mut m) = materials.get_mut(lamp) {
+            m.emissive = light;
         }
+    };
+    let red = |v: f32| LinearRgba::rgb(v, 0.012 * v, 0.006 * v);
+    let white = |v: f32| LinearRgba::rgb(v, 0.98 * v, 0.95 * v);
+    set(&lamps.tail, red(if stop { 3.4 } else { 0.9 + 0.5 * lit }));
+    set(&lamps.brake, red(if stop { 5.5 } else { 0.12 }));
+    set(&lamps.reverse, white(if back { 9.0 } else { 0.0 }));
+    set(&lamps.day, LinearRgba::rgb(6.0, 6.6, 7.4));
+    set(&lamps.head, white(0.15 + 13.0 * lit));
+    for mut light in &mut beams {
+        light.intensity = power;
     }
+    glow.intensity = if stop { 90_000.0 } else { 0.0 };
 }
 
 /// Projection latérale (moitié haute) ou zénithale (moitié basse) de la livrée.
@@ -744,15 +826,31 @@ fn accents() -> Mesh {
     s.build()
 }
 
-/// Deux projecteurs ronds par côté, posés dans un logement noir.
+/// Deux projecteurs ronds par côté : centre, axe et rayon.
+fn projectors() -> impl Iterator<Item = (Vec3, Vec3, f32)> {
+    [-1.0f32, 1.0].into_iter().flat_map(|side| {
+        [(0.50, 0.150, -1.945, 0.058), (0.645, 0.160, -1.905, 0.052)].map(|(x, y, z, r)| {
+            (vec3(side * x, y, z), vec3(side * 0.16, 0.30, -1.0).normalize(), r)
+        })
+    })
+}
+
 fn headlights() -> Mesh {
     let mut s = Shape::default();
-    for side in [-1.0f32, 1.0] {
-        for (x, y, z, r) in [(0.50, 0.150, -1.945, 0.058), (0.645, 0.160, -1.905, 0.052)] {
-            let toward = vec3(side * 0.16, 0.30, -1.0).normalize();
-            let at = vec3(side * x, y, z);
-            s.rod(at - toward * 0.05, at + toward * 0.018, r);
-        }
+    for (at, toward, r) in projectors() {
+        s.rod(at - toward * 0.05, at + toward * 0.018, 0.80 * r);
+    }
+    s.build()
+}
+
+/// Anneaux de jour à LED autour des projecteurs.
+fn day_rings() -> Mesh {
+    let mut s = Shape::default();
+    for (at, toward, r) in projectors() {
+        let turn = Quat::from_rotation_arc(Vec3::X, toward);
+        let at = Transform::from_translation(at).with_rotation(turn);
+        let ring = [(-0.02, 0.88 * r), (0.020, 0.88 * r), (0.020, 1.08 * r), (-0.02, 1.08 * r)];
+        s.lathe(at, &ring, 28);
     }
     s.build()
 }
@@ -788,19 +886,42 @@ fn patch(from: f32, to: f32, inner: f32, outer: f32, lift: f32) -> Mesh {
     shape.build()
 }
 
-fn taillights() -> Mesh {
+/// Bandeau à LED d'une aile à l'autre.
+fn tail_band() -> Mesh {
     let mut s = Shape::default();
     for side in [-1.0f32, 1.0] {
-        // Feux effilés qui remontent vers l'aile, reliés par un bandeau.
-        for (x, y, z, turn, half) in [
-            (0.44, 0.215, 1.985, 0.10, vec3(0.13, 0.020, 0.018)),
-            (0.635, 0.232, 1.945, 0.42, vec3(0.085, 0.036, 0.022)),
-        ] {
-            let rotation = Quat::from_rotation_y(side * turn) * Quat::from_rotation_z(side * 0.10);
-            s.block(Transform::from_xyz(side * x, y, z).with_rotation(rotation), half);
-        }
+        s.block(tail_place(side, 0.44, 0.215, 1.985, 0.10), vec3(0.13, 0.013, 0.018));
+        s.block(tail_place(side, 0.635, 0.262, 1.945, 0.42), vec3(0.085, 0.008, 0.022));
     }
     s.block(Transform::from_xyz(0.0, 0.200, 2.000), vec3(0.32, 0.007, 0.012));
+    s.build()
+}
+
+fn tail_place(side: f32, x: f32, y: f32, z: f32, turn: f32) -> Transform {
+    let rotation = Quat::from_rotation_y(side * turn) * Quat::from_rotation_z(side * 0.10);
+    Transform::from_xyz(side * x, y, z).with_rotation(rotation)
+}
+
+/// Feux stop : une grille de diodes dans chaque aile, et le troisième feu en haut du hayon.
+fn stop_lights() -> Mesh {
+    let mut s = Shape::default();
+    for side in [-1.0f32, 1.0] {
+        let place = tail_place(side, 0.635, 0.222, 1.945, 0.42);
+        for k in 0..14 {
+            let (i, j) = (k % 7, k / 7);
+            let at = vec3((i as f32 - 3.0) * 0.0235, 0.012 - 0.024 * j as f32, 0.0);
+            s.block(place * Transform::from_translation(at), vec3(0.0095, 0.0095, 0.024));
+        }
+    }
+    s.block(Transform::from_xyz(0.0, 0.885, 1.30), vec3(0.17, 0.009, 0.014));
+    s.build()
+}
+
+fn reverse_lights() -> Mesh {
+    let mut s = Shape::default();
+    for side in [-1.0f32, 1.0] {
+        s.block(tail_place(side, 0.44, 0.176, 1.982, 0.10), vec3(0.055, 0.012, 0.018));
+    }
     s.build()
 }
 

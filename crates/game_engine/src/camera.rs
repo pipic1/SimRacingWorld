@@ -294,11 +294,16 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         };
         camera.insert((Tonemapping::AcesFitted, grading));
     } else {
-        // AgX seul rend les teintes ternes : un peu de contraste et de saturation.
-        let grading = ColorGrading::with_identical_sections(
-            ColorGradingGlobal { post_saturation: 1.08, ..default() },
-            ColorGradingSection { contrast: 1.08, ..default() },
-        );
+        // AgX seul rend les teintes ternes. Pas de `contrast` : il retranche une valeur fixe et
+        // noyait tout ce qui est à l'ombre dans le noir.
+        let grading = ColorGrading {
+            global: ColorGradingGlobal {
+                exposure: crate::exposure::OPEN_AGX,
+                post_saturation: 1.22,
+                ..default()
+            },
+            ..default()
+        };
         camera.insert((Tonemapping::AgX, grading));
     }
     // Le SSAO et l'anticrénelage temporel excluent le MSAA.
@@ -330,7 +335,9 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         }
     }
     if high && settings.volumetrics {
-        camera.insert(VolumetricFog { step_count: 48, ambient_intensity: 0.05, ..default() });
+        // Pas d'ambiance : Bevy la compte à rebours, la plus forte sur ce qui touche l'objectif,
+        // et tout l'habitacle passait au gris.
+        camera.insert(VolumetricFog { step_count: 48, ambient_intensity: 0.0, ..default() });
     }
 }
 
