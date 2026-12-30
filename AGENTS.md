@@ -25,6 +25,8 @@
    - Embarqués via `embedded_asset!`, uniformes/textures d'extension en `@group(constants::MATERIAL_BIND_GROUP) @binding(100+)`.
    - Toujours écrire des vecteurs explicites (`vec2(...)`) dans l'arithmétique WGSL.
    - Sur le maillage asphalte (`road.rs` → `tarmac.wesl`), `VertexOutput.color.a` encode `1.0 - apex_cut` (débordement terre/gravier à l'intérieur des virages serrés ; `1.0` par défaut = aucun débordement).
+   - Feuillages `.glb` : `leaf.rs` + `leaf*.wesl`. `plant_tint` existe en Rust et en WESL et les deux calculs doivent rester identiques, sinon la teinte saute quand une plante passe de l'instance à la case fusionnée.
+   - Textures glTF : Bevy n'en fait pas les mipmaps, `vegetation.rs` les ajoute (`assets::with_mips`) puis retouche les matériaux pour qu'ils les relient.
 6. **Build & Sandbox Windows** :
    - `cargo check -p game_engine -p world_gen -p exporters --tests` fonctionne dans le sandbox (rapide, ~3 s).
    - Le linkage (`cargo run`, `cargo test`) utilise Visual Studio Build Tools (`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`) et les opérations `.git` / `git push` nécessitent d'exécuter hors sandbox (`BypassSandbox: true`).

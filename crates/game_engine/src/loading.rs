@@ -10,6 +10,7 @@ use crate::bounce::{self, Bounce};
 use crate::ground::{self, Arrays};
 use crate::openness::Openness;
 use crate::sky::{self, Air, Sky};
+use crate::vegetation::{Pack, Plant};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
@@ -30,6 +31,28 @@ const POLL: Duration = Duration::from_millis(300);
 pub struct LoadingPlugin {
     pub project: Option<PathBuf>,
     pub watch: bool,
+    /// Plantes modelées, livrées une fois par `vegetation`.
+    pub plants: Mutex<Option<Receiver<Arc<Pack>>>>,
+}
+
+/// Attente des plantes modelées ; au-delà, le monde se fait avec les procédurales.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Matière d'un morceau de décor répété.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Coat {
+    World(MaterialId),
+    /// Indice dans `vegetation::Skins`, et s'il s'agit de feuillage.
+    Plant(usize, bool),
+}
+
+impl Coat {
+    pub fn is_foliage(self) -> bool {
+        match self {
+            Self::World(id) => id.is_foliage(),
+            Self::Plant(_, leafy) => leafy,
+        }
+    }
 }
 
 /// Nouvelles du thread de chargement.
@@ -104,7 +127,7 @@ pub struct Model {
 pub struct Lod {
     pub start: f32,
     pub end: f32,
-    pub parts: Vec<(MaterialId, Mesh, Aabb)>,
+    pub parts: Vec<(Coat, Mesh, Aabb)>,
 }
 
 /// Groupe d'instances voisines. De loin, un seul maillage fusionné par matériau ; en deçà
@@ -113,7 +136,7 @@ pub struct Cell {
     pub center: Vec3,
     pub near: f32,
     pub far: f32,
-    pub merged: Vec<(MaterialId, Mesh, Aabb)>,
+    pub merged: Vec<(Coat, Mesh, Aabb)>,
     /// Vide si l'archétype n'a qu'un niveau de détail.
     pub instances: Vec<(usize, Instance)>,
 }
@@ -123,16 +146,24 @@ impl Plugin for LoadingPlugin {
         let quality = *app.world().resource::<Quality>();
         let (tx, rx) = channel();
         let (path, watch) = (self.project.clone(), self.watch);
+        let plants = self.plants.lock().ok().and_then(|mut p| p.take());
         std::thread::Builder::new()
             .name("chargement".into())
-            .spawn(move || work(path, watch, quality, tx))
+            .spawn(move || work(path, watch, quality, plants, tx))
             .expect("création du thread de chargement");
         app.insert_resource(Loader(Mutex::new(rx)));
     }
 }
 
-fn work(path: Option<PathBuf>, watch: bool, quality: Quality, tx: Sender<News>) {
+fn work(
+    path: Option<PathBuf>,
+    watch: bool,
+    quality: Quality,
+    plants: Option<Receiver<Arc<Pack>>>,
+    tx: Sender<News>,
+) {
     let mut seed = None;
+    let mut greenhouse = Greenhouse { plants, pack: None };
     // Empreinte lue avant le contenu : une écriture concurrente sera revue au tour suivant.
     let mut seen = path.as_deref().and_then(stamp);
     let first = match &path {
@@ -148,7 +179,7 @@ fn work(path: Option<PathBuf>, watch: bool, quality: Quality, tx: Sender<News>) 
             // Un échec d'envoi sera constaté par le message suivant.
             let _ = tx.send(News::Credits(p.attributions.join("\n")));
         }
-        let built = project.and_then(|p| build(p, quality, &mut seed));
+        let built = project.and_then(|p| build(p, quality, &mut seed, &mut greenhouse));
         tx.send(match built {
             Ok(b) => News::Ready(Box::new(b)),
             Err(e) => News::Failed(e),
@@ -187,10 +218,123 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
+/// Lot de plantes, attendu à la première génération seulement.
+struct Greenhouse {
+    plants: Option<Receiver<Arc<Pack>>>,
+    pack: Option<Arc<Pack>>,
+}
+
+impl Greenhouse {
+    fn open(&mut self) -> Arc<Pack> {
+        if let Some(plants) = self.plants.take() {
+            match plants.recv_timeout(PATIENCE) {
+                Ok(pack) => self.pack = Some(pack),
+                Err(e) => warn!("modèles de végétation absents ({e}) : plantes procédurales"),
+            }
+        }
+        self.pack.clone().unwrap_or_default()
+    }
+}
+
+/// Un modèle répété, procédural ou lu d'un `.glb`.
+struct Shape<'a> {
+    lods: Vec<Tier<'a>>,
+    /// Arbre à trois niveaux : tous ont les mêmes portées et partagent leurs cases.
+    tree: bool,
+}
+
+struct Tier<'a> {
+    reach: f32,
+    parts: Vec<(Coat, &'a MeshData)>,
+}
+
+impl<'a> Shape<'a> {
+    fn world(a: &'a world_gen::Archetype) -> Self {
+        let stage = |l: &'a world_gen::ArchetypeLod| Tier {
+            reach: l.max_distance,
+            parts: l.parts.iter().map(|(id, m)| (Coat::World(*id), m)).collect(),
+        };
+        let far = a.lods.last();
+        Self {
+            lods: a.lods.iter().map(stage).collect(),
+            tree: far.is_some_and(|l| l.parts.iter().all(|p| p.0 == MaterialId::TreeFar)),
+        }
+    }
+
+    fn plant(p: &'a Plant, leafy: &[bool]) -> Self {
+        let ranges = p.category.ranges();
+        let count = p.lods.len();
+        let lods = p.lods.iter().enumerate().map(|(k, parts)| Tier {
+            reach: if k + 1 == count { ranges[2] } else { ranges[k.min(1)] },
+            parts: parts.iter().map(|(m, d)| (Coat::Plant(*m, leafy[*m]), d)).collect(),
+        });
+        Self {
+            lods: lods.collect(),
+            // Un fichier aux niveaux incomplets fait case à part.
+            tree: p.category == crate::vegetation::Category::Trees && count == 3,
+        }
+    }
+
+    /// Sommets du dernier niveau : trop lourd, il n'est jamais recopié dans une case.
+    fn heavy(&self) -> bool {
+        let last = self.lods.last();
+        last.map_or(0, |l| l.parts.iter().map(|p| p.1.positions.len()).sum()) > MERGEABLE
+    }
+}
+
+const MERGEABLE: usize = 2_000;
+/// Portée d'un modèle sans niveau lointain (m).
+const HEAVY_REACH: f32 = 130.0;
+
+/// Remplace les plantes procédurales par celles du lot, au même endroit et à la même taille. Les
+/// sujets d'un lot portent des indices à la suite de ceux de `world`.
+fn replant(world: &RallyWorld, pack: &Pack) -> (Vec<bool>, Vec<world_gen::InstanceBatch>) {
+    let first = world.archetypes.len();
+    let choices: Vec<Vec<(usize, f32)>> = world
+        .archetypes
+        .iter()
+        .map(|a| {
+            let points = || {
+                let parts = a.lods.first().into_iter().flat_map(|l| &l.parts);
+                parts.flat_map(|(_, m)| &m.positions)
+            };
+            let height = points().map(|p| p[1]).fold(0.0, f32::max);
+            let radius = points().map(|p| p[0].hypot(p[2])).fold(0.0, f32::max);
+            pack.stand_ins(&a.name, height, radius)
+        })
+        .collect();
+    let mut out = Vec::new();
+    for batch in &world.batches {
+        let pool = &choices[batch.archetype];
+        if pool.is_empty() {
+            out.push(batch.clone());
+            continue;
+        }
+        let mut split: Vec<Vec<Instance>> = vec![Vec::new(); pool.len()];
+        for i in &batch.instances {
+            // Sujet tiré de la position : le même d'un chargement à l'autre.
+            let draw = (i.pos[0].to_bits().wrapping_mul(0x9E37_79B1)
+                ^ i.pos[2].to_bits().wrapping_mul(0xC2B2_AE3D))
+            .wrapping_mul(0x297A_2D39)
+                >> 12;
+            let k = draw as usize % pool.len();
+            split[k].push(Instance { scale: i.scale * pool[k].1, ..*i });
+        }
+        for ((plant, _), instances) in pool.iter().zip(split) {
+            if !instances.is_empty() {
+                let archetype = first + plant;
+                out.push(world_gen::InstanceBatch { archetype, center: batch.center, instances });
+            }
+        }
+    }
+    (choices.iter().map(|c| !c.is_empty()).collect(), out)
+}
+
 fn build(
     project: TrackProject,
     quality: Quality,
     texture_seed: &mut Option<u64>,
+    greenhouse: &mut Greenhouse,
 ) -> Result<Built, String> {
     let begin = Instant::now();
     let options = world_gen::Options {
@@ -240,21 +384,33 @@ fn build(
         Quality::High => (0, 1.0),
         Quality::Ultra => (0, 1.6),
     };
-    let lods_of = |i: usize| {
-        let lods = &world.archetypes[i].lods;
-        &lods[skip.min(lods.len().saturating_sub(1))..]
-    };
-    let models = (0..world.archetypes.len())
+    let pack = greenhouse.open();
+    let (replaced, batches) = replant(&world, &pack);
+    let mut shapes: Vec<Shape> = world.archetypes.iter().map(Shape::world).collect();
+    shapes.extend(pack.plants.iter().map(|p| Shape::plant(p, &pack.leafy)));
+    for shape in &mut shapes {
+        shape.lods.drain(..skip.min(shape.lods.len().saturating_sub(1)));
+        let heavy = shape.heavy();
+        if let ([only], true) = (shape.lods.as_mut_slice(), heavy) {
+            only.reach = only.reach.min(HEAVY_REACH);
+        }
+    }
+    let shapes = &shapes[..];
+    let models = (0..shapes.len())
         .into_par_iter()
         .map(|i| {
+            if replaced.get(i) == Some(&true) {
+                return Model { lods: Vec::new() };
+            }
             let mut start = 0.0;
-            let lods = lods_of(i)
+            let lods = shapes[i]
+                .lods
                 .iter()
                 .map(|lod| {
-                    let end = lod.max_distance * reach;
-                    let parts = lod.parts.iter().map(|(id, data)| {
-                        let (mesh, aabb) = assets::mesh(data, detailed && !id.is_foliage());
-                        (*id, mesh, aabb)
+                    let end = lod.reach * reach;
+                    let parts = lod.parts.iter().map(|(coat, data)| {
+                        let (mesh, aabb) = assets::mesh(data, detailed && !coat.is_foliage());
+                        (*coat, mesh, aabb)
                     });
                     let lod = Lod { start, end, parts: parts.collect() };
                     start = end;
@@ -265,24 +421,20 @@ fn build(
         })
         .collect();
 
-    // Les arbres partagent la planche des lointains : une case fusionne toutes les essences.
-    let is_tree = |i: usize| {
-        let far = world.archetypes[i].lods.last();
-        far.is_some_and(|l| l.parts.iter().all(|p| p.0 == MaterialId::TreeFar))
-    };
+    // Mêmes portées pour tous les arbres : une case fusionne toutes les essences.
     let mut groups: Vec<Vec<(usize, Instance)>> = Vec::new();
     let mut grass: Vec<(usize, Instance)> = Vec::new();
     let mut woods: HashMap<[i32; 2], usize> = HashMap::default();
-    for batch in &world.batches {
+    for batch in &batches {
         let list = batch.instances.iter().map(|i| (batch.archetype, *i));
-        if is_tree(batch.archetype) {
+        if shapes[batch.archetype].tree {
             let at = [batch.center[0] as i32, batch.center[2] as i32];
             let slot = *woods.entry(at).or_insert_with(|| {
                 groups.push(Vec::new());
                 groups.len() - 1
             });
             groups[slot].extend(list);
-        } else if is_grass(&world.archetypes[batch.archetype].lods) {
+        } else if world.archetypes.get(batch.archetype).is_some_and(|a| is_grass(&a.lods)) {
             grass.extend(list);
         } else {
             groups.push(list.collect());
@@ -290,7 +442,7 @@ fn build(
     }
     let mut cells: Vec<Cell> = groups
         .par_iter()
-        .flat_map_iter(|instances| split_cells(&lods_of, reach, instances, detailed))
+        .flat_map_iter(|instances| split_cells(shapes, reach, instances, detailed))
         .collect();
     cells.extend(grass_cells(&world.archetypes, reach, &grass));
 
@@ -513,7 +665,7 @@ fn grass_cells(
                 center,
                 near: 0.0,
                 far: GRASS[tier].0 * reach + 0.5 * spread,
-                merged: vec![(MaterialId::GrassBlades, mesh, aabb)],
+                merged: vec![(Coat::World(MaterialId::GrassBlades), mesh, aabb)],
                 instances: Vec::new(),
             }
         })
@@ -525,15 +677,18 @@ fn grass_cells(
 ///
 /// Les archétypes d'un même groupe ont les mêmes portées et un dernier niveau de même
 /// matériau.
-fn split_cells<'a>(
-    lods_of: &impl Fn(usize) -> &'a [world_gen::ArchetypeLod],
+fn split_cells(
+    shapes: &[Shape],
     reach: f32,
     instances: &[(usize, Instance)],
     tangents: bool,
 ) -> Vec<Cell> {
-    let Some(lods) = instances.first().map(|i| lods_of(i.0)) else { return Vec::new() };
+    let Some(lods) = instances.first().map(|i| &shapes[i.0].lods[..]) else {
+        return Vec::new();
+    };
+    let heavy = instances.first().is_some_and(|i| shapes[i.0].heavy());
     let Some(last) = lods.last() else { return Vec::new() };
-    let far = last.max_distance * reach;
+    let far = last.reach * reach;
     let size = if far < 200.0 { 32.0 } else { 64.0 };
     let mut groups: HashMap<(i32, i32), Vec<(usize, Instance)>> = HashMap::default();
     for (model, i) in instances {
@@ -552,19 +707,21 @@ fn split_cells<'a>(
             // Au-delà, chaque instance montrerait de toute façon son dernier niveau : le
             // passage au maillage fusionné est invisible.
             let near = match lods {
-                [.., previous, _] => previous.max_distance * reach * 1.06 + spread + 4.0,
+                _ if heavy => far + spread,
+                [.., previous, _] => previous.reach * reach * 1.06 + spread + 4.0,
                 _ => 0.0,
             };
-            let mut parts: Vec<(MaterialId, MeshData)> = Vec::new();
-            for (model, i) in &instances {
-                let lods = lods_of(*model);
-                let Some(shown) = lods.last() else { continue };
+            let mut parts: Vec<(Coat, MeshData)> = Vec::new();
+            for (model, i) in instances.iter().filter(|_| !heavy) {
+                let Some(shown) = shapes[*model].lods.last() else { continue };
                 for (id, data) in &shown.parts {
                     let slot = parts.iter().position(|p| p.0 == *id).unwrap_or_else(|| {
                         parts.push((*id, MeshData::default()));
                         parts.len() - 1
                     });
-                    if id.is_foliage() || *id == MaterialId::Hedge {
+                    if matches!(id, Coat::Plant(..)) {
+                        assets::merge_plant(&mut parts[slot].1, data, i, center);
+                    } else if id.is_foliage() || *id == Coat::World(MaterialId::Hedge) {
                         assets::merge_instance_tinted(&mut parts[slot].1, data, i, center);
                     } else {
                         assets::merge_instance(&mut parts[slot].1, data, i, center);

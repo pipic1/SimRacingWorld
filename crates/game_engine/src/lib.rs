@@ -21,6 +21,7 @@ mod guide;
 mod hud;
 mod impostor;
 mod input;
+mod leaf;
 mod loading;
 mod marks;
 mod menu;
@@ -37,6 +38,7 @@ mod splits;
 pub mod srwchunk;
 mod stage;
 mod telemetry;
+mod vegetation;
 mod vehicle;
 
 mod debris;
@@ -113,9 +115,19 @@ pub fn run(options: Options) -> AppExit {
         ..default()
     };
 
+    let root = vegetation::assets_root();
+    let assets = AssetPlugin {
+        file_path: root
+            .as_deref()
+            .map_or_else(|| "assets".into(), |r| r.to_string_lossy().into_owned()),
+        ..default()
+    };
+    let (out, plants) = std::sync::mpsc::channel();
+
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
+            .set(assets)
             .set(WindowPlugin {
                 primary_window: Some(window),
                 exit_condition: ExitCondition::OnPrimaryClosed,
@@ -132,10 +144,16 @@ pub fn run(options: Options) -> AppExit {
     .insert_resource(ClearColor(Color::srgb(0.05, 0.06, 0.07)))
     .insert_resource(GlobalAmbientLight::NONE)
     .add_plugins((
-        loading::LoadingPlugin { project: options.project, watch: options.watch },
+        loading::LoadingPlugin {
+            project: options.project,
+            watch: options.watch,
+            plants: std::sync::Mutex::new(Some(plants)),
+        },
         // Matières et effets : Bevy limite la longueur d'une liste d'extensions.
         (
             foliage::FoliagePlugin,
+            leaf::LeafPlugin,
+            vegetation::VegetationPlugin { root, out },
             impostor::ImpostorPlugin,
             ground::GroundPlugin,
             rock::RockPlugin,

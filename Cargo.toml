@@ -31,6 +31,8 @@ bevy = { version = "0.20.1", default-features = false, features = [
   "multi_threaded", "bevy_ui", "bevy_ui_render", "x11", "wayland", "android-native-activity",
   # Ombre des nuages projetée par le soleil.
   "pbr_light_textures",
+  # Écorces des modèles de végétation.
+  "jpeg",
 ] }
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
 

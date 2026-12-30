@@ -257,8 +257,8 @@ impl Barriers<'_, '_> {
                         let model = if r(11) < 0.6 { "grass_b" } else { "grass_c" };
                         put(model, side * 0.36, None, 0.45 + 0.4 * r(12), 13);
                     }
-                    if r(14) < 0.12 {
-                        put("fern", -side * 0.45, None, 0.5 + 0.35 * r(15), 16);
+                    if r(14) < 0.20 {
+                        put("fern", -side * 0.45, None, 0.8 + 0.45 * r(15), 16);
                     }
                 }
             }

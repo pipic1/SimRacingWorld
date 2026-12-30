@@ -80,6 +80,16 @@ fn species(
     if r.unit() < 0.6 * deep { kinds[2] } else { kinds[(r.unit() * 3.0) as usize] }
 }
 
+/// Échelle d'une plante, de 0,8 à 1,25 : tirée de sa seule position, elle ne dépend ni de
+/// l'ordre de pose ni du reste du décor.
+fn growth(seed: u64, p: V2) -> f32 {
+    0.8 + 0.45 * hash2(seed ^ 0x6120, (p[0] * 32.0) as i32, (p[1] * 32.0) as i32)
+}
+
+/// Recul des arbres depuis le bord de la chaussée (m) : au plus près, fougères, herbes hautes
+/// et buissons ancrent talus et murets.
+const TREE_LINE: f32 = 4.5;
+
 struct Candidate {
     item: Placement,
     /// Distance approximative à la spéciale, pour alléger d'abord les lointains.
@@ -145,7 +155,7 @@ pub fn trees(site: &Site, cover: &LandCover, leaves: &[LeafKind], single: &[V2])
                 },
                 pos: [p[0], g.height, p[1]],
                 yaw: rng.range(0.0, TAU),
-                scale: rng.range(0.7, 1.1),
+                scale: growth(site.relief.project.seed, *p),
             });
         }
     }
@@ -251,7 +261,7 @@ fn scatter(
         let margin = if bush { 0.9 } else { 2.0 };
         if fields.iter().any(|f| f.near(p, 2.0) && f.sdf(p) < 1.0)
             || parkings.iter().any(|f| f.near(p, 2.0) && f.sdf(p) < 1.5)
-            || (d < 70.0 && site.main_outside(p) < margin)
+            || (d < 70.0 && site.main_outside(p) < if bush { margin } else { TREE_LINE })
             || (d < 90.0 && site.barrier(p) < 0.4)
             || site.road_outside(p) < 0.6 * margin
             || site.building(p) < 1.2 * margin
@@ -313,6 +323,8 @@ fn scatter(
                 v if v < 0.34 => "bush_a",
                 v if v < 0.62 => "bush_b",
                 v if v < 0.78 => "bush_c",
+                // Un jeune arbre reste derrière les buissons.
+                _ if gap < TREE_LINE => "bush_b",
                 _ => young,
             }
         } else if hedge && g.height < 1600.0 {
@@ -324,7 +336,7 @@ fn scatter(
                 v if v < 0.74 => "ash_c",
                 _ => species(seed, p, g.height, true, open, 0.0, &mut r),
             }
-        } else if gap < 6.0 && r.unit() < 0.55 {
+        } else if gap < 8.0 && r.unit() < 0.55 {
             // Lisière de la route : jeunes sujets sous les grands arbres.
             young
         } else if broad && r.unit() < 0.12 {
@@ -333,26 +345,18 @@ fn scatter(
         } else {
             species(seed, p, g.height, broad, open, deep, &mut r)
         };
-        // Lisières et arbres isolés plus bas que le cœur des bois, où se côtoient vieux
-        // sujets, arbres faits et perches qui attendent la lumière.
+        // Quelques vieux sujets parmi les chênes.
         let age = if bush { 0.5 } else { r.unit() };
         let model = match model {
             "oak_a" | "oak_b" | "oak_c" if age > 0.80 => "oak_old",
             m => m,
         };
-        let size = if open && chance < 0.3 { 0.72 } else { 0.9 };
-        let size =
-            size * match age {
-                v if v < 0.2 => 0.58,
-                v if v > 0.88 && model != "oak_old" => 1.25,
-                _ => 1.0,
-            } * if bush { r.range(0.72, 1.32) } else { 1.0 + 0.38 * deep };
         out.push(Candidate {
             item: Placement {
                 model,
                 pos: [p[0], g.height - 0.05, p[1]],
                 yaw: r.range(0.0, TAU),
-                scale: size * r.range(0.74, 1.18),
+                scale: growth(seed, p),
             },
             dist: d,
             draw: r.unit(),
@@ -375,6 +379,7 @@ fn understory(
     const STEP: f32 = 3.2;
     const REACH: f32 = 115.0;
     let biome = &site.relief.project.biome;
+    let seed = site.relief.project.seed;
     let n = (CHUNK_SIZE / STEP) as usize;
     let mut rng = Rng::new(
         mix(site.relief.project.seed ^ 0x05E5)
@@ -441,7 +446,6 @@ fn understory(
             }
         } else {
             // Pierres affleurantes et buissons, groupés par taches dans les prés.
-            let seed = site.relief.project.seed;
             let patch = fbm(seed ^ 0x57E, p[0] / 26.0, p[1] / 26.0, 0, 2);
             let scrub = fbm(seed ^ 0x5C2B, p[0] / 34.0, p[1] / 34.0, 0, 2);
             let stones = 0.10 * smoothstep(0.05, 0.35, patch) + 0.004;
@@ -463,6 +467,13 @@ fn understory(
         if model.starts_with("log") && gap < 5.0 {
             continue;
         }
+        // Les plantes varient peu autour de leur taille ; pierres et bois mort gardent la leur.
+        let plant = ["haw", "haz", "spr", "bee", "bush"].iter().any(|k| model.starts_with(k));
+        let (model, scale) = match (plant, gap < TREE_LINE) {
+            (true, true) if !model.starts_with("bush") => ("bush_b", growth(seed, p)),
+            (true, _) => (model, growth(seed, p)),
+            _ => (model, scale),
+        };
         let sunk = if model.starts_with("rock") || model.starts_with("mossy") {
             0.10 * scale
         } else {
@@ -622,9 +633,9 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 let q = node.at(sec, side * l);
                 let p = [q[0] + node.forward[0] * along, q[2] + node.forward[1] * along];
                 let hit = path.nearest(p, 40.0)?;
-                // `margin < -0.05` : bande immédiate d'accotement (0–20 cm du bord du bitume).
+                // `margin < -0.05` : bande immédiate d'accotement (12–20 cm du bord du bitume).
                 let edge_lip = margin < -0.05;
-                let min_gap = if edge_lip { 0.02 } else { 0.20 };
+                let min_gap = if edge_lip { 0.12 } else { 0.20 };
                 let bar_min = margin.max(0.0);
                 // Jamais sur la chaussée, y compris celle d'un autre tronçon.
                 if hit.gap - hit.node.half < min_gap
@@ -660,6 +671,9 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 // Un affleurement s'enfonce dans la pente.
                 let sunk = if model.starts_with("crag") { 0.02 * scale } else { 0.0 };
                 let y = ground.height - sunk;
+                let plant =
+                    model == "fern" || model.starts_with("bush") || model.ends_with("_young");
+                let scale = if plant { growth(project.seed, p) } else { scale };
                 out.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
                 Some(())
             };
@@ -692,7 +706,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                         v if v < 0.42 => ("fern", rng.range(0.7, 1.35), 0.0),
                         v if v < 0.6 => ("grass_c", rng.range(0.6, 1.1), 0.0),
                         v if v < 0.68 => ("bush_b", rng.range(0.5, 1.0), 0.7),
-                        v if v < 0.72 && away > 2.5 => ("spruce_young", rng.range(0.4, 1.0), 0.7),
+                        v if v < 0.72 && l > node.half + TREE_LINE => ("spruce_young", 1.0, 0.7),
                         v if v < 0.735 && away > 3.5 => ("stump", rng.range(0.8, 1.3), 0.7),
                         v if v < 0.75 && away > 5.0 => ("log_a", rng.range(0.8, 1.3), 1.5),
                         v if v < 0.765 && away > 5.0 => ("log_b", rng.range(0.8, 1.3), 1.5),
@@ -743,7 +757,8 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     let p = [q[0] + node.forward[0] * along, q[2] + node.forward[1] * along];
                     let wall_gap = site.barrier(p);
                     if (0.06..0.62).contains(&wall_gap) {
-                        let model = if woody && rng.unit() < 0.25 {
+                        // Fougères surtout sous bois, quelques-unes au frais des murets nus.
+                        let model = if rng.unit() < if woody { 0.40 } else { 0.18 } {
                             "fern"
                         } else if rng.unit() < 0.72 {
                             "grass_wall"
@@ -830,7 +845,11 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                         let (l, along) = (edge + foot + rng.range(-1.3, 0.5), rng.range(0.0, 2.0));
                         let yaw = rng.range(0.0, TAU);
                         if rng.unit() < 0.55 * lush * thin {
-                            let model = if rng.unit() < 0.6 { "grass_b" } else { "grass_c" };
+                            let model = match rng.unit() {
+                                v if v < 0.28 => "fern",
+                                v if v < 0.7 => "grass_b",
+                                _ => "grass_c",
+                            };
                             put(model, l, along, yaw, rng.range(0.5, 1.0), -0.01);
                         } else if rng.unit() < 0.7 * thin {
                             let model = if rng.unit() < 0.5 { "stone_a" } else { "stone_b" };
@@ -929,12 +948,12 @@ fn quirks(p: &Placement) -> (V2, [f32; 3]) {
         "rock" => (0.55, 0.24),
         "coping" | "mossy" => (0.22, 0.22),
         "crag" => (0.10, 0.14),
-        "bush" | "fern" => (0.14, 0.16),
+        "bush" | "fern" => (0.05, 0.12),
         "grass" | "flower" => (0.13, 0.18),
         "hedge" => (0.03, 0.06),
         "trim" => (0.0, 0.0),
         "stump" | "log" => (0.05, 0.12),
-        "spruce" | "fir" | "larch" => (0.03, 0.10),
+        "spruce" | "fir" | "larch" => (0.05, 0.10),
         "pine" | "oak" | "beech" | "maple" | "birch" | "ash" | "hawthorn" | "hazel" => (0.05, 0.12),
         "marker" | "snow" | "utility" => (0.03, 0.0),
         _ => return ([0.0; 2], [1.0; 3]),

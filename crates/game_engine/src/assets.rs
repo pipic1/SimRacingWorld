@@ -41,13 +41,19 @@ pub fn pose(i: &Instance) -> Transform {
 
 /// Ajoute une instance à un maillage fusionné relatif à `origin`.
 pub fn merge_instance(out: &mut MeshData, source: &MeshData, i: &Instance, origin: Vec3) {
-    merge_instance_with(out, source, i, origin, false);
+    merge_instance_with(out, source, i, origin, None);
 }
 
 /// Variante avec légère variation de teinte par instance (arbres, haies, buissons) :
 /// casse l'effet bloc sans coût GPU supplémentaire.
 pub fn merge_instance_tinted(out: &mut MeshData, source: &MeshData, i: &Instance, origin: Vec3) {
-    merge_instance_with(out, source, i, origin, true);
+    merge_instance_with(out, source, i, origin, Some(instance_tint(i)));
+}
+
+/// Variante des plantes modelées : la teinte que leur donne de près `leaf_light.wesl`.
+pub fn merge_plant(out: &mut MeshData, source: &MeshData, i: &Instance, origin: Vec3) {
+    let tint = crate::leaf::plant_tint(i.pos[0], i.pos[2]);
+    merge_instance_with(out, source, i, origin, Some(tint));
 }
 
 fn instance_tint(i: &Instance) -> [f32; 3] {
@@ -68,7 +74,7 @@ fn merge_instance_with(
     source: &MeshData,
     i: &Instance,
     origin: Vec3,
-    tint: bool,
+    tint: Option<[f32; 3]>,
 ) {
     let base = out.positions.len() as u32;
     let pose = pose(i);
@@ -85,8 +91,7 @@ fn merge_instance_with(
         }),
     );
     out.uvs.extend_from_slice(&source.uvs);
-    if tint {
-        let t = instance_tint(i);
+    if let Some(t) = tint {
         if source.colors.len() == source.positions.len() {
             out.colors.extend(
                 source.colors.iter().map(|c| [c[0] * t[0], c[1] * t[1], c[2] * t[2], c[3]]),
@@ -190,6 +195,49 @@ pub fn backdrop(source: &Backdrop, normal: bool) -> (Image, Option<Image>) {
     )
 }
 
+/// Nature d'une texture chargée sans mipmaps.
+#[derive(Clone, Copy)]
+pub enum Mips {
+    Color,
+    Leaves,
+    Normal,
+}
+
+/// Ajoute ses mipmaps à une texture RGBA8 carrée ; toute autre est rendue telle quelle. `half`
+/// abandonne le niveau le plus fin.
+pub fn with_mips(source: Image, kind: Mips, half: bool) -> Image {
+    let (w, h) = (source.width(), source.height());
+    let format = source.texture_descriptor.format;
+    let rgba = matches!(format, TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm);
+    let (Some(data), true) = (&source.data, rgba && w == h && w.is_power_of_two() && w >= 16)
+    else {
+        return source;
+    };
+    if source.texture_descriptor.mip_level_count > 1 {
+        return source;
+    }
+    let kind = match kind {
+        Mips::Color => Mip::Color,
+        // Couverture corrigée rameau par rameau.
+        Mips::Leaves => Mip::Twigs(8),
+        Mips::Normal => Mip::Normal,
+    };
+    let mut chain = mip_chain(data.clone(), [w, h], kind);
+    let mut side = w;
+    if half {
+        chain.drain(..(w * h * 4) as usize);
+        side /= 2;
+    }
+    let mut out = image([side; 2], chain, format, 8);
+    out.sampler = match out.sampler {
+        ImageSampler::Descriptor(d) if matches!(kind, Mip::Twigs(_)) => {
+            ImageSampler::Descriptor(ImageSamplerDescriptor { anisotropy_clamp: 4, ..d })
+        }
+        s => s,
+    };
+    out
+}
+
 fn image([w, h]: [u32; 2], mips: Vec<u8>, format: TextureFormat, anisotropy: u16) -> Image {
     let extent = Extent3d { width: w, height: h, depth_or_array_layers: 1 };
     let mut image =
@@ -216,6 +264,8 @@ enum Mip {
     /// cela le feuillage s'évapore avec la distance. Chaque case de la planche est
     /// corrigée à part, d'où leur nombre par côté.
     Cutout(u32),
+    /// Comme `Cutout`, en gardant le contraste du feuillage de loin.
+    Twigs(u32),
     Linear,
     Normal,
 }
@@ -251,7 +301,7 @@ fn mip_chain(base: Vec<u8>, size: [u32; 2], kind: Mip) -> Vec<u8> {
                         let c = [0, 1, 2].map(|k| encode(mean(&|t| decode[t[k] as usize])));
                         [c[0], c[1], c[2], alpha.round() as u8]
                     }
-                    Mip::Cutout(_) => {
+                    Mip::Cutout(_) | Mip::Twigs(_) => {
                         // Pondération par l'alpha : la couleur des vides ne déteint pas.
                         let total = 4.0 * alpha + 4.0;
                         let c = [0, 1, 2].map(|k| {
@@ -280,10 +330,49 @@ fn mip_chain(base: Vec<u8>, size: [u32; 2], kind: Mip) -> Vec<u8> {
         previous = next;
     }
 
-    if let Mip::Cutout(tiles) = kind {
+    if let Mip::Twigs(_) = kind {
+        crispen(&mut out, size[0] as usize);
+    }
+    if let Mip::Cutout(tiles) | Mip::Twigs(tiles) = kind {
         preserve_coverage(&mut out, size[0] as usize, tiles as usize);
     }
     out
+}
+
+/// Rend à chaque niveau le contraste que la réduction efface : écarts au niveau suivant
+/// amplifiés, couleur comme alpha. Le feuillage lointain garde ses ombres et ses trous au lieu
+/// de fondre en aplats.
+fn crispen(chain: &mut [u8], size: usize) {
+    const COLOR: f32 = 1.9;
+    const ALPHA: f32 = 1.6;
+    let (_, mut rest) = chain.split_at_mut(size * size * 4);
+    let mut side = size / 2;
+    while side >= 8 {
+        let (level, next) = rest.split_at_mut(side * side * 4);
+        let half = side / 2;
+        for y in 0..side {
+            for x in 0..side {
+                // Bilinéaire : le niveau suivant ne laisse pas de damier.
+                let split = |v: usize| {
+                    let t = (v as f32 + 0.5) * 0.5 - 0.5;
+                    let low = t.floor().max(0.0) as usize;
+                    (low, (low + 1).min(half - 1), (t - low as f32).clamp(0.0, 1.0))
+                };
+                let ((x0, x1, tx), (y0, y1, ty)) = (split(x), split(y));
+                for k in 0..4 {
+                    let at = |x: usize, y: usize| next[(y * half + x) * 4 + k] as f32;
+                    let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
+                    let low = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
+                    let soft = top + (low - top) * ty;
+                    let v = &mut level[(y * side + x) * 4 + k];
+                    let gain = if k == 3 { ALPHA } else { COLOR };
+                    *v = (soft + (*v as f32 - soft) * gain).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        rest = next;
+        side = half;
+    }
 }
 
 /// Corrige l'alpha de chaque niveau, une fois tous réduits depuis des alphas intacts,
@@ -372,6 +461,24 @@ mod tests {
             assert!((m1 - target).abs() < 0.06, "{id:?} mip1: {m1} vs {target}");
             assert!((m2 - target).abs() < 0.08, "{id:?} mip2: {m2} vs {target}");
         }
+    }
+
+    #[test]
+    fn twig_mips_keep_more_contrast_at_the_same_brightness() {
+        // Clairs et ombres au hasard, comme un feuillage.
+        let texel = |i: u32| (i.wrapping_mul(0x9E37_79B1) >> 24) as u8;
+        let base: Vec<u8> = (0..64 * 64).flat_map(|i| [texel(i), 90, 40, 255]).collect();
+        let stats = |kind: Mip| {
+            let mips = mip_chain(base.clone(), [64; 2], kind);
+            let second = (64 * 64 + 32 * 32) * 4;
+            let px = &mips[second..second + 16 * 16 * 4];
+            let red: Vec<f32> = px.iter().step_by(4).map(|v| *v as f32).collect();
+            let mean = red.iter().sum::<f32>() / 256.0;
+            (mean, red.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / 256.0)
+        };
+        let ((soft, low), (crisp, high)) = (stats(Mip::Cutout(1)), stats(Mip::Twigs(1)));
+        assert!((soft - crisp).abs() < 3.0, "{soft} / {crisp}");
+        assert!(high > 1.8 * low, "{high} / {low}");
     }
 
     #[test]

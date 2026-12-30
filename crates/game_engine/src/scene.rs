@@ -5,11 +5,12 @@ use crate::assets::TextureSet;
 use crate::camera::GameCamera;
 use crate::foliage::{self, FoliageMaterial, Skin};
 use crate::ground::{self, Arrays, GroundMaterial};
-use crate::loading::{Built, Cell, Loader, News};
+use crate::loading::{Built, Cell, Coat, Loader, News};
 use crate::sky::{GLOW_EXPONENT, Sky};
 use crate::stage::{Frozen, Stage, Tick};
 use crate::tape::{self, TapeMaterial};
 use crate::tarmac::{self, Tarmac, TarmacMaterial};
+use crate::vegetation::Skins;
 use crate::{bounce, clouds};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Exposure;
@@ -153,13 +154,14 @@ fn receive(
     mut images: ResMut<Assets<Image>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
     mut windy: ResMut<Assets<FoliageMaterial>>,
-    (mut soils, mut soil_textures, quality, mut roads, mut tapes, device): (
+    (mut soils, mut soil_textures, quality, mut roads, mut tapes, device, skins): (
         ResMut<Assets<GroundMaterial>>,
         ResMut<GroundTextures>,
         Res<Quality>,
         ResMut<Assets<TarmacMaterial>>,
         ResMut<Assets<TapeMaterial>>,
         Res<RenderDevice>,
+        Res<Skins>,
     ),
 ) {
     let mut built = match loader.poll() {
@@ -324,6 +326,13 @@ fn receive(
         }
     }
 
+    let skin_of = |coat: Coat| match coat {
+        Coat::World(id) => &materials.0[&id],
+        Coat::Plant(k, _) => &skins.0[k],
+    };
+    // Trop fins ou trop loin pour que leur ombre se lise.
+    let shadowless =
+        |coat: Coat| matches!(coat, Coat::World(MaterialId::GrassBlades | MaterialId::TreeFar));
     flora.root = Some(root);
     flora.models = models
         .into_iter()
@@ -337,12 +346,12 @@ fn receive(
                 let range =
                     VisibilityRange { start_margin: fade(lod.start), end_margin: end, ..default() };
                 for (id, mesh, aabb) in lod.parts {
-                    let (near_skin, far_skin) = &materials.0[&id];
+                    let (near_skin, far_skin) = skin_of(id);
                     // LOD ≥ 1 : shader simple (sans vent ni bruit par feuille) et sans ombre portée.
-                    let skin = if k == 0 { near_skin.clone() } else { far_skin.clone() };
-                    let no_shadow = id == MaterialId::GrassBlades
-                        || id == MaterialId::TreeFar
-                        || (k > 0 && id.is_foliage());
+                    // Les plantes modelées gardent vent et teinte propre jusqu'à la fusion.
+                    let own = matches!(id, Coat::Plant(..));
+                    let skin = if k == 0 || own { near_skin.clone() } else { far_skin.clone() };
+                    let no_shadow = shadowless(id) || (k > 0 && id.is_foliage());
                     parts.push((skin, no_shadow, (Mesh3d(meshes.add(mesh)), aabb, range.clone())));
                 }
             }
@@ -365,8 +374,8 @@ fn receive(
                     },
                     ChildOf(parent),
                 ));
-                materials.0[&id].1.dress(&mut entity);
-                if matches!(id, MaterialId::GrassBlades | MaterialId::TreeFar) {
+                skin_of(id).1.dress(&mut entity);
+                if shadowless(id) || matches!(id, Coat::Plant(..)) {
                     entity.insert(NotShadowCaster);
                 }
             }

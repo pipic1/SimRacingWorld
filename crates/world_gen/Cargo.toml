@@ -12,3 +12,8 @@ track_core.workspace = true
 rayon.workspace = true
 image.workspace = true
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
+
+[dev-dependencies]
+# Outil hors ligne `examples/bake_vegetation.rs`.
+meshopt = "0.7"
+serde_json.workspace = true
