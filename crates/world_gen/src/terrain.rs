@@ -229,6 +229,7 @@ fn leaf(relief: &Relief, soil: &Soil, min: V2, cell: f32, n: usize, buf: &mut Bu
                 forest: 0.7 * c.forest * (1.0 - far) * open,
                 canopy: c.forest.max(mapped) * far,
                 bare: 0.8 * c.scree.max(0.8 * c.rock) * open,
+                cut: near,
             });
         }
     }
@@ -388,7 +389,7 @@ pub fn patches(relief: &Relief, cover: &LandCover, leaves: &[Leaf]) -> Vec<Groun
                     let [_, _, rock, _, grass] = tint.land(p, v, leaf.cell);
                     out.positions.push(std::array::from_fn(|a| p[a] - origin[a]));
                     out.normals.push(v.n);
-                    out.tints.push([grass[0], grass[1], grass[2], rock[1]]);
+                    out.tints.push([grass[0], grass[1], grass[2], lerp(rock[1], 1.0, v.cut)]);
                     let [field, others @ ..] = v.land;
                     let [snow, rock, scree] = others.map(|w| (0.5 + w).clamp(0.0, 1.0));
                     // Lisière des cultures nette à un ou deux mètres près.

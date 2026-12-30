@@ -134,7 +134,7 @@ fn hedge(seed: u64, cards: usize) -> Parts {
 }
 
 /// Bloc de basalte : icosaèdre subdivisé, déformé et facetté.
-fn boulder(seed: u64, subdivisions: usize, squash: f32) -> Parts {
+fn boulder(seed: u64, subdivisions: usize, squash: f32, blocky: bool) -> Parts {
     let g = (1.0 + 5.0f32.sqrt()) * 0.5;
     let ico: Vec<V3> = [
         [-1.0, g, 0.0],
@@ -188,17 +188,28 @@ fn boulder(seed: u64, subdivisions: usize, squash: f32) -> Parts {
     }
     // Plans de cassure : des méplats et des arêtes, comme un bloc éclaté.
     let mut rng = Rng::new(seed ^ 0xB10C);
-    let cuts: Vec<(V3, f32)> = (0..7)
+    let mut cuts: Vec<(V3, f32)> = (0..7)
         .map(|_| {
             let dir = [rng.range(-1.0, 1.0), rng.range(-0.5, 1.0), rng.range(-1.0, 1.0)];
             (normalize(dir), rng.range(0.34, 0.5))
         })
         .collect();
+    if blocky {
+        // Diaclases à peu près perpendiculaires : un pavé irrégulier, aux coins cassés.
+        for k in 0..6 {
+            let mut dir = [0.0f32; 3].map(|_| rng.range(-0.24, 0.24));
+            dir[k / 2] = if k % 2 == 0 { 1.0 } else { -1.0 };
+            cuts.push((normalize(dir), rng.range(0.33, 0.43)));
+        }
+        cuts.iter_mut().take(7).for_each(|(_, d)| *d += 0.1);
+    }
+    let radius = if blocky { 0.74 } else { 0.55 };
     let mut mesh = MeshData::default();
     let tile = MaterialId::Rock.tile_size() * 0.5;
     for t in tris {
         let ps = t.map(|p| {
-            let k = 0.55 + 0.17 * fbm(seed, p[0] * 1.6 + p[1] * 0.7, p[2] * 1.6 - p[1] * 1.3, 0, 3);
+            let k =
+                radius + 0.17 * fbm(seed, p[0] * 1.6 + p[1] * 0.7, p[2] * 1.6 - p[1] * 1.3, 0, 3);
             let k = cuts.iter().fold(k, |k, (n, d)| {
                 let towards = p[0] * n[0] + p[1] * n[1] + p[2] * n[2];
                 if towards > 1e-3 { k.min(d / towards) } else { k }
@@ -216,6 +227,44 @@ fn boulder(seed: u64, subdivisions: usize, squash: f32) -> Parts {
             }
         });
         mesh.push_facet(&ps, &uvs, [1.0; 3]);
+    }
+    vec![(MaterialId::Rock, mesh)]
+}
+
+/// Affleurement : gros blocs fracturés, serrés les uns contre les autres. L'axe X suit le
+/// talus ; `detail` va de 0 (lointain) à 3.
+fn outcrop(seed: u64, detail: usize) -> Parts {
+    let mut rng = Rng::new(seed ^ 0xC4A6);
+    let mut mesh = MeshData::default();
+    // Centre, taille et part du détail de chaque bloc.
+    let mut blocks = vec![([0.0, 0.0, 0.0], [1.05, 0.95, 0.85], 0)];
+    if detail > 0 {
+        for side in [-1.0f32, 1.0] {
+            let at = [side * rng.range(0.55, 0.75), rng.range(-0.25, 0.05), rng.range(-0.1, 0.2)];
+            let s = rng.range(0.55, 0.8);
+            blocks.push((at, [s * 1.15, s * rng.range(0.8, 1.05), s], 1));
+        }
+        let at = [rng.range(-0.3, 0.3), rng.range(0.28, 0.42), -0.3];
+        blocks.push((at, [0.75, 0.5, 0.6], 1));
+    }
+    for (k, (at, size, less)) in blocks.into_iter().enumerate() {
+        let part = boulder(seed + 7 * k as u64, detail.saturating_sub(less), 1.0, true);
+        let shade = rng.range(1.35, 1.8);
+        let (sin, cos) = rng.range(-0.35f32, 0.35).sin_cos();
+        for (_, block) in part {
+            for t in block.indices.as_chunks::<3>().0 {
+                let v = t.map(|i| i as usize);
+                let ps = v.map(|i| {
+                    let p = block.positions[i];
+                    let p = [p[0] * size[0], (p[1] - 0.18) * size[1], p[2] * size[2]];
+                    add([p[0] * cos - p[2] * sin, p[1], p[0] * sin + p[2] * cos], at)
+                });
+                // Le pied, pris dans la terre, est plus sombre.
+                let low = ps.iter().map(|p| p[1]).sum::<f32>() / 3.0;
+                let c = shade * (0.62 + 0.38 * ((low + 0.3) / 0.45).clamp(0.0, 1.0));
+                mesh.push_facet(&ps, &v.map(|i| block.uvs[i]), [c, c * 0.985, c * 0.95]);
+            }
+        }
     }
     vec![(MaterialId::Rock, mesh)]
 }
@@ -316,12 +365,20 @@ pub fn library(span: f32) -> Vec<Model> {
         out.push(model(name, lods, None, 0.75));
     }
     for (name, seed, squash) in [("rock_a", 330, 0.8), ("rock_b", 331, 1.05)] {
-        let lods = vec![(60.0, boulder(seed, 2, squash)), (260.0, boulder(seed, 1, squash))];
+        let lods =
+            vec![(60.0, boulder(seed, 2, squash, false)), (260.0, boulder(seed, 1, squash, false))];
         out.push(model(name, lods, Some((0.52, 0.65)), 0.0));
+    }
+    // Affleurements des talus, plantés à mi-corps dans la pente.
+    for (name, seed) in [("crag_a", 350), ("crag_b", 361), ("crag_c", 372)] {
+        let lods =
+            vec![(35.0, outcrop(seed, 3)), (110.0, outcrop(seed, 2)), (380.0, outcrop(seed, 0))];
+        out.push(model(name, lods, Some((0.5, 0.5)), 0.0));
     }
     // Cailloux des talus et du bord de route : sans collision.
     for (name, seed, squash) in [("stone_a", 340, 0.55), ("stone_b", 341, 0.8)] {
-        let lods = vec![(30.0, boulder(seed, 1, squash)), (80.0, boulder(seed, 0, squash))];
+        let lods =
+            vec![(30.0, boulder(seed, 1, squash, false)), (80.0, boulder(seed, 0, squash, false))];
         out.push(model(name, lods, None, 0.0));
     }
     out.push(model(

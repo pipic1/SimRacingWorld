@@ -106,7 +106,8 @@ impl MaterialId {
     /// déjà compte : une unité d'UV = une répétition complète.
     pub fn tile_size(self) -> f32 {
         match self {
-            Self::Asphalt | Self::Rock => 4.0,
+            Self::Rock => 4.0,
+            Self::Asphalt => 1.5,
             Self::Gravel | Self::Dirt | Self::Grass | Self::Plaster => 3.0,
             Self::Field | Self::Snow => 5.0,
             Self::DryStone | Self::RoofTile | Self::RoofSlate => 2.0,

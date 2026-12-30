@@ -25,6 +25,8 @@ pub struct GridVertex {
     pub canopy: f32,
     /// Pelouse clairsemée tirant vers l'éboulis.
     pub bare: f32,
+    /// Proximité de la route : la roche y est un talus de terre, pas une falaise.
+    pub cut: f32,
 }
 
 /// Carré de terrain de `n × n` mailles.
@@ -207,5 +209,6 @@ pub fn edge_vertex(leaf: &Leaf, x: f32, z: f32) -> GridVertex {
         forest: get(&|v| v.forest),
         canopy: get(&|v| v.canopy),
         bare: get(&|v| v.bare),
+        cut: get(&|v| v.cut),
     }
 }

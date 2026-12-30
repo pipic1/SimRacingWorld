@@ -50,7 +50,15 @@ pub fn scanned(material: MaterialId, size: u32, seed: u64) -> Option<PbrTextures
     };
     let mut albedo = read(color)?;
     recolor(&mut albedo, mean(&synthesize(material, 64, seed).albedo), saturation);
-    Some(PbrTextures { size, albedo, normal: read(normal)?, orm: read(arm)? })
+    let mut orm = read(arm)?;
+    if material != MaterialId::Asphalt {
+        // Pierre, terre et gravier secs : mats, sans aucun reflet.
+        for p in orm.as_chunks_mut::<4>().0 {
+            p[1] = 218 + (p[1] as u32 * 37 / 255) as u8;
+            p[2] = 0;
+        }
+    }
+    Some(PbrTextures { size, albedo, normal: read(normal)?, orm })
 }
 
 fn linear(v: u8) -> f32 {

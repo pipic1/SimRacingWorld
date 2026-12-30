@@ -311,7 +311,10 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     return None;
                 }
                 let ground = site.ground.hit(p[0], p[1])?;
+                // Dans un talus, des touffes s'accrochent entre les pierres.
+                let clinging = margin < 0.0;
                 if (model.starts_with("grass") || model == "fern")
+                    && !clinging
                     && (ground.surface != SurfaceType::Grass
                             || cover.parkings.iter().any(|r| r.near(p, 1.0) && r.sdf(p) < 0.5)
                             // En village, des touffes éparses seulement.
@@ -326,7 +329,9 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 {
                     return None;
                 }
-                let y = ground.height;
+                // Un affleurement s'enfonce dans la pente.
+                let sunk = if model.starts_with("crag") { 0.02 * scale } else { 0.0 };
+                let y = ground.height - sunk;
                 out.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
                 Some(())
             };
@@ -391,6 +396,69 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     let model = if rng.unit() < 0.5 { "stone_a" } else { "stone_b" };
                     let (yaw, big) = (rng.range(0.0, TAU), rng.unit().powi(3));
                     put(model, l, along, yaw, 0.14 + 0.55 * big, 0.2);
+                }
+            }
+            // Talus entaillé : affleurements au pied et à mi-pente, touffes dans les fentes,
+            // crête herbue et buissonneuse.
+            let slope_at = |away: f32| {
+                let q = node.at(sec, side * (edge + away));
+                site.ground
+                    .terrain(q[0], q[2])
+                    .filter(|g| g.height > node.pos[1] + 0.2)
+                    .map_or(0.0, |g| 1.0 - g.normal[1])
+            };
+            let steep: Vec<bool> = (0..24).map(|k| slope_at(0.8 + 0.5 * k as f32) > 0.13).collect();
+            if let Some(foot) = steep.iter().position(|s| *s) {
+                let run = steep[foot..].iter().take_while(|s| **s).count();
+                let (foot, tall) = (0.8 + 0.5 * foot as f32, 0.5 * run as f32);
+                let along_road = (-node.forward[1]).atan2(node.forward[0]);
+                // Tantôt la roche, tantôt la terre.
+                let rocky = 0.5 + 0.9 * fbm(project.seed ^ 0xC4A6, node.dist / 21.0, side, 0, 2);
+                if tall >= 1.0 {
+                    let mut up = foot + 0.35;
+                    while up < foot + tall.min(8.0) {
+                        let size = rng.range(1.0, 2.1) * if up > foot + 2.5 { 0.75 } else { 1.0 };
+                        let chance = 1.1 * rocky - 0.06 * (up - foot);
+                        if rng.unit() < chance * thin {
+                            let model = ["crag_a", "crag_b", "crag_c"][(rng.unit() * 3.0) as usize];
+                            let turn = if rng.unit() < 0.5 { 0.0 } else { std::f32::consts::PI };
+                            let yaw = along_road + turn + rng.range(-0.35, 0.35);
+                            put(model, edge + up, rng.range(0.0, 2.0), yaw, size, 0.4);
+                        }
+                        up += rng.range(1.1, 1.8);
+                    }
+                    for _ in 0..(2.0 * tall.min(6.0)) as usize {
+                        if rng.unit() < 0.45 * biome.undergrowth_density * thin {
+                            let l = edge + foot + rng.unit() * tall;
+                            let model = if rng.unit() < 0.6 { "grass_c" } else { "grass_b" };
+                            let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
+                            put(model, l, along, yaw, rng.range(0.45, 0.95), -0.01);
+                        }
+                    }
+                    // Pied du talus : herbes hautes et gravats éboulés.
+                    for _ in 0..5 {
+                        let (l, along) = (edge + foot + rng.range(-1.3, 0.5), rng.range(0.0, 2.0));
+                        let yaw = rng.range(0.0, TAU);
+                        if rng.unit() < 0.55 * biome.undergrowth_density * thin {
+                            let model = if rng.unit() < 0.6 { "grass_b" } else { "grass_c" };
+                            put(model, l, along, yaw, rng.range(0.5, 1.0), -0.01);
+                        } else if rng.unit() < 0.7 * thin {
+                            let model = if rng.unit() < 0.5 { "stone_a" } else { "stone_b" };
+                            put(model, l, along, yaw, rng.range(0.08, 0.32), 0.0);
+                        }
+                    }
+                    let crest = edge + foot + tall;
+                    for _ in 0..3 {
+                        if rng.unit() < biome.undergrowth_density * thin {
+                            let (l, along) = (crest + rng.range(-0.3, 1.6), rng.range(0.0, 2.0));
+                            put("grass_c", l, along, rng.range(0.0, TAU), rng.range(0.8, 1.4), 0.0);
+                        }
+                    }
+                    if rng.unit() < 0.3 * biome.undergrowth_density {
+                        let model = ["bush_a", "bush_b", "bush_b"][(rng.unit() * 3.0) as usize];
+                        let l = crest + rng.range(0.2, 2.0);
+                        put(model, l, 0.0, rng.range(0.0, TAU), rng.range(0.6, 1.1), 0.7);
+                    }
                 }
             }
             let heading = -node.forward[0].atan2(-node.forward[1]);

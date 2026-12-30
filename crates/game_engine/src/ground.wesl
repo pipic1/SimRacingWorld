@@ -124,7 +124,7 @@ fn flat_layer(id: i32, tile: f32, spot: Spot) -> Layer {
 fn cliff_layer(id: i32, tile: f32, spot: Spot, normal: vec3<f32>) -> Layer {
     var out = flat_layer(id, tile, spot);
     let w = pow(abs(normal), vec3(4.0));
-    let side = smoothstep(0.35, 0.65, (w.x + w.z) / (w.x + w.y + w.z));
+    let side = smoothstep(0.12, 0.4, (w.x + w.z) / (w.x + w.y + w.z));
     if !spot.detailed || side <= 0.0 {
         return out;
     }
@@ -237,11 +237,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         var layer = cliff_layer(ROCK, 4.0, spot, normal);
         layer.color *= stone * (1.0 + 0.2 * patchy);
         // Talus de basse altitude : terre à nu entre les blocs.
-        let earthy = smoothstep(1.7, 1.1, stone) * smoothstep(-0.25, 0.2, medium + 0.5 * fine - 0.8 * (layer.height - 0.5));
+        // Les blocs eux-mêmes sont des modèles posés dessus.
+        let earthy = smoothstep(1.7, 1.1, stone) * smoothstep(-0.75, -0.1, medium + 0.5 * fine - 0.8 * (layer.height - 0.5));
         if earthy > 0.01 {
-            var earth = cliff_layer(DIRT, 3.0, spot, normal);
-            earth.color *= vec3(1.15, 1.05, 0.95);
-            layer = blend(layer, earth, 0.6 * earthy);
+            var earth = cliff_layer(DIRT, 2.0, spot, normal);
+            earth.color = mix(vec3(luminance(earth.color)), earth.color, 0.72) * vec3(1.3, 1.2, 1.08);
+            let rubble = cliff_layer(SCREE, 2.0, spot, normal);
+            earth = blend(earth, rubble, 0.75 * smoothstep(0.1, 0.5, 0.6 * broad + 0.7 * fine + 0.8 * (rubble.height - 0.4)));
+            layer = blend(layer, earth, 0.92 * earthy);
         }
         ground = blend(ground, layer, presence(rock, ragged, layer.height, softness));
     }
@@ -302,7 +305,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     pbr.material.base_color = vec4(ground.color, 1.0);
-    pbr.material.perceptual_roughness = clamp(ground.rough, 0.3, 1.0);
+    pbr.material.perceptual_roughness = clamp(ground.rough, 0.85, 1.0);
+    // Terre, sable et herbe secs ne renvoient presque aucun reflet.
+    pbr.material.reflectance = vec3(0.08);
     pbr.material.metallic = 0.0;
     // L'occlusion d'écran est déjà dans `pbr` : la matière la complète.
     pbr.diffuse_occlusion *= vec3(ground.occlusion);

@@ -357,8 +357,12 @@ fn material(id: MaterialId, set: TextureSet, images: &mut Assets<Image>) -> Stan
         metallic: 1.0,
         ..default()
     };
-    if id == MaterialId::Water {
-        m.reflectance = 0.6;
+    match id {
+        MaterialId::Water => m.reflectance = 0.6,
+        MaterialId::Rock | MaterialId::Gravel | MaterialId::Dirt | MaterialId::DryStone => {
+            m.reflectance = 0.08;
+        }
+        _ => {}
     }
     m
 }
