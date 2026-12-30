@@ -9,15 +9,17 @@ use crate::loading::{Built, Cell, Loader, News};
 use crate::sky::{GLOW_EXPONENT, Sky};
 use crate::stage::{Frozen, Stage, Tick};
 use crate::tarmac::{self, Tarmac, TarmacMaterial};
+use crate::{bounce, clouds};
 use bevy::camera::Exposure;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::light::{
-    CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster,
-    NotShadowReceiver, Skybox, VolumetricLight,
+    CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap,
+    DirectionalLightTexture, NotShadowCaster, NotShadowReceiver, Skybox, VolumetricLight,
 };
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use bevy::render::renderer::RenderDevice;
 use world_gen::{Instance, MaterialId};
 
 /// Message affiché au joueur pendant ou après un chargement.
@@ -34,7 +36,7 @@ pub struct Notice {
 struct WorldRoot;
 
 #[derive(Component)]
-struct Sun;
+pub struct Sun;
 
 #[derive(Resource, Default)]
 struct Materials(HashMap<MaterialId, Skin>);
@@ -135,17 +137,18 @@ fn receive(
     mut flora: ResMut<Flora>,
     stage: Option<Res<Stage>>,
     roots: Query<Entity, With<WorldRoot>>,
-    mut sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>,
+    mut sun: Single<(&mut DirectionalLight, &mut Transform, Entity), With<Sun>>,
     camera: Single<Entity, With<GameCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
     mut windy: ResMut<Assets<FoliageMaterial>>,
-    (mut soils, mut soil_textures, quality, mut roads): (
+    (mut soils, mut soil_textures, quality, mut roads, device): (
         ResMut<Assets<GroundMaterial>>,
         ResMut<GroundTextures>,
         Res<Quality>,
         ResMut<Assets<TarmacMaterial>>,
+        Res<RenderDevice>,
     ),
 ) {
     let mut built = match loader.poll() {
@@ -191,7 +194,18 @@ fn receive(
 
     let root = commands.spawn((WorldRoot, Transform::default(), Visibility::default())).id();
     let Built {
-        project, world, chunks, ground, models, cells, sky, openness, horizon, aerial, ..
+        project,
+        world,
+        chunks,
+        ground,
+        models,
+        cells,
+        sky,
+        openness,
+        bounce,
+        horizon,
+        aerial,
+        ..
     } = *built;
     let open_sky = (images.add(openness.image), openness.place);
     if let Some(Skin::Tarmac(handle)) = materials.0.get(&MaterialId::Asphalt)
@@ -311,6 +325,15 @@ fn receive(
     // L'ambiance renforcée bouchait les ombres ; sans occlusion ni TAA, elle reste.
     let ambient = if *quality == Quality::Low { 2.25 } else { 1.5 };
     dress_camera(&mut commands, *camera, sky, ambient, &mut images);
+    if let Some(bounce) = bounce.filter(|_| bounce::usable(&device)) {
+        bounce::spawn(&mut commands, root, bounce, 1.2 * ambient, &mut images);
+    }
+    let start = world.line.samples.first().map_or(Vec3::ZERO, |s| s.pos.into());
+    let shade = clouds::cast(project.biome.sun, project.seed, start, &mut sun.1, &mut images);
+    match shade {
+        Some(shade) => commands.entity(sun.2).insert(shade),
+        None => commands.entity(sun.2).remove::<DirectionalLightTexture>(),
+    };
 
     let mut next = Stage::new(world, &project);
     if let Some(old) = &stage {
@@ -319,7 +342,7 @@ fn receive(
     commands.insert_resource(next);
 }
 
-fn light(sky: &Sky, sun: &mut (Mut<DirectionalLight>, Mut<Transform>)) {
+fn light(sky: &Sky, sun: &mut (Mut<DirectionalLight>, Mut<Transform>, Entity)) {
     sun.0.illuminance = sky.sun_lux;
     sun.0.color = sky.sun_color.into();
     *sun.1 = Transform::IDENTITY.looking_to(-sky.sun_dir, Vec3::Y);

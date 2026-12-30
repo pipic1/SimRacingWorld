@@ -8,6 +8,7 @@
 use crate::Quality;
 use crate::camera::CameraRig;
 use crate::cockpit;
+use crate::dents::{self, Panel};
 use crate::mud::{MudCoat, MudMaterial};
 use crate::shape::{Shape, sample};
 use crate::stage::{Stage, Tick};
@@ -267,7 +268,8 @@ fn spawn(
         (exhaust(), steel.clone()),
     ];
     for (mesh, material) in parts {
-        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), ChildOf(body)));
+        let mesh = Mesh3d(meshes.add(mesh));
+        commands.spawn((Panel, mesh, MeshMaterial3d(material), ChildOf(body)));
     }
     let coat = muds.add(MudMaterial {
         base: StandardMaterial {
@@ -288,11 +290,11 @@ fn spawn(
         shown: Vec4::ZERO,
     });
     for mesh in [hull(false), cabin.0] {
-        let mesh = meshes.add(mesh);
+        let mesh = Mesh3d(meshes.add(dents::used(mesh)));
         for material in [&paint, &lining] {
-            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), ChildOf(body)));
+            commands.spawn((Panel, mesh.clone(), MeshMaterial3d(material.clone()), ChildOf(body)));
         }
-        commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(coat.clone()), ChildOf(body)));
+        commands.spawn((Panel, mesh, MeshMaterial3d(coat.clone()), ChildOf(body)));
     }
     let panes = meshes.add(cabin.1);
     let film = materials.add(StandardMaterial {
@@ -304,8 +306,14 @@ fn spawn(
         cull_mode: None,
         ..default()
     });
-    commands.spawn((Mesh3d(panes.clone()), MeshMaterial3d(film), NotShadowCaster, ChildOf(body)));
-    commands.spawn((Mesh3d(panes), MeshMaterial3d(glass), NotShadowCaster, ChildOf(body)));
+    commands.spawn((
+        Panel,
+        Mesh3d(panes.clone()),
+        MeshMaterial3d(film),
+        NotShadowCaster,
+        ChildOf(body),
+    ));
+    commands.spawn((Panel, Mesh3d(panes), MeshMaterial3d(glass), NotShadowCaster, ChildOf(body)));
     let bytes = include_bytes!("../../world_gen/assets/models/car_cockpit.glb");
     for (id, data) in world_gen::glb::load(bytes).expect("modèle de voiture invalide") {
         let (keep, replaced) = cockpit::split(&data, id == MaterialId::Rubber);
@@ -326,7 +334,8 @@ fn spawn(
     cockpit::spawn(&mut commands, body, *quality, &mut meshes, &mut images, &mut materials);
     for (id, mesh) in parts!("car_aero") {
         let material = if id == MaterialId::Water { head.clone() } else { finish.of(id) };
-        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), ChildOf(body)));
+        let mesh = Mesh3d(meshes.add(mesh));
+        commands.spawn((Panel, mesh, MeshMaterial3d(material), ChildOf(body)));
     }
     for side in [-1.0f32, 1.0] {
         commands.spawn((
@@ -624,15 +633,15 @@ fn hull(closed: bool) -> Mesh {
 fn plates() -> Mesh {
     let mut s = Shape::default();
     for side in [-1.0f32, 1.0] {
-        let points: Vec<Vec<Vec3>> = (0..=8)
+        let points: Vec<Vec<Vec3>> = (0..=32)
             .map(|i| {
-                (0..=6)
+                (0..=20)
                     .map(|j| {
-                        let along = side * (i as f32 / 8.0 - 0.5) * 0.52;
-                        let (z, y) = (-0.10 + along, -0.02 + j as f32 / 6.0 * 0.30);
+                        let along = side * (i as f32 / 32.0 - 0.5) * 0.52;
+                        let (z, y) = (-0.10 + along, -0.02 + j as f32 / 20.0 * 0.30);
                         let (low, top) = (sample(&FLOOR, z), sample(&DECK, z) - 0.035);
                         let x = sample(&HALF_WIDTH, z) * sample(&FLANK, (y - low) / (top - low));
-                        vec3(side * (x + 0.003), y, z)
+                        vec3(side * (x + 0.010), y, z)
                     })
                     .collect()
             })

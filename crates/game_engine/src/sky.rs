@@ -191,6 +191,11 @@ impl Air {
         model
     }
 
+    /// Luminance reçue d'une direction, nuages compris et soleil exclu (cd/m²).
+    pub fn light_from(&self, dir: Vec3) -> Vec3 {
+        self.radiance(dir, false)
+    }
+
     /// Épaisseur optique traversée depuis `p` vers l'extérieur de l'atmosphère.
     fn transmittance(&self, p: Vec3, dir: Vec3) -> Vec3 {
         let b = p.dot(dir);

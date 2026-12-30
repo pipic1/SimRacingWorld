@@ -6,6 +6,7 @@
 
 use crate::Quality;
 use crate::assets::{self, TextureSet};
+use crate::bounce::{self, Bounce};
 use crate::ground::{self, Arrays};
 use crate::openness::Openness;
 use crate::sky::{self, Air, Sky};
@@ -63,6 +64,8 @@ pub struct Built {
     pub ground: Vec<(Mesh, Aabb, Vec3)>,
     pub sky: Sky,
     pub openness: Openness,
+    /// Lumière indirecte ; absente en qualité basse.
+    pub bounce: Option<Bounce>,
     pub horizon: Option<Horizon>,
     pub aerial: Option<Aerial>,
 }
@@ -321,8 +324,11 @@ fn build(
             .into_iter()
             .collect()
     });
-    let openness = crate::openness::bake(&world);
+    let openness = crate::openness::bake(&world, detailed);
     let sky = sky::bake(&project.biome, project.seed, quality);
+    let baking = Instant::now();
+    let bounce = detailed.then(|| bounce::bake(&world, &sky, quality));
+    info!("rebonds de lumière calculés en {:.1} s", baking.elapsed().as_secs_f32());
     let horizon = world.backdrop.take().map(|b| {
         let n = world.line.samples.len() as f32;
         let eye = world.line.samples.iter().map(|s| Vec3::from(s.pos)).sum::<Vec3>() / n;
@@ -350,6 +356,7 @@ fn build(
         ground,
         sky,
         openness,
+        bounce,
         horizon,
         aerial,
     })

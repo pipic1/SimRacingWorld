@@ -6,7 +6,8 @@
 
 use crate::collision::{ColliderGrid, closest_core};
 use crate::condition::Condition;
-use glam::{Mat3, Quat, Vec2, Vec3};
+use crate::dents::Dent;
+use glam::{Mat3, Quat, Vec2, Vec3, vec3};
 use track_core::SurfaceType;
 use world_gen::{Collider, GroundHit, World};
 
@@ -143,6 +144,8 @@ pub struct Vehicle {
     pub rpm: f32,
     /// Plus forte vitesse d'impact rigide depuis l'apparition (m/s).
     pub impact: f32,
+    /// Tôle enfoncée depuis l'apparition.
+    pub dents: Vec<Dent>,
     /// Pneus, freins, batterie, carburant.
     pub condition: Condition,
     boost: f32,
@@ -207,6 +210,7 @@ impl Vehicle {
             gear: 1,
             rpm: IDLE_RPM,
             impact: 0.0,
+            dents: Vec::new(),
             condition: Condition::default(),
             boost: 0.0,
             shift_timer: 0.0,
@@ -587,6 +591,13 @@ impl Vehicle {
                     continue;
                 }
                 self.impact = self.impact.max(closing);
+                let inward = self.rot.inverse() * n;
+                // Le contact se fait à la hauteur de l'obstacle, dans les limites de la caisse.
+                let high = (c.y[1] - 0.15 - self.pos.y).clamp(-0.05, 0.30);
+                let at = vec3(0.0, high, z) - inward * HULL_RADIUS;
+                if let Some(dent) = Dent::from_impact(at, inward, closing) {
+                    dent.add(&mut self.dents);
+                }
                 let bounce = if closing > 1.0 { 0.22 * (1.0 - c.softness) } else { 0.0 };
                 let j = (1.0 + bounce) * closing / self.compliance(arm, n);
                 self.apply_impulse(arm, n * j);

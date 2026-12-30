@@ -29,6 +29,8 @@ rayon = "1.12"
 bevy = { version = "0.20.1", default-features = false, features = [
   "default_app", "3d_bevy_render", "std", "bevy_winit", "bevy_gilrs", "default_font",
   "multi_threaded", "bevy_ui", "bevy_ui_render", "x11", "wayland", "android-native-activity",
+  # Ombre des nuages projetée par le soleil.
+  "pbr_light_textures",
 ] }
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
 

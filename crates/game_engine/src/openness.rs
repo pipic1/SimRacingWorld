@@ -46,7 +46,10 @@ impl Map {
     }
 }
 
-pub fn bake(world: &World) -> Openness {
+/// `bounced` : la lumière indirecte tient déjà compte des grands obstacles (`bounce.rs`), la
+/// carte ne garde que l'ombre serrée à leur pied.
+pub fn bake(world: &World, bounced: bool) -> Openness {
+    let share = if bounced { 0.5 } else { 1.0 };
     let at = |p: [f32; 3]| vec2(p[0], p[2]);
     let samples = || world.line.samples.iter().map(|s| at(s.pos));
     let min = samples().fold(Vec2::MAX, Vec2::min) - MARGIN;
@@ -84,7 +87,7 @@ pub fn bake(world: &World) -> Openness {
             } else {
                 (0.6 * r, 0.4 * r + 0.55 * h, 0.40 * h.min(1.0))
             };
-            map.cover(p, p, reach + foot, depth, |q| q.distance(p) - foot);
+            map.cover(p, p, reach + foot, share * depth, |q| q.distance(p) - foot);
         }
     }
     for c in &world.colliders {
@@ -97,7 +100,7 @@ pub fn bake(world: &World) -> Openness {
         let (a, b) = (Vec2::from(a), Vec2::from(b));
         let along = b - a;
         let reach = (0.8 * height).min(5.0);
-        map.cover(a.min(b), a.max(b), reach, 0.42, |q| {
+        map.cover(a.min(b), a.max(b), reach, share * 0.42, |q| {
             let t = ((q - a).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
             q.distance(a + along * t) - radius
         });
@@ -123,7 +126,7 @@ mod tests {
     #[test]
     fn trees_darken_the_ground_but_the_road_stays_open() {
         let world = world_gen::generate(&track_core::demo_project()).unwrap();
-        let map = bake(&world);
+        let map = bake(&world, false);
         let data = map.image.data.as_ref().unwrap();
         let size = map.image.size();
         let read = |x: f32, z: f32| {
