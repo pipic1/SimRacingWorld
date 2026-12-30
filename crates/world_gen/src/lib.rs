@@ -21,6 +21,7 @@ mod landscape;
 mod map;
 mod models;
 mod noise;
+mod parcels;
 mod path;
 mod props;
 mod relief;
@@ -159,9 +160,10 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         colliders: &mut colliders,
         plants: &mut items,
     };
-    barriers.mapped(&map.hedges, &map.walls);
+    barriers.mapped(&map.hedges, &map.walls, &cover.residential);
     barriers.mapped_fences(&map.fences);
     barriers.roadside(&relief, cover, &towns[0]);
+    parcels::build(&mut barriers, &relief, &map);
     items.extend(roadside::mapped_furniture(&mut site, &map));
     items.extend(roadside::furniture(&mut site, start_distance(&line), finish_distance(&line)));
     let mut scenery = scenery::Scenery {

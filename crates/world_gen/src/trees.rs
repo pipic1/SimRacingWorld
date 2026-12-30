@@ -204,6 +204,21 @@ fn specimens() -> Vec<Specimen> {
         bark: [[1.0; 3], [0.62, 0.56, 0.5]],
         tint: [1.0, 1.0, 1.0],
     };
+    // Frêne : écorce grise, houppier clair et relevé.
+    let ash = Crown {
+        height: 14.5,
+        axes: [3.9, 5.4],
+        lobes: 12,
+        lobe: 0.40,
+        fork: 0.30,
+        cards: 400,
+        size: 1.55,
+        droop: 0.35,
+        leaf: (LEAVES, foliage::BIRCH),
+        wood: MaterialId::Bark,
+        bark: [[1.25, 1.24, 1.16], [1.15, 1.16, 1.08]],
+        tint: [0.92, 1.04, 0.92],
+    };
     let s = |name, shape, seed| Specimen { name, shape: Shape::Spire(shape), seed };
     let c = |name, shape, seed| Specimen { name, shape: Shape::Crown(shape), seed };
     vec![
@@ -356,6 +371,25 @@ fn specimens() -> Vec<Specimen> {
                 ..beech
             },
             241,
+        ),
+        c("ash_a", ash, 251),
+        c("ash_b", Crown { height: 11.0, axes: [3.2, 4.3], tint: [1.04, 1.1, 0.88], ..ash }, 252),
+        // Têtard : tronc court et trapu, tête ronde régulièrement émondée.
+        c(
+            "ash_c",
+            Crown {
+                height: 6.6,
+                axes: [2.1, 2.2],
+                lobes: 8,
+                lobe: 0.5,
+                fork: 0.38,
+                cards: 230,
+                size: 1.15,
+                droop: 0.1,
+                tint: [1.0, 1.08, 0.86],
+                ..ash
+            },
+            253,
         ),
     ]
 }

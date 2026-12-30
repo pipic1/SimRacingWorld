@@ -26,7 +26,7 @@ pub fn build_query(origin: LatLon, area: &Rect) -> String {
 way[\"highway\"~\"^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassified|residential|living_street|service|track|road)$\"][\"area\"!=\"yes\"];\
 way[\"building\"];\
 relation[\"type\"=\"multipolygon\"][\"building\"];\
-way[\"barrier\"~\"^(hedge|wall|retaining_wall|fence)$\"];\
+way[\"barrier\"~\"^(hedge|wall|dry_stone_wall|retaining_wall|fence)$\"];\
 way[\"landuse\"~\"^(forest|farmland|orchard|vineyard|meadow|grass|reservoir|residential|commercial|industrial|retail)$\"];\
 relation[\"type\"=\"multipolygon\"][\"landuse\"~\"^(forest|farmland|orchard|vineyard|meadow|grass|reservoir|residential|commercial|industrial|retail)$\"];\
 way[\"amenity\"=\"parking\"];\
@@ -360,7 +360,7 @@ fn classify(tags: &HashMap<String, String>) -> Option<FeatureKind> {
     }
     match tag("barrier") {
         Some("hedge") => return Some(FeatureKind::Hedge),
-        Some("wall" | "retaining_wall") => {
+        Some("wall" | "dry_stone_wall" | "retaining_wall") => {
             let height = tag("height").and_then(parse_metres).unwrap_or(1.1);
             return Some(FeatureKind::Wall { height: height.clamp(0.3, 6.0) });
         }

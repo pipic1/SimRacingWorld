@@ -1,7 +1,7 @@
 //! Obstacles linéaires : murets, haies et glissières, de la carte ou procéduraux.
 
 use crate::flora::Placement;
-use crate::geom::{MeshBank, V2, V3, Vertex, chunk_of, dist2, lerp, normalize};
+use crate::geom::{MeshBank, Polygon, V2, V3, Vertex, chunk_of, dist2, lerp, normalize};
 use crate::landscape::Climate;
 use crate::noise::{hash2, value};
 use crate::relief::Relief;
@@ -12,9 +12,9 @@ const WALL: f32 = 0.28;
 
 /// Point d'une barrière avec l'altitude de son pied.
 #[derive(Clone, Copy)]
-struct Post {
-    p: V2,
-    y: f32,
+pub struct Post {
+    pub p: V2,
+    pub y: f32,
 }
 
 pub struct Barriers<'a, 'b> {
@@ -34,9 +34,16 @@ enum Kind {
 
 impl Barriers<'_, '_> {
     /// Barrières cartographiées, interrompues sur les routes.
-    pub fn mapped(&mut self, hedges: &[Vec<V2>], walls: &[(Vec<V2>, f32)]) {
+    pub fn mapped(
+        &mut self,
+        hedges: &[Vec<V2>],
+        walls: &[(Vec<V2>, f32)],
+        residential: &[Polygon],
+    ) {
+        let seed = self.site.relief.project.seed;
         for line in hedges {
             for run in self.clear_runs(line) {
+                crate::parcels::shade_hedge(self, &run, residential, seed);
                 self.hedge(&run);
             }
         }
@@ -163,7 +170,7 @@ impl Barriers<'_, '_> {
                         match current {
                             Kind::Wall => {
                                 let h = 0.75 + 0.35 * hash2(seed ^ 63, i as i32, which);
-                                self.wall(&run, h);
+                                self.field_wall(&run, h);
                             }
                             Kind::Hedge => self.hedge(&run),
                             Kind::Rail => self.rail(&run, side),
@@ -189,15 +196,41 @@ impl Barriers<'_, '_> {
         }
     }
 
-    /// Muret en pierre sèche, faîte irrégulier.
+    /// Muret de pré : affaissé par endroits, couronné de grosses pierres posées.
+    pub fn field_wall(&mut self, run: &[Post], height: f32) {
+        self.stone(run, height, 0.34);
+        let tops = crests(run, height, 0.34);
+        for (w, top) in run.windows(2).zip(tops.windows(2)) {
+            // Au loin, le faîte bosselé suffit.
+            if self.site.relief.main.nearest(w[0].p, 90.0).is_none() {
+                continue;
+            }
+            let len = dist2(w[0].p, w[1].p);
+            for k in 0..3 {
+                let t = (k as f32 + 0.5) / 3.0;
+                let p = [lerp(w[0].p[0], w[1].p[0], t), lerp(w[0].p[1], w[1].p[1], t)];
+                let r = |n: u64| hash2(91 + n, (p[0] * 16.0) as i32, (p[1] * 16.0) as i32);
+                let top = lerp(top[0], top[1], t);
+                self.plants.push(Placement {
+                    model: if r(0) < 0.5 { "coping_a" } else { "coping_b" },
+                    pos: [p[0], top - 0.05, p[1]],
+                    yaw: r(1) * std::f32::consts::TAU,
+                    scale: (0.27 * len).clamp(0.35, 0.6) * lerp(0.75, 1.2, r(2)),
+                });
+            }
+        }
+    }
+
     fn wall(&mut self, run: &[Post], height: f32) {
+        self.stone(run, height, 0.09);
+    }
+
+    /// Muret en pierre sèche au faîte irrégulier ; `wear` : part de hauteur qui varie.
+    fn stone(&mut self, run: &[Post], height: f32, wear: f32) {
         let tile = MaterialId::DryStone.tile_size();
         let sides = offsets(run);
         let mut along = 0.0;
-        let tops: Vec<f32> = run
-            .iter()
-            .map(|q| q.y + height * (1.0 + 0.09 * value(71, q.p[0] * 0.9, q.p[1] * 0.9, 0)))
-            .collect();
+        let tops = crests(run, height, wear);
         for i in 0..run.len() - 1 {
             let (a, b) = (&run[i], &run[i + 1]);
             let next = along + dist2(a.p, b.p);
@@ -364,6 +397,20 @@ impl Barriers<'_, '_> {
         }
         self.collide(run, 0.8, 0.1, 0.15);
     }
+}
+
+/// Altitude du faîte en chaque point : bosselé de près, affaissé de loin en loin et éboulé
+/// aux deux bouts. `wear` : part de hauteur qui varie ; un mur entretenu garde ses bouts.
+fn crests(run: &[Post], height: f32, wear: f32) -> Vec<f32> {
+    let last = run.len() - 1;
+    let crest = |(i, q): (usize, &Post)| {
+        let rough = 0.09 * value(71, q.p[0] * 0.9, q.p[1] * 0.9, 0);
+        let sunk = (wear - 0.09) * value(72, q.p[0] * 0.11, q.p[1] * 0.11, 0);
+        let fallen = if wear > 0.1 { [0.62, 0.24, 0.07] } else { [0.0; 3] };
+        let end = fallen.get(i.min(last - i)).copied().unwrap_or(0.0);
+        q.y + height * (1.0 + rough + 1.4 * sunk.min(0.0)) * (1.0 - end)
+    };
+    run.iter().enumerate().map(crest).collect()
 }
 
 fn spread(v: &[bool], r: usize) -> Vec<bool> {

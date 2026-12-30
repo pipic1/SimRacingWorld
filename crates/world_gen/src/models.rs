@@ -425,6 +425,12 @@ pub fn library(span: f32) -> Vec<Model> {
             vec![(30.0, boulder(seed, 1, squash, false)), (80.0, boulder(seed, 0, squash, false))];
         out.push(model(name, lods, None, 0.0));
     }
+    // Pierres de couronnement des murets, vues de loin comme un faîte irrégulier.
+    for (name, seed, squash) in [("coping_a", 344, 0.5), ("coping_b", 345, 0.62)] {
+        let lods =
+            vec![(35.0, boulder(seed, 1, squash, false)), (120.0, boulder(seed, 0, squash, false))];
+        out.push(model(name, lods, None, 0.0));
+    }
     out.push(model(
         "marker_post",
         vec![(160.0, embedded(include_bytes!("../assets/models/marker_post.glb")))],

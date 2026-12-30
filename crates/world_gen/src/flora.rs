@@ -123,8 +123,16 @@ pub fn trees(site: &Site, cover: &LandCover, leaves: &[LeafKind], single: &[V2])
             site.main_outside(*p) > 0.6 && site.road_outside(*p) > 0.3 && site.building(*p) > 0.5;
         if let (true, Some(g)) = (free, site.ground.terrain(p[0], p[1])) {
             let mut rng = Rng::new(mix(p[0].to_bits() as u64) ^ p[1].to_bits() as u64);
+            // Alignements et arbres de plein champ : le frêne domine jusqu'en moyenne montagne.
+            let kind = species(site.relief.project.seed, *p, g.height, true, true, &mut rng);
+            let town = cover.residential.iter().any(|r| r.near(*p, 0.0) && r.sdf(*p) < 0.0);
+            let ash = !town && g.height < 1600.0 && rng.unit() < 0.6;
             out.push(Placement {
-                model: species(site.relief.project.seed, *p, g.height, true, true, &mut rng),
+                model: if ash {
+                    ["ash_a", "ash_b", "ash_c"][(rng.unit() * 3.0) as usize]
+                } else {
+                    kind
+                },
                 pos: [p[0], g.height, p[1]],
                 yaw: rng.range(0.0, TAU),
                 scale: rng.range(0.7, 1.1),

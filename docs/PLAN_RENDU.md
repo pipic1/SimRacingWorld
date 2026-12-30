@@ -132,6 +132,12 @@ cargo run --release -p game_engine --locked -- --project examples\alpes.rallypro
   modèles ou de la caisse, relancer `cargo test -p game_engine bake_light -- --ignored`, qui regrave
   la lumière dans `cockpit_light.bin`.
 - **Rétroviseur** : seconde caméra, en vue pilote seulement, une image sur deux, absente en qualité basse.
+- **Rebonds de lumière** (`bounce.rs`) : volume d'irradiance calculé au chargement (environ 2 s),
+  absent en qualité basse et sur les cartes graphiques sans listes de textures.
+- **Nuages** (`clouds.rs`) : masque projeté par le soleil, qui dérive ; rien par temps couvert.
+- **Bosses** (`dents.rs`) : usure de départ, puis un enfoncement par choc au-dessus de 2 m/s.
+- **Bocage** (`parcels.rs`) : murets et haies de frênes en limite de parcelle. À partir de 25 haies
+  ou murs relevés par OpenStreetMap, ou avec une photo aérienne, rien n'est inventé.
 - **Ciel visible** (`openness.rs`) : carte calculée au chargement, qui assombrit l'ambiance au sol.
 - **Vernis** (`clearcoat`) : à ne pas remettre sans contrôle, il délavait la livrée et le carbone.
 - **À mesurer sur une vraie carte graphique** : coût du rétroviseur, de la poussière et des cailloux.

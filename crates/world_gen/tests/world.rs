@@ -248,7 +248,11 @@ fn nothing_stands_on_the_road() {
                     let gap = gap_to_edge(&w, i.pos[0], i.pos[2]);
                     assert!(gap > if tree { 1.0 } else { 0.1 }, "{} à {gap} m", a.name);
                 }
-                assert!((i.pos[1] - w.ground(i.pos[0], i.pos[2]).height).abs() < 0.8, "{}", a.name);
+                let lift = i.pos[1] - w.ground(i.pos[0], i.pos[2]).height;
+                // Les pierres de couronnement reposent sur un muret, le reste au sol.
+                let (low, high) =
+                    if a.name.starts_with("coping") { (0.0, 1.5) } else { (-0.8, 0.8) };
+                assert!((low..high).contains(&lift), "{} à {lift} m du sol", a.name);
                 assert!((i.pos[0] - b.center[0]).abs() <= CHUNK_SIZE * 0.5 + 0.1);
             }
         }
@@ -482,4 +486,21 @@ fn aerial_imagery_and_urban_features_are_generated() {
     assert!(w.meshes.iter().any(|m| m.name.starts_with("fence")));
     let lamp_idx = w.archetypes.iter().position(|a| a.name == "street_lamp").unwrap();
     assert!(w.batches.iter().any(|b| b.archetype == lamp_idx && !b.instances.is_empty()));
+}
+
+#[test]
+fn fields_are_bounded_by_walls_and_ash_trees() {
+    let count = |p: &TrackProject, name: &str| -> usize {
+        let w = generate(p).unwrap();
+        let of = |b: &&InstanceBatch| w.archetypes[b.archetype].name.starts_with(name);
+        w.batches.iter().filter(of).map(|b| b.instances.len()).sum()
+    };
+    let mut p = demo_project();
+    p.features.retain(|f| !matches!(f.kind, FeatureKind::Tree));
+    assert!(count(&p, "ash") > 200, "haies de frênes absentes");
+    assert!(count(&p, "coping") > 500, "murets absents");
+    // Au-dessus de la limite du frêne, seuls les murets d'alpage restent.
+    let high = p.terrain.as_mut().unwrap();
+    high.heights.iter_mut().for_each(|h| *h += 1600.0);
+    assert_eq!(count(&p, "ash"), 0, "frênes en haute montagne");
 }
