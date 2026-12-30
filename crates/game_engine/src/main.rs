@@ -1,6 +1,6 @@
 use bevy::app::AppExit;
 use clap::Parser;
-use game_engine::{CameraKind, Options, Page, Quality, Shot, run};
+use game_engine::{CameraKind, HudLevel, Options, Page, Quality, Shot, run};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -22,6 +22,9 @@ struct Args {
     quality: Option<Quality>,
     #[arg(long, value_enum, default_value = "chase")]
     camera: CameraKind,
+    /// Affichage à l'écran ; par défaut, celui choisi dans le menu.
+    #[arg(long, value_enum)]
+    hud: Option<HudLevel>,
     /// Enregistre une image PNG puis quitte.
     #[arg(long)]
     screenshot: Option<PathBuf>,
@@ -68,6 +71,7 @@ fn main() -> ExitCode {
         autopilot: args.autopilot,
         quality: args.quality,
         camera: args.camera,
+        hud: args.hud,
         shot: args.screenshot.map(|path| Shot {
             path,
             at: args.at,

@@ -4,20 +4,37 @@ use crate::Quality;
 use bevy::prelude::*;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum HudLevel {
+    #[value(name = "complet")]
     Full,
+    /// Tout, sur des panneaux presque transparents.
+    #[value(name = "leger")]
+    Light,
     /// Chrono, notes et compte-tours.
+    #[value(name = "minimal")]
     Minimal,
+    #[value(name = "masque")]
     Off,
 }
 
 impl HudLevel {
-    pub const ALL: [Self; 3] = [Self::Full, Self::Minimal, Self::Off];
+    pub const ALL: [Self; 4] = [Self::Full, Self::Light, Self::Minimal, Self::Off];
+
+    /// Opacité des fonds, de 0 à 1 : les textes restent toujours pleins.
+    pub fn veil(self) -> f32 {
+        if self == Self::Light { 0.36 } else { 1.0 }
+    }
+
+    /// Niveau suivant, en boucle.
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Full => "Complet",
+            Self::Light => "Léger, transparent",
             Self::Minimal => "Minimal",
             Self::Off => "Masqué",
         }
@@ -40,10 +57,11 @@ pub enum Act {
     Reset,
     Line,
     Mute,
+    Hud,
 }
 
 impl Act {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Throttle,
         Self::Brake,
         Self::Left,
@@ -57,6 +75,7 @@ impl Act {
         Self::Reset,
         Self::Line,
         Self::Mute,
+        Self::Hud,
     ];
 
     pub fn label(self) -> &'static str {
@@ -74,6 +93,7 @@ impl Act {
             Self::Reset => "Replacer sur la route",
             Self::Line => "Trajectoire au sol",
             Self::Mute => "Couper le son",
+            Self::Hud => "Affichage à l'écran",
         }
     }
 
@@ -92,6 +112,7 @@ impl Act {
             Self::Reset => "replacer",
             Self::Line => "trajectoire",
             Self::Mute => "muet",
+            Self::Hud => "affichage",
         }
     }
 
@@ -111,6 +132,7 @@ impl Act {
             Self::Reset => (KeyCode::KeyR, Some(B::Select)),
             Self::Line => (KeyCode::KeyL, Some(B::RightThumb)),
             Self::Mute => (KeyCode::KeyM, None),
+            Self::Hud => (KeyCode::KeyH, Some(B::DPadUp)),
         }
     }
 }
@@ -262,6 +284,7 @@ impl Settings {
         };
         let hud = match self.hud {
             HudLevel::Full => "complet",
+            HudLevel::Light => "leger",
             HudLevel::Minimal => "minimal",
             HudLevel::Off => "masque",
         };
@@ -326,6 +349,7 @@ impl Settings {
                 }
                 "hud" => {
                     s.hud = match value {
+                        "leger" => HudLevel::Light,
                         "minimal" => HudLevel::Minimal,
                         "masque" => HudLevel::Off,
                         _ => HudLevel::Full,

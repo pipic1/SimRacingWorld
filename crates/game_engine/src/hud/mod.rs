@@ -138,7 +138,17 @@ impl Plugin for HudPlugin {
         .add_systems(PreUpdate, fit)
         .add_systems(
             PostUpdate,
-            (arrange, progress, notes, refresh, dials, notice, fade_credits, minimap::update)
+            (
+                arrange,
+                glass,
+                progress,
+                notes,
+                refresh,
+                dials,
+                notice,
+                fade_credits,
+                minimap::update,
+            )
                 .chain()
                 .before(bevy::ui::UiSystems::Prepare),
         );
@@ -604,7 +614,7 @@ fn arrange(
         let level = match part {
             Part::Timing | Part::Notes | Part::Cluster => settings.hud != HudLevel::Off,
             Part::Footer => true,
-            _ => settings.hud == HudLevel::Full,
+            _ => matches!(settings.hud, HudLevel::Full | HudLevel::Light),
         };
         // Le menu occupe le tiers gauche.
         let room = match part {
@@ -633,6 +643,26 @@ fn arrange(
             if transform.scale != Vec2::splat(shrink) {
                 transform.scale = Vec2::splat(shrink);
             }
+        }
+    }
+}
+
+/// Transparence des panneaux de l'affichage ; ceux des menus gardent leur fond.
+fn glass(
+    settings: Res<Settings>,
+    fresh: Query<(), Added<Pane>>,
+    root: Single<Entity, With<HudRoot>>,
+    children: Query<&Children>,
+    mut panes: Query<(&mut BackgroundColor, &mut BorderColor), With<Pane>>,
+) {
+    if !settings.is_changed() && fresh.is_empty() {
+        return;
+    }
+    let veil = settings.hud.veil();
+    for entity in children.iter_descendants(*root) {
+        if let Ok((mut back, mut edge)) = panes.get_mut(entity) {
+            back.0 = PANEL.with_alpha(PANEL.alpha() * veil);
+            *edge = BorderColor::all(EDGE.with_alpha(EDGE.alpha() * (0.35 + 0.65 * veil)));
         }
     }
 }
@@ -807,6 +837,7 @@ fn notes(
 #[allow(clippy::too_many_arguments)]
 fn refresh(
     stage: Option<Res<Stage>>,
+    settings: Res<Settings>,
     diagnostics: Res<DiagnosticsStore>,
     time: Res<Time>,
     mut fps_at: Local<f32>,
@@ -898,6 +929,7 @@ fn refresh(
             }
             Slot::Fuel => format!("{:.1} L", car.condition.fuel),
             Slot::Credits => stage.credits.clone(),
+            Slot::Fps if settings.hud == HudLevel::Off => String::new(),
             Slot::Fps if fps_due => diagnostics
                 .get(&FrameTimeDiagnosticsPlugin::FPS)
                 .and_then(|d| d.smoothed())
@@ -910,6 +942,7 @@ fn refresh(
 
 fn dials(
     stage: Option<Res<Stage>>,
+    settings: Res<Settings>,
     mut glyphs: ResMut<Assets<Glyph>>,
     dials: Query<(&Dial, &MaterialNode<Glyph>)>,
 ) {
@@ -917,6 +950,8 @@ fn dials(
     let (car, race, state) = (&stage.car, &stage.race, &stage.car.condition);
     let call = callout(&stage);
     let c = &stage.controls;
+    // Le fond du compte-tours suit la transparence des panneaux.
+    let disk = INK.with_alpha(settings.hud.veil());
     let bar = |v: f32, color: Color| Glyph::new(Shape::Bar, color).value(v.clamp(0.0, 1.0));
     let column = |v: f32, color: Color| Glyph::new(Shape::Column, color).value(v.clamp(0.0, 1.0));
     for (dial, node) in &dials {
@@ -974,7 +1009,7 @@ fn dials(
                 Glyph::new(Shape::Cells, color).value(state.battery).params(9.0, 0.0)
             }
             Dial::Fuel => Glyph::new(Shape::Tank, INK).value(state.fuel / TANK),
-            Dial::Tachometer => Glyph::new(Shape::Tachometer, INK)
+            Dial::Tachometer => Glyph::new(Shape::Tachometer, disk)
                 .value(car.rpm / 1_000.0)
                 .params(RED_LINE / 1_000.0, (state.fuel / TANK * 500.0).round() / 500.0),
         };

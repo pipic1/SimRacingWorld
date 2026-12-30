@@ -296,7 +296,8 @@ impl Deck<'_> {
                 self.settings.quality = ALL[cycle(self.settings.quality as usize, 3)];
             }
             Action::Hud => {
-                self.settings.hud = HudLevel::ALL[cycle(self.settings.hud as usize, 3)];
+                self.settings.hud =
+                    HudLevel::ALL[cycle(self.settings.hud as usize, HudLevel::ALL.len())];
             }
             Action::Line => self.settings.line ^= true,
             Action::Occlusion => self.settings.occlusion ^= true,

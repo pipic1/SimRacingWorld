@@ -283,7 +283,11 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
     if settings.aces {
         // ACES assombrit : on rend un demi-diaphragme.
         let grading = ColorGrading {
-            global: ColorGradingGlobal { exposure: 0.45, post_saturation: 0.88, ..default() },
+            global: ColorGradingGlobal {
+                exposure: crate::exposure::OPEN,
+                post_saturation: 0.88,
+                ..default()
+            },
             // Ombres un peu débouchées, comme sur une prise de vue réelle.
             shadows: ColorGradingSection { gamma: 1.05, ..default() },
             ..default()

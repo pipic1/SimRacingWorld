@@ -9,6 +9,8 @@ struct Map {
     points: vec4<f32>,
     // Mètres par texel, mètres visibles sur la largeur, équidistance, largeur de route.
     scale: vec4<f32>,
+    // Opacité du fond.
+    veil: vec4<f32>,
 }
 
 @group(1) @binding(0)
@@ -68,6 +70,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     c = over(c, vec3(0.42, 0.46, 0.52), (0.95 * ui - line + 0.5) * 0.26 * open);
     c = over(c, vec3(0.50, 0.54, 0.60), (1.35 * ui - major + 0.5) * 0.34);
 
+    let ground = c;
     let road = v.g / mpp;
     let half = max(0.5 * m.scale.w / mpp, 2.3 * ui);
     c = over(c, vec3(0.012, 0.016, 0.024), half + 1.4 * ui - road + 0.5);
@@ -100,5 +103,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let arrow = max(flank, notch) * ui;
     c = over(c, vec3(0.01, 0.013, 0.02), 1.4 * ui - arrow + 0.5);
     c = over(c, select(vec3(0.58, 0.60, 0.64), vec3(1.0), s.x < 0.0), 0.5 - arrow);
-    return vec4(c, 0.94);
+    // Route et repères restent pleins quand le fond s'éclaircit.
+    let drawn = clamp(8.0 * length(c - ground) + 6.0 * max(ground.g - 0.07, 0.0), 0.0, 1.0);
+    return vec4(c, 0.94 * max(m.veil.x, drawn));
 }

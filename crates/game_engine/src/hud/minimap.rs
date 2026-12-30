@@ -3,6 +3,7 @@
 use super::Part;
 use crate::Quality;
 use crate::ghost::Ghost;
+use crate::settings::Settings;
 use crate::stage::Stage;
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
@@ -24,6 +25,8 @@ pub struct Map {
     points: Vec4,
     #[uniform(0)]
     scale: Vec4,
+    #[uniform(0)]
+    veil: Vec4,
     #[texture(1, sample_type = "float", filterable = false)]
     field: Handle<Image>,
 }
@@ -48,12 +51,13 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands) {
     ));
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn update(
     mut commands: Commands,
     stage: Option<Res<Stage>>,
     ghost: Res<Ghost>,
     quality: Res<Quality>,
+    settings: Res<Settings>,
     mut images: ResMut<Assets<Image>>,
     mut maps: ResMut<Assets<Map>>,
     mut view: Single<(Entity, &mut MapView, Option<&MaterialNode<Map>>)>,
@@ -70,6 +74,7 @@ pub(super) fn update(
             car: Vec4::ZERO,
             points: Vec4::splat(-1.0),
             scale: Vec4::new(cell, VIEW, interval, width),
+            veil: Vec4::splat(settings.hud.veil()),
             field: images.add(image),
         };
         commands.entity(*entity).insert(MaterialNode(maps.add(map)));
@@ -87,7 +92,9 @@ pub(super) fn update(
     let at = texel(car.visual_pos());
     let wanted = Vec4::new(at.x, at.y, heading.cos(), heading.sin());
     let points = Vec4::new(goal.x, goal.y, ghost.x, ghost.y);
-    if map.car != wanted || map.points != points {
+    let veil = Vec4::splat(settings.hud.veil());
+    if map.car != wanted || map.points != points || map.veil != veil {
+        map.veil = veil;
         map.car = wanted;
         map.points = points;
     }

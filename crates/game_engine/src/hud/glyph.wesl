@@ -82,7 +82,7 @@ fn tachometer(paint0: Paint, p: vec2<f32>) -> Paint {
     let red = DIAL_ZERO + DIAL_STEP * g.p.z;
     let needle = DIAL_ZERO + DIAL_STEP * g.p.y;
     let end = 109.0;
-    paint = add(paint, length(p) - 0.775, vec4(0.006, 0.009, 0.016, 0.92));
+    paint = add(paint, length(p) - 0.775, vec4(0.006, 0.009, 0.016, 0.92 * g.ink.a));
     paint = add(paint, abs(length(p) - 0.775) - 0.006, vec4(1.0, 1.0, 1.0, 0.16));
     paint = add(paint, arc(p, 0.655, 0.075, red, end), vec4(0.75, 0.06, 0.05, 0.22));
     // Couronne : pleine jusqu'à l'aiguille, voilée au-delà.

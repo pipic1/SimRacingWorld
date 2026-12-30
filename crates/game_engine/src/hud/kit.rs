@@ -99,9 +99,14 @@ pub fn row(gap: f32) -> Node {
     Node { align_items: AlignItems::Center, column_gap: px(gap), ..default() }
 }
 
+/// Panneau dont le fond peut s'éclaircir.
+#[derive(Component)]
+pub struct Pane;
+
 /// Fond sombre translucide à coins arrondis et liseré discret.
 pub fn panel(node: Node) -> impl Bundle {
     (
+        Pane,
         BackgroundColor(PANEL),
         BorderColor::all(EDGE),
         Node { border: px(1.0).all(), border_radius: BorderRadius::all(px(5.0)), ..node },

@@ -11,6 +11,7 @@ mod cockpit;
 mod collision;
 mod condition;
 mod dust;
+mod exposure;
 mod foliage;
 mod ghost;
 mod ground;
@@ -41,6 +42,7 @@ mod tarmac;
 
 pub use camera::CameraKind;
 pub use menu::Page;
+pub use settings::HudLevel;
 pub use shot::Shot;
 
 use bevy::prelude::*;
@@ -67,6 +69,8 @@ pub struct Options {
     /// `None` : celle des réglages du joueur.
     pub quality: Option<Quality>,
     pub camera: CameraKind,
+    /// `None` : celui des réglages du joueur.
+    pub hud: Option<HudLevel>,
     /// Rend une image puis quitte.
     pub shot: Option<Shot>,
     /// Taille de la fenêtre.
@@ -94,6 +98,7 @@ pub fn run(options: Options) -> AppExit {
     let saved = if shooting { None } else { settings::Settings::load() };
     let mut settings = saved.unwrap_or_default();
     settings.quality = options.quality.unwrap_or(settings.quality);
+    settings.hud = options.hud.unwrap_or(settings.hud);
 
     let mut app = App::new();
     app.add_plugins(
@@ -124,7 +129,7 @@ pub fn run(options: Options) -> AppExit {
             clouds::CloudsPlugin,
             dents::DentsPlugin,
         ),
-        (dust::DustPlugin, debris::DebrisPlugin, film::FilmPlugin),
+        (dust::DustPlugin, debris::DebrisPlugin, film::FilmPlugin, exposure::ExposurePlugin),
         scene::ScenePlugin,
         stage::StagePlugin { autopilot: options.autopilot },
         camera::CameraPlugin { kind: options.camera },

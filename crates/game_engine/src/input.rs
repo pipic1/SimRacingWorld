@@ -161,12 +161,16 @@ fn global_keys(
         keys.just_pressed(settings.key(act))
             || settings.pad(act).is_some_and(|b| pads.iter().any(|p| p.just_pressed(b)))
     };
-    let (mute, line) = (tapped(Act::Mute), tapped(Act::Line));
+    let (mute, line, hud) = (tapped(Act::Mute), tapped(Act::Line), tapped(Act::Hud));
     if mute {
         driver.mute = true;
     }
     if line {
         settings.line = !settings.line;
+        settings.save();
+    }
+    if hud {
+        settings.hud = settings.hud.next();
         settings.save();
     }
     if keys.just_pressed(KeyCode::Enter) {
