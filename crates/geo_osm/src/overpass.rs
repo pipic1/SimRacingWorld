@@ -399,9 +399,10 @@ fn classify(tags: &HashMap<String, String>) -> Option<FeatureKind> {
     match (tag("natural"), tag("landuse")) {
         (Some("water"), _) | (_, Some("reservoir")) => Some(FeatureKind::Water),
         (Some("wood"), _) | (_, Some("forest")) => Some(FeatureKind::Forest {
-            leaf: match tag("leaf_type") {
-                Some("broadleaved") => LeafKind::Broadleaved,
-                Some("needleleaved") => LeafKind::Needleleaved,
+            // `wood` : ancienne étiquette, encore portée par des bois jamais retouchés.
+            leaf: match tag("leaf_type").or(tag("wood")) {
+                Some("broadleaved" | "deciduous") => LeafKind::Broadleaved,
+                Some("needleleaved" | "coniferous") => LeafKind::Needleleaved,
                 _ => LeafKind::Mixed,
             },
         }),
@@ -675,6 +676,15 @@ mod tests {
         let map = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
             pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
         };
+        for (key, value, leaf) in [
+            ("leaf_type", "broadleaved", LeafKind::Broadleaved),
+            ("leaf_type", "needleleaved", LeafKind::Needleleaved),
+            ("leaf_type", "mixed", LeafKind::Mixed),
+            ("wood", "coniferous", LeafKind::Needleleaved),
+        ] {
+            let forest = Some(FeatureKind::Forest { leaf });
+            assert_eq!(classify(&map(&[("landuse", "forest"), (key, value)])), forest);
+        }
         assert_eq!(classify(&map(&[("amenity", "parking")])), Some(FeatureKind::Parking));
         assert_eq!(classify(&map(&[("landuse", "residential")])), Some(FeatureKind::Residential));
         assert_eq!(classify(&map(&[("railway", "rail")])), Some(FeatureKind::Railway));

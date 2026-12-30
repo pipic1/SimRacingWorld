@@ -250,8 +250,8 @@ fn nothing_stands_on_the_road() {
                 }
                 let lift = i.pos[1] - w.ground(i.pos[0], i.pos[2]).height;
                 // Les pierres de couronnement reposent sur un muret, le reste au sol.
-                let (low, high) =
-                    if a.name.starts_with("coping") { (0.0, 1.5) } else { (-0.8, 0.8) };
+                let stone = a.name.starts_with("coping") || a.name.starts_with("mossy");
+                let (low, high) = if stone { (-0.2, 1.5) } else { (-0.8, 0.8) };
                 assert!((low..high).contains(&lift), "{} à {lift} m du sol", a.name);
                 assert!((i.pos[0] - b.center[0]).abs() <= CHUNK_SIZE * 0.5 + 0.1);
             }
@@ -548,4 +548,35 @@ fn aerial_photo_places_woods_hedges_and_bales() {
     let stubble = |x: f32, z: f32| x > 20.0 && z > 15.0;
     assert!(count(false, "hay_bale", &stubble) > 15, "bottes absentes");
     assert_eq!(count(false, "hay_bale", &|x, z| !stubble(x, z) && z > 25.0), 0);
+}
+
+/// Ce que la carte dit des essences l'emporte sur la teinte de la photo.
+#[test]
+fn mapped_leaf_type_decides_the_species() {
+    let stand = |leaf: LeafKind| {
+        let mut project = photographed();
+        let proj = project.projection();
+        let ring = [[-150.0, -150.0], [150.0, -150.0], [150.0, -50.0], [-150.0, -50.0]];
+        project.features.push(MapFeature {
+            osm_id: 1,
+            kind: FeatureKind::Forest { leaf },
+            geometry: ring.map(|p| proj.to_latlon(p)).to_vec(),
+        });
+        let w = generate(&project).unwrap();
+        let count = |names: &[&str]| -> usize {
+            let of = |b: &&InstanceBatch| {
+                let a = &w.archetypes[b.archetype];
+                a.radius > 2.5 && names.iter().any(|n| a.name.starts_with(n))
+            };
+            let inside = |p: [f32; 3]| p[0].abs() < 145.0 && (-145.0..-55.0).contains(&p[2]);
+            let all = w.batches.iter().filter(of).flat_map(|b| &b.instances);
+            all.filter(|i| inside(i.pos)).count()
+        };
+        let broad = count(&["oak", "beech", "maple", "birch"]);
+        (broad, count(&["spruce", "fir", "pine", "larch"]))
+    };
+    let (broad, needle) = stand(LeafKind::Needleleaved);
+    assert!(needle > 300 && broad * 50 < needle, "sapinière : {needle} et {broad} feuillus");
+    let (broad, needle) = stand(LeafKind::Broadleaved);
+    assert!(broad > 300 && needle * 50 < broad, "feuillus : {broad} et {needle} conifères");
 }

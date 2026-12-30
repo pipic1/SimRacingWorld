@@ -9,6 +9,8 @@ use crate::site::Site;
 use crate::{Collider, ColliderShape, MaterialId, PhysicsClass};
 
 const WALL: f32 = 0.28;
+/// Teinte qui change la pierre grise en mousse.
+pub const MOSS: V3 = [0.56, 0.80, 0.28];
 
 /// Point d'une barrière avec l'altitude de son pied.
 #[derive(Clone, Copy)]
@@ -196,37 +198,75 @@ impl Barriers<'_, '_> {
         }
     }
 
-    /// Muret de pré : affaissé par endroits, couronné de grosses pierres posées.
+    /// Muret de pré : tantôt un vrai mur couronné de grosses pierres, tantôt un petit muret de
+    /// pierre sèche, bas, moussu et mangé par l'herbe.
     pub fn field_wall(&mut self, run: &[Post], height: f32) {
-        self.stone(run, height, 0.34);
+        let draw = hash2(74, (run[0].p[0] * 4.0) as i32, (run[0].p[1] * 4.0) as i32);
+        let low = draw < 0.5;
+        let (height, moss) = if low { (0.30 + 0.35 * draw, 1.0) } else { (height, 0.12) };
+        self.stone(run, height, 0.34, moss);
         let tops = crests(run, height, 0.34);
         for (w, top) in run.windows(2).zip(tops.windows(2)) {
             // Au loin, le faîte bosselé suffit.
             if self.site.relief.main.nearest(w[0].p, 90.0).is_none() {
                 continue;
             }
-            let len = dist2(w[0].p, w[1].p);
-            for k in 0..3 {
-                let t = (k as f32 + 0.5) / 3.0;
+            let len = dist2(w[0].p, w[1].p).max(1e-3);
+            let out = [-(w[1].p[1] - w[0].p[1]) / len, (w[1].p[0] - w[0].p[0]) / len];
+            for k in 0..if low { 4 } else { 3 } {
+                let t = (k as f32 + 0.5) / if low { 4.0 } else { 3.0 };
                 let p = [lerp(w[0].p[0], w[1].p[0], t), lerp(w[0].p[1], w[1].p[1], t)];
                 let r = |n: u64| hash2(91 + n, (p[0] * 16.0) as i32, (p[1] * 16.0) as i32);
                 let top = lerp(top[0], top[1], t);
-                self.plants.push(Placement {
-                    model: if r(0) < 0.5 { "coping_a" } else { "coping_b" },
-                    pos: [p[0], top - 0.05, p[1]],
-                    yaw: r(1) * std::f32::consts::TAU,
-                    scale: (0.27 * len).clamp(0.35, 0.6) * lerp(0.75, 1.2, r(2)),
-                });
+                let ground = lerp(w[0].y, w[1].y, t);
+                // Sans hauteur imposée, posé sur le terrain, qui peut pencher en travers du muret.
+                let mut put = |model, away: f32, y: Option<f32>, scale: f32, n: u64| {
+                    let [x, z] = [p[0] + out[0] * away, p[1] + out[1] * away];
+                    let soil = || self.site.ground.terrain(x, z).map_or(ground, |g| g.height);
+                    let p = [x, y.unwrap_or_else(|| soil() - 0.02), z];
+                    let yaw = r(n) * std::f32::consts::TAU;
+                    self.plants.push(Placement { model, pos: p, yaw, scale });
+                };
+                let size = (0.27 * len).clamp(0.35, 0.6) * lerp(0.75, 1.2, r(2));
+                // La mousse suit l'humidité : par plaques le long du muret.
+                let damp = value(75, p[0] * 0.21, p[1] * 0.21, 0) * 0.5 + 0.5;
+                let model = match (r(0) < 0.5, r(3) < damp * if low { 1.1 } else { 0.25 }) {
+                    (true, false) => "coping_a",
+                    (false, false) => "coping_b",
+                    (true, true) => "mossy_a",
+                    (false, true) => "mossy_b",
+                };
+                // Un petit muret a perdu des pierres : certaines gisent à son pied.
+                let side = if r(4) < 0.5 { -1.0 } else { 1.0 };
+                if low && r(5) < 0.22 {
+                    put(model, side * (0.38 + 0.4 * r(6)), None, 0.8 * size, 1);
+                } else {
+                    put(model, 0.12 * (r(6) - 0.5), Some(top - 0.05), size, 1);
+                }
+                if low {
+                    // Herbe entre les pierres et touffes qui remontent le long du pied.
+                    if r(7) < 0.30 {
+                        put("grass_a", 0.1 * side, Some(top - 0.06), 0.30 + 0.25 * r(8), 9);
+                    }
+                    if r(10) < 0.75 {
+                        let model = if r(11) < 0.6 { "grass_b" } else { "grass_c" };
+                        put(model, side * 0.36, None, 0.45 + 0.4 * r(12), 13);
+                    }
+                    if r(14) < 0.12 {
+                        put("fern", -side * 0.45, None, 0.5 + 0.35 * r(15), 16);
+                    }
+                }
             }
         }
     }
 
     fn wall(&mut self, run: &[Post], height: f32) {
-        self.stone(run, height, 0.09);
+        self.stone(run, height, 0.09, 0.0);
     }
 
     /// Muret en pierre sèche au faîte irrégulier ; `wear` : part de hauteur qui varie.
-    fn stone(&mut self, run: &[Post], height: f32, wear: f32) {
+    /// `moss` : part de mousse, de 0 à 1.
+    fn stone(&mut self, run: &[Post], height: f32, wear: f32, moss: f32) {
         let tile = MaterialId::DryStone.tile_size();
         let sides = offsets(run);
         // Chaque muret commence ailleurs dans la texture et s'éclaircit par endroits.
@@ -238,6 +278,10 @@ impl Barriers<'_, '_> {
             let (a, b) = (&run[i], &run[i + 1]);
             let next = along + dist2(a.p, b.p);
             let tone = 0.92 + 0.17 * value(73, a.p[0] * 0.3, a.p[1] * 0.3, 0);
+            let damp = value(75, a.p[0] * 0.21, a.p[1] * 0.21, 0) * 0.5 + 0.5;
+            let mossy = |k: f32| -> V3 {
+                std::array::from_fn(|c| tone * lerp(1.0, MOSS[c], (moss * k).clamp(0.0, 1.0)))
+            };
             let mesh = self.bank.mesh(
                 "wall",
                 MaterialId::DryStone,
@@ -261,7 +305,7 @@ impl Barriers<'_, '_> {
                 } else {
                     ([pb, pa, qa, qb], [v(pb, next), v(pa, along), v(qa, along), v(qb, next)])
                 };
-                mesh.push_facet(&ps, &uvs, [tone; 3]);
+                mesh.push_facet(&ps, &uvs, mossy(0.75 * damp));
             }
             let top = [
                 at(a, da, -1.0, Some(ta)),
@@ -273,7 +317,7 @@ impl Barriers<'_, '_> {
             mesh.push_facet(
                 &top,
                 &[[along / tile, 0.0], [along / tile, w], [next / tile, w], [next / tile, 0.0]],
-                [1.05; 3],
+                mossy(0.6 + 0.5 * damp).map(|c| 1.1 * c),
             );
             along = next;
         }

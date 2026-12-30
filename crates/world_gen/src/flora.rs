@@ -190,7 +190,12 @@ fn scatter(
             min[0] + ((k % n) as f32 + 0.5 + r.range(-0.36, 0.36)) * CELL,
             min[1] + ((k / n) as f32 + 0.5 + r.range(-0.36, 0.36)) * CELL,
         ];
-        let forest = forests.iter().find(|(f, _)| f.near(p, 0.0) && f.sdf(p) < -0.5).map(|f| f.1);
+        // Deux bois superposés : celui dont l'essence est connue l'emporte.
+        let forest = forests
+            .iter()
+            .filter(|(f, _)| f.near(p, 0.0) && f.sdf(p) < -0.5)
+            .map(|f| f.1)
+            .min_by_key(|leaf| *leaf == LeafKind::Mixed);
         let Some(g) = site.ground.terrain(p[0], p[1]) else { continue };
         let slope = [-g.normal[0] / g.normal[1].max(0.05), -g.normal[2] / g.normal[1].max(0.05)];
         let open = forest.is_none();
@@ -264,11 +269,15 @@ fn scatter(
         // Haie, bosquet ou arbre de plein champ aperçu sur la photo.
         let hedge = open && chance > 0.3 && seen.is_some_and(|s| s.narrow > 0.5);
         let ratio = match forest {
-            Some(LeafKind::Broadleaved) => 1.1,
-            Some(LeafKind::Needleleaved) => -0.1,
+            // Essence inscrite sur la carte : la teinte de la photo ne la contredit pas.
+            Some(LeafKind::Broadleaved) => 1.2,
+            Some(LeafKind::Needleleaved) => -0.2,
             // Les feuillus cèdent la place aux conifères en altitude.
-            _ => (biome.broadleaf_ratio - 0.5) * 1.25 + 0.5 - smoothstep(900.0, 1700.0, g.height),
-        } + seen.map_or(0.0, |s| 0.7 * (s.leafy - 0.5));
+            _ => {
+                (biome.broadleaf_ratio - 0.5) * 1.25 + 0.5 - smoothstep(900.0, 1700.0, g.height)
+                    + seen.map_or(0.0, |s| 0.7 * (s.leafy - 0.5))
+            }
+        };
         let broad = kind < ratio;
         let young = if broad { "beech_young" } else { "spruce_young" };
         let gap = if d < 70.0 { site.main_outside(p) } else { f32::MAX };
@@ -395,6 +404,9 @@ fn understory(
                 v if v < 0.56 => ("beech_young", 0.4 + 0.8 * size),
                 v if v < 0.66 => ("bush_a", 0.5 + 0.6 * size),
                 v if v < 0.76 => ("bush_c", 0.5 + 0.6 * size),
+                v if v < 0.93 && block < 0.75 => {
+                    (if v < 0.85 { "mossy_a" } else { "mossy_b" }, 1.25 * block)
+                }
                 v if v < 0.93 => (if v < 0.85 { "rock_a" } else { "rock_b" }, block),
                 v if v < 0.95 => ("stump", 0.8 + 0.5 * size),
                 v if v < 0.975 => ("log_a", 0.8 + 0.5 * size),
@@ -412,7 +424,11 @@ fn understory(
         if model.starts_with("log") && gap < 5.0 {
             continue;
         }
-        let sunk = if model.starts_with("rock") { 0.10 * scale } else { 0.04 };
+        let sunk = if model.starts_with("rock") || model.starts_with("mossy") {
+            0.10 * scale
+        } else {
+            0.04
+        };
         out.push(Candidate {
             item: Placement { model, pos: [p[0], g.height - sunk, p[1]], yaw: turn, scale },
             dist: d,
@@ -733,7 +749,7 @@ pub fn batches(models: &[Model], items: &[Placement]) -> Vec<InstanceBatch> {
 fn quirks(p: &Placement) -> (V2, [f32; 3]) {
     let (lean, stretch) = match p.model.split('_').next().unwrap_or(p.model) {
         "rock" => (0.55, 0.24),
-        "coping" => (0.22, 0.22),
+        "coping" | "mossy" => (0.22, 0.22),
         "crag" => (0.10, 0.14),
         "bush" | "fern" => (0.14, 0.16),
         "grass" | "flower" => (0.13, 0.18),

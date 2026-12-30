@@ -143,6 +143,10 @@ cargo run --release -p game_engine --locked -- --project examples\alpes.rallypro
   photo est importée jusqu'à 3072 px : un projet plus ancien gagne à être réimporté.
 - **Haies de l'IGN** (`geo_osm/src/hedges.rs`) : BD TOPO, en France, ajoutées à celles
   d'OpenStreetMap à l'import.
+- **Murets de pré** (`barriers.rs`) : vrais murs couronnés ou petits murets de pierre sèche, moussus
+  et enherbés, tirés au sort par tronçon.
+- **Essences** (`flora.rs`) : feuillus ou conifères selon `leaf_type` d'OpenStreetMap ; la photo ne
+  tranche que pour les bois sans précision.
 - **Forêts** (`flora.rs`) : lisières basses et fournies, fûts élancés au cœur, étage bas d'aubépines,
   de noisetiers, de perches, de blocs et de bois mort à moins de 48 m de la route.
 - **Variété** (`flora::quirks`) : inclinaison et étirement propres à chaque objet posé.

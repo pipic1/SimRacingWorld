@@ -1,7 +1,7 @@
 //! Modèles répétés : arbres, haies, rochers et accessoires de bord de route.
 
 use crate::foliage::{self, SHRUB};
-use crate::geom::{V2, V3, Vertex, add, cross, dot, lerp, normalize, scale, sub};
+use crate::geom::{V2, V3, Vertex, add, cross, dot, lerp, normalize, scale, smoothstep, sub};
 use crate::noise::{Rng, fbm};
 use crate::trees;
 use crate::{Archetype, ArchetypeLod, MaterialId, MeshData};
@@ -426,6 +426,24 @@ pub fn library(span: f32) -> Vec<Model> {
         let lods =
             vec![(30.0, boulder(seed, 1, squash, false)), (80.0, boulder(seed, 0, squash, false))];
         out.push(model(name, lods, None, 0.0));
+    }
+    // Pierres coiffées de mousse : petits murets et blocs des sous-bois.
+    for (name, seed, squash) in [("mossy_a", 344, 0.55), ("mossy_b", 346, 0.68)] {
+        let stone = |fine| {
+            let mut parts = boulder(seed, fine, squash, false);
+            for mesh in parts.iter_mut().map(|p| &mut p.1) {
+                for ((c, n), p) in mesh.colors.iter_mut().zip(&mesh.normals).zip(&mesh.positions) {
+                    // Elle tient sur le dessus et descend par langues.
+                    let patch = 0.35 * fbm(seed ^ 0x3055, p[0] * 3.1, p[2] * 3.1 + p[1], 0, 2);
+                    let grown = smoothstep(0.05, 0.6, n[1] + patch);
+                    for (c, moss) in c.iter_mut().zip(crate::barriers::MOSS) {
+                        *c *= lerp(1.0, moss, grown);
+                    }
+                }
+            }
+            parts
+        };
+        out.push(model(name, vec![(35.0, stone(2)), (120.0, stone(0))], None, 0.0));
     }
     // Pierres de couronnement des murets, vues de loin comme un faîte irrégulier.
     for (name, seed, squash) in [("coping_a", 344, 0.5), ("coping_b", 345, 0.62)] {
