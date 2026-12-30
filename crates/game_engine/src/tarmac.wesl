@@ -9,9 +9,12 @@ import bevy_pbr::render::{
 };
 
 struct TarmacParams {
+    // x = demi-largeur (m), y = humidité, z = largeur accotement gravier (fraction), w = bruit de bord.
     road: vec4<f32>,
     // Emprise de la carte du ciel visible : coin, puis inverse de l'étendue.
     open: vec4<f32>,
+    // x = usure des lignes blanches, y = rugosité gravier, z = netteté height-blend, w = cordes de virage.
+    edge: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: TarmacParams;
@@ -36,6 +39,19 @@ fn noise(p: vec2<f32>) -> f32 {
     let top = mix(hash(c), hash(c + vec2(1, 0)), u.x);
     let bottom = mix(hash(c + vec2(0, 1)), hash(c + vec2(1, 1)), u.x);
     return mix(top, bottom, u.y);
+}
+
+// FBM 3 octaves dans [0, 1] pour les découpes naturelles de bord et l'usure de peinture.
+fn fbm(p: vec2<f32>) -> f32 {
+    return 0.55 * noise(p) + 0.30 * noise(p * 2.13 + vec2(17.3, 9.1)) + 0.15 * noise(p * 4.71 + vec2(5.7, 31.4));
+}
+
+// Height-blending serré : les reliefs (cailloux, terre, granulats) s'imbriquent au lieu d'un fondu flou.
+fn height_lerp(h_a: f32, h_b: f32, mask: f32, sharpness: f32) -> f32 {
+    let a = h_a + (1.0 - mask);
+    let b = h_b + mask;
+    let s = max(sharpness, 0.02);
+    return clamp((b - a) / s + 0.5, 0.0, 1.0);
 }
 
 // Granulats enrobés : inclinaison de la facette, part de pierre visible, tirage par pierre.
@@ -134,19 +150,56 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     color *= mix(1.0, 0.68, rubber);
     rough = mix(rough, 0.64, 0.72 * rubber);
 
-    // Transition organique route → terre battue → gravier → herbe/mousse sur les bords.
-    let ragged = 0.45 * (noise(q / 0.55) - 0.5)
-        + 0.55 * (noise(q / 2.2) - 0.5)
-        + 0.45 * (noise(q / 8.0) - 0.5);
-    let dust = on_road * smoothstep(half - 0.90, half - 0.04, abs(across) + ragged);
-    let verge = on_road * smoothstep(half - 0.24, half + 0.14, abs(across) + 0.75 * ragged);
-    let grit = step(0.68, hash(vec2<i32>(floor(q / 0.032)))) * (1.0 - smoothstep(10.0, 42.0, distance));
-    let dirt_col = mix(vec3(0.135, 0.118, 0.095), vec3(0.105, 0.090, 0.068), noise(q / 1.4));
-    let moss_col = vec3(0.065, 0.088, 0.032);
-    color = mix(color, dirt_col, 0.82 * dust);
-    color = mix(color, moss_col, 0.55 * verge);
-    color *= 1.0 + 0.85 * grit * dust;
-    rough = mix(rough, 0.96, max(dust, verge));
+    // Logique en 3 zones : d = 0 au centre → 1 au bord du bitume.
+    let d_norm = abs(across) / max(half, 0.5);
+    // Canal alpha des sommets : 1.0 par défaut, < 1.0 à l'intérieur des virages serrés (cordes).
+    var apex_cut = 0.0;
+@if(VERTEX_COLORS) {
+    apex_cut = clamp(1.0 - in.color.a, 0.0, 1.0);
+}
+    let macro_n = fbm(q / 3.4);
+    let detail_n = fbm(q / 0.58 + vec2(11.0, 23.0));
+    let jitter = params.road.w * (0.65 * (macro_n - 0.5) + 0.35 * (detail_n - 0.5));
+
+    // Zone 1 (0.0 → ~0.76) : lignes blanches latérales usées, craquelées et partiellement effacées.
+    let shoulder_w = params.road.z;
+    let line_center = half * clamp(0.95 - shoulder_w, 0.68, 0.88);
+    let line_band = 1.0 - smoothstep(0.048, 0.068 + footprint, abs(abs(across) - line_center));
+    let wear = params.edge.x;
+    let long_fade = smoothstep(wear * 0.36, wear * 0.36 + 0.34, noise(q / 7.2 + vec2(3.1, 8.7)));
+    let flake = smoothstep(0.16 + 0.34 * wear, 0.54 + 0.22 * wear, detail_n * 0.75 + chips.z * 0.35);
+    let crack_cut = 1.0 - 0.85 * crack;
+    let apex_erase = 1.0 - 0.80 * apex_cut;
+    let paint_mask = on_road * line_band * long_fade * flake * crack_cut * apex_erase;
+    let paint_col = vec3(0.68, 0.67, 0.62) * (0.85 + 0.25 * chips.z);
+    color = mix(color, paint_col, 0.90 * paint_mask);
+    rough = mix(rough, 0.74, 0.72 * paint_mask);
+
+    // Zone 2 (accotement gravier / terre battue) + débordement dans les cordes de virage.
+    let apex_pull = apex_cut * params.edge.w * (0.55 + 0.45 * macro_n);
+    let z2_start = 1.0 - shoulder_w - apex_pull;
+    let gravel_raw = on_road * smoothstep(z2_start - 0.06, 0.96 - 0.25 * apex_pull, d_norm + jitter);
+    let pebbles = aggregate(q / 0.052 + vec2(4.0, 9.0));
+    let see_pebbles = 1.0 - smoothstep(0.35, 1.4, footprint / 0.052);
+    // Pseudo-heights : granulats bitume vs terre/cailloux pour découpe crénelée (`height_lerp`).
+    let h_asphalt = 0.52 * chips.z + 0.28 * (1.0 - crack) + 0.20 * (1.0 - detail_n);
+    let h_gravel = 0.48 * detail_n + 0.37 * pebbles.z + 0.15 * macro_n;
+    let dust = height_lerp(h_asphalt, h_gravel, gravel_raw, params.edge.z) * step(0.01, gravel_raw);
+
+    let dirt_base = mix(vec3(0.145, 0.125, 0.098), vec3(0.098, 0.084, 0.064), macro_n);
+    let stone_tone = vec3(0.16, 0.15, 0.13) * (0.68 + 0.72 * pebbles.w);
+    var gravel_col = mix(dirt_base, stone_tone, 0.55 * pebbles.z * see_pebbles);
+    gravel_col *= 0.84 + 0.32 * detail_n;
+    color = mix(color, gravel_col, 0.92 * dust);
+    rough = mix(rough, params.edge.y, 0.92 * dust);
+
+    // Zone 3 (0.88 → 1.0+) : transition crénelée vers l'herbe/mousse sur l'extrême bord.
+    let grass_raw = on_road * smoothstep(0.88, 1.03, d_norm + 0.85 * jitter);
+    let h_grass = 0.62 * detail_n + 0.38 * noise(q / 0.22);
+    let verge = height_lerp(h_gravel, h_grass, grass_raw, params.edge.z * 0.9) * step(0.01, grass_raw);
+    let grass_col = mix(vec3(0.062, 0.088, 0.028), vec3(0.125, 0.115, 0.048), macro_n);
+    color = mix(color, grass_col, 0.78 * verge);
+    rough = mix(rough, 0.96, verge);
 
     // Humidité : d'abord les traces creusées, puis des flaques.
     let hollow = 0.6 * noise(q / 3.7) + 0.4 * noise(q / 1.3);
@@ -155,12 +208,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     color *= mix(1.0, 0.55, wet);
     rough = mix(rough, 0.22, wet);
 
-    // Relief : la normale réduite, puis la facette de chaque granulat.
+    // Relief : la normale réduite, la facette des granulats, puis les cailloux d'accotement.
     let fine_map = textureSample(normal_map_texture, normal_map_sampler, turned).xy * 2.0 - 1.0;
     let back = vec2(0.8 * fine_map.x - 0.6 * fine_map.y, 0.6 * fine_map.x + 0.8 * fine_map.y);
     let dry = (1.0 - wet) * (1.0 - 0.6 * rubber) * (1.0 - 0.8 * tar);
     var tilt = 0.95 * closeup * vec2(back.x, -back.y);
     tilt += 0.65 * see_chips * chips.xy + 0.45 * see_sand * sand.xy;
+    // Relief accentué des graviers/terre sur la zone 2 pour accrocher la lumière rasante.
+    let gravel_tilt = 0.95 * see_pebbles * pebbles.xy + 0.35 * vec2(noise(q / 0.18) - 0.5, noise(q / 0.18 + vec2(37.0, 13.0)) - 0.5);
+    tilt = mix(tilt, gravel_tilt, 0.85 * dust);
     var n = pbr.N + dry * vec3(tilt.x, 0.0, tilt.y);
     n = mix(n, normalize(in.world_normal), 0.85 * wet);
     pbr.N = normalize(n);

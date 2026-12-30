@@ -2,20 +2,23 @@
 
 Branche `claude/busy-dirac-uh2vli`. Ne pas fusionner vers `main` ni créer de tag sans accord explicite.
 Historique détaillé et installation Windows : [docs/REPRISE.md](docs/REPRISE.md).
+Mémoire technique et skills agent : [AGENTS.md](AGENTS.md) et `.agents/skills/`.
 
 ## Lots intégrés et vérifiés
 
-- **Arbres et végétation** : essences ramifiées, planches de feuillage, imposteurs cuits multi-angles, sous-bois et matériau animé par le vent.
-- **Sol, lumière et horizon** : fusion procédurale par pixel (`ground.wesl`), prairies verdies, orthophoto corrigée en albédo, rebond lumineux dans les ombres et atténuation de la brume de vallée en altitude pour dégager les sommets enneigés (La Meije, Mont Blanc).
-- **Décors et voiture** : spectateurs derrière rubalise, parc d'assistance, mobilier urbain/vallée, affleurements rocheux, façades typées, voiture élargie avec projections de boue.
-- **HUD et menu pause** : affichage vectoriel complet conforme aux maquettes (chrono/intermédiaires, barre de progression, cartes de copilote simples ou doubles centrées, mini-carte topographique orientée, températures pneus et jauges, compte-tours avec zone rouge et hybride/carburant) et menu pause multipage (reprendre, recommencer, options et audio, commandes et calibration, mode photo, télémétrie et classement, quitter).
+- **Éclairage, Atmosphère & Post-Processing** : `Tonemapping::AgX` par défaut avec `ColorGrading` multiplicatif sans écrasement des ombres, `Bloom::NATURAL`, 4 cascades d'ombres dès `High` (185 m / 240 m en Ultra), ratio `DirectionalLight` / `EnvironmentMapLight` + `IrradianceVolume` calibré, `FogFalloff::ExponentialSquared` par temps clair (zéro délavage au premier plan, brume bleutée au loin), `VolumetricFog` optimisé (16/24 pas) et anneau montagneux alpin procédural (`vista_ring`) en repli sans panorama DEM.
+- **Caméra, Voiture & Particules** : poursuite dynamique 3/4 (décalage latéral en virage/dérive, FOV dynamique `56° → 75°`, secousses surface/glisse, `MotionBlur` `shutter_angle: 0.25`), roulis/tangage visuel `BodySpring` avec compensation sur les moyeux, ombre de contact bi-couche châssis + 4 roues (`GroundShade`), reflets temps réel `gloss.wesl` + boue mate `mud.wesl`, panaches de poussière arrière (`dust.rs` + `soft.wesl` forward-scattering) et projections de gravillons (`debris.rs`).
+- **Bords de route réalistes & Décors** : shader `tarmac.wesl` en 3 zones + `height_lerp` + lignes blanches usées/craquelées + débordement terre/gravier dans les cordes de virage (`TarmacParams` exposés), bombé central (~3–4 cm) + léger fossé rural (`SWALE` 12 cm), étagement de l'herbe (0–20 cm touffes sèches `grass_dry`, 20 cm–1 m variée, pied des murets/haies `grass_wall`) + 3 variantes de cailloux 3D (`stone_a/b/c`), glissières en acier galvanisé patiné, rubalises animées au vent (`tape.rs` / `tape.wesl`) + spectateurs, et variation de teinte par instance sur les arbres/buissons/haies (`merge_instance_tinted`).
+- **HUD et menu pause** : panneaux gris-bleu sombre translucides (`rgba(13, 18, 26, 0.86)`) à coins arrondis (`6 px`) et ombre portée discrète (lisibles sur nuages clairs), notes de copilote épurées sans halo excessif, barre de progression colorée vert/rouge en direct, mini-carte topographique, compte-tours vectoriel, mode photo et télémétrie.
 
 ## Commandes utiles
 
 ```powershell
+cargo check -p world_gen -p game_engine -p exporters --tests
 cargo test --workspace --locked
 cargo build --release -p game_engine -p editor_app
-.\target\release\game_engine.exe --project examples\alpes.rallyproj
+.\target\debug\game_engine.exe --quality high --time 4.5 --screenshot preview.png
+.\target\debug\game_engine.exe --project examples\alpes.rallyproj --quality high --at 400 --time 7.0 --screenshot alpes.png
 ```
 
 > Attention : `editor_app` lance `game_engine.exe` situé dans le **même dossier** (`target\debug\` ou `target\release\`). Compiler les deux binaires dans le même profil pour éviter de lancer un ancien exécutable.

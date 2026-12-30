@@ -30,19 +30,27 @@ pub struct Section {
 }
 
 const DITCH: [V2; 5] = [[0.0, 0.0], [0.5, -0.42], [0.8, -0.45], [1.5, 0.0], [2.7, 0.03]];
+/// Léger fossé de drainage (12 cm) sur l'accotement rural après la bande de gravier,
+/// exprimé en fraction de `shoulder` pour conserver exactement l'emprise `extra()`.
+const SWALE: [V2; 5] = [[0.0, 0.0], [0.30, -0.02], [0.58, -0.13], [0.82, -0.10], [1.0, 0.0]];
 const SHOULDER_SLOPE: f32 = 0.05;
 
 impl Section {
     pub fn new(kind: ShoulderKind, width: f32) -> Self {
         let shoulder = if kind == ShoulderKind::None { 0.0 } else { width.max(0.0) };
-        Self { crown: 0.018, shoulder, ditch: kind == ShoulderKind::Ditch }
+        // Bombé central de ~3 à 4 cm selon la largeur de la chaussée.
+        Self { crown: 0.014, shoulder, ditch: kind == ShoulderKind::Ditch }
     }
 
     /// Écarts au bord de chaussée des lignes de cassure, dans l'ordre.
     pub fn stations(&self) -> Vec<f32> {
         let mut v = vec![0.0];
         if self.shoulder > 0.0 {
-            v.push(self.shoulder);
+            if self.ditch {
+                v.push(self.shoulder);
+            } else {
+                v.extend(SWALE[1..].iter().map(|p| self.shoulder * p[0]));
+            }
         }
         if self.ditch {
             v.extend(DITCH[1..].iter().map(|p| self.shoulder + p[0]));
@@ -56,8 +64,21 @@ impl Section {
     }
 
     fn ditch_depth(&self, o: f32) -> f32 {
+        if o <= 0.0 {
+            return 0.0;
+        }
+        if !self.ditch {
+            if self.shoulder < 0.35 || o >= self.shoulder {
+                return 0.0;
+            }
+            let t = (o / self.shoulder).clamp(0.0, 1.0);
+            return SWALE
+                .windows(2)
+                .find(|w| t <= w[1][0])
+                .map_or(0.0, |w| lerp(w[0][1], w[1][1], (t - w[0][0]) / (w[1][0] - w[0][0])));
+        }
         let o = o - self.shoulder;
-        if !self.ditch || o <= 0.0 {
+        if o <= 0.0 {
             return 0.0;
         }
         DITCH

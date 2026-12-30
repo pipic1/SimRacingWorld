@@ -171,6 +171,20 @@ impl MeshData {
         }
     }
 
+    /// Polygone convexe avec canal alpha par sommet (ex. masque de corde de virage).
+    pub fn push_fan_rgba(&mut self, vs: &[Vertex], alphas: &[f32]) {
+        let base = self.positions.len() as u32;
+        for (v, &a) in vs.iter().zip(alphas) {
+            self.positions.push(v.p);
+            self.normals.push(v.n);
+            self.uvs.push(v.uv);
+            self.colors.push([v.c[0], v.c[1], v.c[2], a]);
+        }
+        for i in 1..vs.len().saturating_sub(1) as u32 {
+            self.indices.extend([base, base + i, base + i + 1]);
+        }
+    }
+
     /// Facette plane : la normale est déduite du sens de parcours.
     pub fn push_facet(&mut self, ps: &[V3], uvs: &[V2], c: V3) {
         let mut n = [0.0; 3];

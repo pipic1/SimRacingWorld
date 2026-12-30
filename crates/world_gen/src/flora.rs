@@ -622,17 +622,21 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 let q = node.at(sec, side * l);
                 let p = [q[0] + node.forward[0] * along, q[2] + node.forward[1] * along];
                 let hit = path.nearest(p, 40.0)?;
+                // `margin < -0.05` : bande immédiate d'accotement (0–20 cm du bord du bitume).
+                let edge_lip = margin < -0.05;
+                let min_gap = if edge_lip { 0.02 } else { 0.20 };
+                let bar_min = margin.max(0.0);
                 // Jamais sur la chaussée, y compris celle d'un autre tronçon.
-                if hit.gap - hit.node.half < 0.2
-                    || site.road_outside(p) < 0.3 + margin
+                if hit.gap - hit.node.half < min_gap
+                    || site.road_outside(p) < 0.3 + bar_min
                     || site.building(p) < 0.4
                     || site.stream(p) < 0.1
-                    || site.barrier(p) < margin
+                    || site.barrier(p) < bar_min
                 {
                     return None;
                 }
                 let ground = site.ground.hit(p[0], p[1])?;
-                // Dans un talus, des touffes s'accrochent entre les pierres.
+                // Dans un talus ou sur la lisière de gravier, des touffes s'accrochent entre les pierres.
                 let clinging = margin < 0.0;
                 if (model.starts_with("grass") || model == "fern")
                     && !clinging
@@ -642,6 +646,9 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                             || (model != "grass_a" && hash2(0x71F7, (p[0] * 8.0) as i32, (p[1] * 8.0) as i32) > 0.45
                                 && cover.residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0)))
                 {
+                    return None;
+                }
+                if edge_lip && ground.surface == SurfaceType::Asphalt {
                     return None;
                 }
                 // Ni buisson suspendu à une paroi, ni planté dans la roche nue.
@@ -705,40 +712,65 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 let (l, yaw) = (edge + rng.range(1.2, 6.0), rng.range(0.0, TAU));
                 put(model, l, 0.0, yaw, rng.range(0.5, 1.5), 0.6);
             }
-            // Détail dense contre la route ; `meadows` et `understory` prennent la suite.
-            // Herbe serrée qui mord sur la lisière.
-            for _ in 0..3 {
+            // Étagement des bas-côtés (0–20 cm, 20 cm–1 m, pied des murets/haies, cailloux 3D).
+            // 1) 0 à 20 cm du bord du bitume : touffes rares, courtes et jaunâtres sur le gravier.
+            for _ in 0..2 {
+                if rng.unit() < 0.55 * lush * thin {
+                    let (l, along) = (node.half + rng.range(0.03, 0.22), rng.range(0.0, 2.0));
+                    put("grass_dry", l, along, rng.range(0.0, TAU), rng.range(0.38, 0.65), -0.1);
+                }
+            }
+            // 2) 20 cm à 1 m : densité normale avec forte variation d'échelle et de rotation.
+            for _ in 0..5 {
+                if rng.unit() < 0.85 * lush * thin {
+                    let t = rng.unit();
+                    let l = node.half + 0.22 + 0.82 * t;
+                    let model = match rng.unit() {
+                        v if v < 0.42 => "grass_a",
+                        v if v < 0.78 => "grass_b",
+                        _ => "grass_d",
+                    };
+                    let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
+                    put(model, l, along, yaw, rng.range(0.45, 1.35), -0.01);
+                }
+            }
+            // 3) Pied des murets / haies : touffes plus denses, hautes et sombres pour ancrer la base.
+            for _ in 0..6 {
                 if rng.unit() < lush * thin {
-                    let (l, along) = (node.half + rng.range(0.22, 1.4), rng.range(0.0, 2.0));
-                    put("grass_a", l, along, rng.range(0.0, TAU), rng.range(0.6, 1.0), 0.0);
+                    let along = rng.range(0.0, 2.0);
+                    let l = node.half + rng.range(0.55, sec.extra() + 1.8);
+                    let q = node.at(sec, side * l);
+                    let p = [q[0] + node.forward[0] * along, q[2] + node.forward[1] * along];
+                    let wall_gap = site.barrier(p);
+                    if (0.06..0.62).contains(&wall_gap) {
+                        let model = if woody && rng.unit() < 0.25 {
+                            "fern"
+                        } else if rng.unit() < 0.72 {
+                            "grass_wall"
+                        } else {
+                            "grass_c"
+                        };
+                        put(model, l, along, rng.range(0.0, TAU), rng.range(0.75, 1.35), -0.01);
+                    }
                 }
             }
             // Tapis d'herbe rase entre les touffes, de plus en plus lâche vers le pré.
             for _ in 0..14 {
                 if rng.unit() < lush * thin {
-                    let l = node.half + 0.5 + 10.0 * rng.unit().powf(1.4);
+                    let l = node.half + 0.65 + 10.0 * rng.unit().powf(1.4);
                     let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
-                    put("grass_a", l, along, yaw, rng.range(0.7, 1.35), 0.0);
+                    put("grass_a", l, along, yaw, rng.range(0.65, 1.35), 0.0);
                 }
             }
-            // L'herbe gagne sur l'accotement, de plus en plus haute vers l'extérieur.
-            for _ in 0..4 {
-                if rng.unit() < 0.8 * lush * thin {
-                    let t = rng.unit().sqrt();
-                    let l = node.half + 0.45 + t * (sec.extra() + 0.3);
-                    let model = if rng.unit() < 0.5 + 0.4 * t { "grass_b" } else { "grass_d" };
-                    let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
-                    put(model, l, along, yaw, 0.3 + 0.45 * t + 0.2 * rng.unit(), -0.01);
-                }
-            }
-            // Gravillons chassés hors de la chaussée.
-            for _ in 0..5 {
-                if rng.unit() < 0.7 * thin {
-                    let out_by = 1.6 * rng.unit().powi(2);
-                    let (l, along) = (node.half + 0.25 + out_by, rng.range(0.0, 2.0));
-                    let model = if rng.unit() < 0.5 { "stone_a" } else { "stone_b" };
-                    let (yaw, scale) = (rng.range(0.0, TAU), rng.range(0.05, 0.14));
-                    put(model, l, along, yaw, scale, 0.0);
+            // 4) Cailloux 3D low-poly (3 variantes) concentrés sur la bande d'accotement en gravier.
+            for _ in 0..6 {
+                if rng.unit() < 0.75 * thin {
+                    let band = sec.shoulder.clamp(0.45, 0.95);
+                    let out_by = band * rng.unit().powf(1.5);
+                    let (l, along) = (node.half + 0.04 + out_by, rng.range(0.0, 2.0));
+                    let model = ["stone_a", "stone_b", "stone_c"][(rng.unit() * 3.0) as usize];
+                    let (yaw, scale) = (rng.range(0.0, TAU), rng.range(0.032, 0.095));
+                    put(model, l, along, yaw, scale, -0.1);
                 }
             }
             // Pierres et blocs sur les pentes et à leur pied, d'autant plus que c'est raide.

@@ -1,0 +1,39 @@
+# SimRacingWorld — Mémoire Projet & Règles Agent
+
+## Identité du projet & Stack
+- **Moteur** : Rust (édition 2024, `rust-version = 1.97.1`), **Bevy `0.20.1`** (Vulkan sur Windows, RTX 5070 en dev local).
+- **Workspace** :
+  - `crates/track_core` : modèle `.rallyproj`, spline, surface, biomes, spéciale démo embarquée (`assets/demo.rallyproj`).
+  - `crates/world_gen` : génération procédurale (relief, routes/profils, barrières/glissières, végétation, modèles, panorama).
+  - `crates/game_engine` : rendu Bevy, physique 6-DOF, shaders `.wesl`, particules, caméra, audio, HUD, mode photo, capture `--screenshot`.
+  - `crates/exporters` : export Assetto Corsa / glTF / FBX (ne pas casser `MaterialId` ni le mode `verges: None` de `road.rs`).
+  - `crates/geo_osm` & `crates/editor_app` : import OSM/DEM et éditeur de spéciales (`eframe`).
+- **Git** : branche active `claude/busy-dirac-uh2vli`. **Ne jamais fusionner vers `main` ni créer de tag sans accord explicite de l'utilisateur.**
+
+## Pièges critiques à ne JAMAIS réintroduire (mémoire des sessions)
+1. **`ColorGrading` Bevy 0.20** (`crates/game_engine/src/camera.rs`) :
+   - **Jamais de `lift < 0` ni de `contrast > 1` dans `ColorGradingSection`** : ils s'appliquent en espace linéaire HDR avant le tonemapping et écrasent instantanément les sous-bois et l'asphalte à l'ombre en noir pur (`#000000`).
+   - Utiliser `Tonemapping::AgX` par défaut (`settings.aces = false`) avec un ajustement multiplicatif doux (`shadows.gain ~ 0.88`, `midtones.gain = 1.0`, `highlights.gain ~ 1.05`, `gamma ~ 1.00–1.02`).
+2. **Vernis voiture (`car.rs`, `gloss.rs`, `gloss.wesl`)** :
+   - **Ne pas activer `StandardMaterial::clearcoat` de Bevy sur la voiture ni sur `car_aero`** : le clearcoat natif échantillonne uniquement le ciel nu de l'`EnvironmentMapLight` même en forêt, ce qui blanchit les pièces sombres/carbone (aileron et diffuseur deviennent tout blancs !).
+   - Les reflets réalistes du décor (arbres, ciel, route) sont gérés par `GlossMaterial` (`gloss.wesl` + caméra 5 faces `Watcher`), avec `max_share` borné sur les pièces sombres.
+3. **Brouillard & premier plan** (`crates/game_engine/src/scene.rs`) :
+   - Par temps clair (`sky.fog_density < 0.0015`), utiliser `FogFalloff::ExponentialSquared` pour garder l'asphalte du premier plan net (`< 0,05 %` à 30 m) et n'installer la brume bleutée que sur les reliefs lointains. Réserver `Exponential` au brouillard météo dense.
+4. **Espaces colorimétriques** (`crates/game_engine/src/assets.rs`) :
+   - `albedo` → `Rgba8UnormSrgb` ; `orm` (AO/roughness/metallic) et `normal` → `Rgba8Unorm` linéaire. Ne pas casser cette séparation.
+5. **Shaders `.wesl`** :
+   - Embarqués via `embedded_asset!`, uniformes/textures d'extension en `@group(constants::MATERIAL_BIND_GROUP) @binding(100+)`.
+   - Toujours écrire des vecteurs explicites (`vec2(...)`) dans l'arithmétique WGSL.
+   - Sur le maillage asphalte (`road.rs` → `tarmac.wesl`), `VertexOutput.color.a` encode `1.0 - apex_cut` (débordement terre/gravier à l'intérieur des virages serrés ; `1.0` par défaut = aucun débordement).
+6. **Build & Sandbox Windows** :
+   - `cargo check -p game_engine -p world_gen -p exporters --tests` fonctionne dans le sandbox (rapide, ~3 s).
+   - Le linkage (`cargo run`, `cargo test`) utilise Visual Studio Build Tools (`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`) et les opérations `.git` / `git push` nécessitent d'exécuter hors sandbox (`BypassSandbox: true`).
+   - `editor_app` lance `game_engine.exe` depuis le même dossier `target\debug\` ou `target\release\` : garder les deux binaires alignés.
+
+## Workflow de vérification obligatoire
+- Après chaque changement de code Rust : `cargo check -p world_gen -p game_engine -p exporters --tests`.
+- Après tout changement visuel (éclairage, shader, végétation, route, HUD) : capturer au moins une image via `game_engine --screenshot` et **l'inspecter visuellement** avant de conclure (voir le skill `render-verify`).
+- Skills du projet disponibles dans `.agents/skills/` :
+  - `render-verify` : captures GPU de référence et grille de contrôle visuel/perf.
+  - `bevy-rendering-tuning` : réglages éclairage, AgX, brume, voiture, particules et HUD.
+  - `roadside-worldgen` : shader 3 zones route/accotement, micro-relief profil, végétation étagée et décors de rallye.

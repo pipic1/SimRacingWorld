@@ -176,6 +176,32 @@ impl Paving<'_> {
         let rows = grid(path, &cols);
         let wear = self.relief.project.biome.road_wear;
         let seed = self.relief.project.seed;
+        // Courbure locale signée (positive à droite) : alimente le débordement terre/gravier
+        // dans les cordes de virage (`colors.a = 1.0 - apex_cut`).
+        let n = path.nodes.len();
+        let curvature: Vec<f32> = (0..n)
+            .map(|i| {
+                let at = |k: isize| {
+                    let k = i as isize + k;
+                    if path.closed {
+                        k.rem_euclid(n as isize) as usize
+                    } else {
+                        k.clamp(0, n as isize - 1) as usize
+                    }
+                };
+                let (a, b) = (&path.nodes[at(i as isize - 2)], &path.nodes[at(i as isize + 2)]);
+                let len = (b.pos[0] - a.pos[0]).hypot(b.pos[2] - a.pos[2]).max(1.0);
+                (a.forward[0] * b.forward[1] - a.forward[1] * b.forward[0]) / len
+            })
+            .collect();
+        let apex_alpha = |idx: usize, node: &Node, col: usize| -> f32 {
+            let l = cols[col].half * node.half + cols[col].offset;
+            let k = curvature[idx];
+            // Côté intérieur du virage : `l * k > 0`.
+            let inside = if l * k > 0.0 { smoothstep(1.0 / 60.0, 1.0 / 18.0, k.abs()) } else { 0.0 };
+            let edge = smoothstep(0.20, 0.95, (l.abs() / node.half.max(0.5)).clamp(0.0, 1.0));
+            (1.0 - inside * edge).clamp(0.0, 1.0)
+        };
         for i in 0..path.segments() {
             let j = path.next(i);
             let (a, b) = (&path.nodes[i], &path.nodes[j]);
@@ -184,7 +210,10 @@ impl Paving<'_> {
                 let side = if c < bands.len() / 2 { 0 } else { 1 };
                 let gone = 0.25 + 0.75 * wear;
                 let worn = fbm(seed ^ (31 + side), i as f32 / 9.0, 0.5, 0, 2) * 0.5 + 0.5;
-                let painted = *band == Band::Line
+                // Avec `verges` (moteur Bevy), les lignes latérales usées/craquelées sont rendues
+                // directement dans `tarmac.wesl` pour un vrai height-blending avec le gravier.
+                let painted = self.verges.is_none()
+                    && *band == Band::Line
                     && a.surface == SurfaceType::Asphalt
                     && worn > gone * 0.55
                     && hash2(seed ^ 37, i as i32, side as i32) > wear * 0.25;
@@ -243,7 +272,17 @@ impl Paving<'_> {
                     continue;
                 }
                 let family = if paved { "road" } else { "shoulder" };
-                emit(bank, ground, family, material, surface, &quad);
+                if paved && material == MaterialId::Asphalt {
+                    let alphas = [
+                        apex_alpha(i, a, c),
+                        apex_alpha(i, a, c + 1),
+                        apex_alpha(j, b, c + 1),
+                        apex_alpha(j, b, c),
+                    ];
+                    emit_rgba(bank, ground, family, material, surface, &quad, &alphas);
+                } else {
+                    emit(bank, ground, family, material, surface, &quad);
+                }
             }
         }
         self.caps(path, &cols, &rows, bank, ground);
@@ -722,15 +761,29 @@ fn emit(
     surface: SurfaceType,
     q: &[Vertex; 4],
 ) {
+    emit_rgba(bank, ground, family, material, surface, q, &[1.0; 4]);
+}
+
+fn emit_rgba(
+    bank: &mut MeshBank,
+    ground: &mut Vec<GroundTriangle>,
+    family: &'static str,
+    material: MaterialId,
+    surface: SurfaceType,
+    q: &[Vertex; 4],
+    alphas: &[f32; 4],
+) {
     let mid = [(q[0].p[0] + q[2].p[0]) * 0.5, (q[0].p[2] + q[2].p[2]) * 0.5];
-    let tris: Vec<[Vertex; 3]> = upward(q).map(|(_, v)| v).collect();
+    let tris: Vec<([usize; 3], [Vertex; 3])> = upward(q).collect();
     let mesh = bank.mesh(family, material, PhysicsClass::Ground(surface), chunk_of(mid[0], mid[1]));
     if tris.len() == 2 {
-        mesh.push_fan(q);
+        mesh.push_fan_rgba(q, alphas);
     } else {
-        tris.iter().for_each(|t| mesh.push_fan(t));
+        for (idx, t) in &tris {
+            mesh.push_fan_rgba(t, &idx.map(|k| alphas[k]));
+        }
     }
-    ground.extend(tris.iter().map(|v| GroundTriangle {
+    ground.extend(tris.iter().map(|(_, v)| GroundTriangle {
         p: v.map(|v| v.p),
         n: v.map(|v| v.n),
         surface,

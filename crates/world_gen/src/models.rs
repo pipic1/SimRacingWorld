@@ -311,6 +311,10 @@ pub fn library(span: f32) -> Vec<Model> {
         ("grass_b", 311, 4, [0.70, 0.30], foliage::TALL, dry),
         ("grass_c", 312, 5, [0.78, 0.44], foliage::TALL, [1.05, 1.1, 1.05]),
         ("grass_d", 313, 4, [0.46, 0.32], foliage::WEEDS, [0.95, 0.95, 0.9]),
+        // 0–20 cm du bord du bitume : touffes courtes, sèches/jaunâtres sur le gravier.
+        ("grass_dry", 316, 3, [0.42, 0.14], foliage::WEEDS, [1.32, 1.16, 0.62]),
+        // Pied des murets et haies : touffes plus hautes et sombres pour ancrer la base.
+        ("grass_wall", 317, 5, [0.76, 0.50], foliage::TALL, [0.66, 0.80, 0.58]),
     ] {
         let tuft = |n| trees::tuft(seed, n, size, tile, tint);
         out.push(model(name, vec![(30.0, tuft(cards)), (75.0, tuft(2))], None, 1.0));
@@ -352,8 +356,8 @@ pub fn library(span: f32) -> Vec<Model> {
             vec![(35.0, outcrop(seed, 3)), (110.0, outcrop(seed, 2)), (380.0, outcrop(seed, 0))];
         out.push(model(name, lods, Some((0.5, 0.5)), 0.0));
     }
-    // Cailloux des talus et du bord de route : sans collision.
-    for (name, seed, squash) in [("stone_a", 340, 0.55), ("stone_b", 341, 0.8)] {
+    // Cailloux des talus et de l'accotement gravier (3 variantes low-poly, sans collision).
+    for (name, seed, squash) in [("stone_a", 340, 0.55), ("stone_b", 341, 0.8), ("stone_c", 342, 0.36)] {
         let lods =
             vec![(30.0, boulder(seed, 1, squash, false)), (80.0, boulder(seed, 0, squash, false))];
         out.push(model(name, lods, None, 0.0));

@@ -197,9 +197,13 @@ fn roadside(meadow: Layer, spot: Spot, l: f32, half: f32, kind: f32, gravel: f32
     var stones = flat_layer(SCREE, 3.0, spot);
     stones.color *= vec3(1.08, 0.96, 0.78);
 
-    // Lisière de terre, où l'herbe s'avance par touffes.
-    let soil = blend(earth, stones, smoothstep(0.35, -0.15, edge - bare + 0.3 * (stones.height - 0.5)));
-    var out = blend(meadow, soil, smoothstep(1.15, 0.15, edge - bare + 0.5 * (meadow.height - 0.5)));
+    // Lisière de terre et gravier en height-blending serré : l'herbe mord par touffes irrégulières.
+    let soil_mask = smoothstep(0.28, -0.10, edge - bare);
+    let soil_h = clamp((stones.height - earth.height + 2.0 * soil_mask - 1.0) / 0.22 + 0.5, 0.0, 1.0);
+    let soil = blend(earth, stones, soil_h * step(0.01, soil_mask));
+    let verge_mask = smoothstep(1.05, 0.12, edge - bare);
+    let verge_h = clamp((soil.height - meadow.height + 2.0 * verge_mask - 1.0) / 0.20 + 0.5, 0.0, 1.0);
+    var out = blend(meadow, soil, verge_h * step(0.01, verge_mask));
     if kind < 0.5 {
         return out;
     }
