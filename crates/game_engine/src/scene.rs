@@ -126,7 +126,7 @@ pub fn set_shadows(commands: &mut Commands, quality: Quality, suns: impl Iterato
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn receive(
     mut commands: Commands,
     loader: Res<Loader>,

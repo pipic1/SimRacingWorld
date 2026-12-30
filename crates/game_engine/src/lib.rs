@@ -30,6 +30,7 @@ mod telemetry;
 mod vehicle;
 
 mod debris;
+mod film;
 mod mud;
 mod tarmac;
 
@@ -111,7 +112,7 @@ pub fn run(options: Options) -> AppExit {
         loading::LoadingPlugin { project: options.project, watch: options.watch },
         // Matières et effets : Bevy limite la longueur d'une liste d'extensions.
         (foliage::FoliagePlugin, ground::GroundPlugin, tarmac::TarmacPlugin, mud::MudPlugin),
-        (dust::DustPlugin, debris::DebrisPlugin),
+        (dust::DustPlugin, debris::DebrisPlugin, film::FilmPlugin),
         scene::ScenePlugin,
         stage::StagePlugin { autopilot: options.autopilot },
         camera::CameraPlugin { kind: options.camera },

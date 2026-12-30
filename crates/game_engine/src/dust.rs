@@ -185,12 +185,13 @@ fn show(
     frozen: Res<crate::stage::Frozen>,
     paused: Res<crate::menu::Paused>,
     quality: Res<Quality>,
+    settings: Res<crate::settings::Settings>,
     mut dust: ResMut<Dust>,
     camera: Single<&Transform, (With<GameCamera>, Without<Cloud>)>,
     cloud: Single<(&Mesh3d, &mut Transform, &mut Visibility), With<Cloud>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    dust.capacity = capacity(*quality);
+    dust.capacity = if settings.particles { capacity(*quality) } else { 0 };
     if !frozen.0 && !paused.0 {
         dust.update(time.delta_secs().min(0.1), &stage.car);
     }

@@ -69,7 +69,7 @@ fn recolor(rgba: &mut [u8], target: [f32; 3], saturation: f32) {
     let light = grey(target) / grey(now).max(1e-4);
     // Moyenne visée : la teinte du scan, rapprochée de celle de la matière calculée.
     let gain: [f32; 3] = std::array::from_fn(|k| target[k] / grey(target).max(1e-4));
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let c = [0, 1, 2].map(|k| linear(p[k]));
         let l = grey(c);
         for k in 0..3 {

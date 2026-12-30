@@ -57,6 +57,8 @@ enum Action {
     Volumetrics,
     Blur,
     Tone,
+    Particles,
+    Shadows,
     Hud,
     Line,
     Camera,
@@ -168,6 +170,8 @@ fn rows(page: Page) -> Vec<Action> {
             A::Volumetrics,
             A::Blur,
             A::Tone,
+            A::Particles,
+            A::Shadows,
             A::Hud,
             A::Line,
             A::Camera,
@@ -205,6 +209,8 @@ fn label(action: Action) -> &'static str {
         Action::Volumetrics => "Brume volumétrique",
         Action::Blur => "Flou de mouvement",
         Action::Tone => "Rendu des couleurs",
+        Action::Particles => "Poussière et gravillons",
+        Action::Shadows => "Ombres du soleil",
         Action::Hud => "Affichage",
         Action::Line => "Trajectoire au sol",
         Action::Camera => "Caméra",
@@ -253,6 +259,8 @@ impl Deck<'_> {
             Action::Occlusion => yes(s.occlusion),
             Action::Volumetrics => yes(s.volumetrics),
             Action::Blur => yes(s.blur),
+            Action::Particles => yes(s.particles),
+            Action::Shadows => yes(s.shadows),
             Action::Tone => if s.aces { "ACES" } else { "AgX" }.into(),
             Action::Hud => s.hud.label().into(),
             Action::Line => yes(s.line),
@@ -295,6 +303,8 @@ impl Deck<'_> {
             Action::Volumetrics => self.settings.volumetrics ^= true,
             Action::Blur => self.settings.blur ^= true,
             Action::Tone => self.settings.aces ^= true,
+            Action::Particles => self.settings.particles ^= true,
+            Action::Shadows => self.settings.shadows ^= true,
             Action::Sound => self.mute.0 ^= true,
             Action::Autopilot => self.auto.0 ^= true,
             Action::Gearbox => {
@@ -909,17 +919,22 @@ fn apply_quality(
     settings: Res<Settings>,
     mut quality: ResMut<Quality>,
     camera: Single<Entity, With<GameCamera>>,
-    sun: Query<Entity, With<DirectionalLight>>,
-    mut applied: Local<Option<[bool; 4]>>,
+    mut sun: Query<(Entity, &mut DirectionalLight)>,
+    mut applied: Local<Option<[bool; 5]>>,
 ) {
-    let effects = [settings.occlusion, settings.volumetrics, settings.blur, settings.aces];
-    let changed = applied.replace(effects).is_some_and(|old| old != effects);
+    let effects =
+        [settings.occlusion, settings.volumetrics, settings.blur, settings.aces, settings.shadows];
+    // Au premier passage, les réglages enregistrés s'appliquent aussi.
+    let changed = applied.replace(effects) != Some(effects);
     if *quality == settings.quality && !changed {
         return;
     }
     *quality = settings.quality;
     crate::camera::dress(&mut commands.entity(*camera), *quality, &settings);
-    crate::scene::set_shadows(&mut commands, *quality, sun.iter());
+    for (_, mut light) in &mut sun {
+        light.shadow_maps_enabled = settings.shadows;
+    }
+    crate::scene::set_shadows(&mut commands, *quality, sun.iter().map(|(e, _)| e));
 }
 
 #[cfg(test)]

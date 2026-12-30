@@ -185,6 +185,10 @@ pub struct Settings {
     pub blur: bool,
     /// Rendu des couleurs ACES ; sinon AgX.
     pub aces: bool,
+    /// Poussière et projections.
+    pub particles: bool,
+    /// Ombres portées du soleil.
+    pub shadows: bool,
     /// Multiplicateur de braquage, 0,5 à 1,5.
     pub sensitivity: f32,
     /// Zone morte du stick, 0 à 0,4.
@@ -206,6 +210,8 @@ impl Default for Settings {
             volumetrics: true,
             blur: true,
             aces: true,
+            particles: true,
+            shadows: true,
             sensitivity: 1.0,
             deadzone: 0.08,
             keys: Act::ALL.map(|a| a.defaults().0),
@@ -277,6 +283,7 @@ impl Settings {
             yes(self.blur),
             if self.aces { "aces" } else { "agx" },
         );
+        out += &format!("particules = {}\nombres = {}\n", yes(self.particles), yes(self.shadows),);
         for act in Act::ALL {
             if let Some(k) = KEYS.iter().find(|k| k.0 == self.key(act)) {
                 out += &format!("touche.{} = {}\n", act.slug(), k.1);
@@ -308,6 +315,8 @@ impl Settings {
                 "brume_volumetrique" => s.volumetrics = value != "non",
                 "flou" => s.blur = value != "non",
                 "rendu" => s.aces = value != "agx",
+                "particules" => s.particles = value != "non",
+                "ombres" => s.shadows = value != "non",
                 "qualite" => {
                     s.quality = match value {
                         "basse" => Quality::Low,

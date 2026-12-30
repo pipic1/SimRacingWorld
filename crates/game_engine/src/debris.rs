@@ -3,6 +3,7 @@
 
 use crate::Quality;
 use crate::menu::Paused;
+use crate::settings::Settings;
 use crate::stage::{Frozen, Stage, Tick};
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
@@ -79,12 +80,14 @@ fn spawn(
     commands.insert_resource(Kit { grit, mud, owed: [0.0; 4], noise: 7, next: 0, pool });
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fly(
     time: Res<Time>,
     stage: Res<Stage>,
     quality: Res<Quality>,
     frozen: Res<Frozen>,
     paused: Res<Paused>,
+    settings: Res<Settings>,
     mut kit: ResMut<Kit>,
     mut stones: Query<(
         &mut Stone,
@@ -122,6 +125,7 @@ fn fly(
     }
 
     let budget = match *quality {
+        _ if !settings.particles => 0,
         Quality::Low => 0,
         Quality::Medium => 120,
         Quality::High => POOL,

@@ -1,6 +1,7 @@
 //! Caméras de jeu.
 
 use crate::Quality;
+use crate::film::Film;
 use crate::settings::Settings;
 use crate::stage::{Stage, Tick};
 use bevy::anti_alias::taa::TemporalAntiAliasing;
@@ -12,9 +13,11 @@ use bevy::pbr::{
     ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
 };
 use bevy::post_process::bloom::Bloom;
+use bevy::post_process::motion_blur::MotionBlur;
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+use track_core::SurfaceType;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum CameraKind {
@@ -39,6 +42,11 @@ pub struct CameraRig {
     last_car: Vec3,
     /// Azimut de visée imposé, au lieu de l'axe de la voiture.
     pub aim: Option<f32>,
+    /// Décentrage (m) et roulis (rad) du moment, ajoutés à la vue sans toucher à son amorti.
+    lean: Vec2,
+    /// Amplitude et horloge des secousses.
+    shake: f32,
+    clock: f32,
 }
 
 #[derive(Component)]
@@ -80,6 +88,9 @@ impl CameraRig {
             snap: true,
             last_car: Vec3::ZERO,
             aim: None,
+            lean: Vec2::ZERO,
+            shake: 0.0,
+            clock: 0.0,
         }
     }
 
@@ -125,11 +136,29 @@ impl CameraRig {
             None => car.forward(),
         };
 
-        let target_fov: f32 = match self.kind {
-            CameraKind::Chase => 46.0 + 14.0 * (speed / 50.0).min(1.0),
-            CameraKind::Hood | CameraKind::Bumper => 54.0 + 8.0 * (speed / 50.0).min(1.0),
-            CameraKind::Aerial => 45.0,
-        };
+        // La turbine qui charge élargit un peu le champ.
+        let rush = 3.0 * car.turbo() * (speed / 30.0).min(1.0);
+        // Accélération latérale : positive en virage à gauche.
+        let lateral = (car.ang_vel.y * car.forward_speed()).clamp(-14.0, 14.0);
+        let lean = vec2(
+            (-0.05 * lateral).clamp(-0.6, 0.6),
+            (0.0028 * lateral).clamp(-2.0f32.to_radians(), 2.0f32.to_radians()),
+        );
+        self.lean = self.lean.lerp(lean, blend(4.0));
+        let rough = car.wheels.iter().filter(|w| w.grounded).map(|w| match w.surface {
+            SurfaceType::Asphalt => 0.25,
+            SurfaceType::Grass => 0.8,
+            SurfaceType::Gravel | SurfaceType::Dirt => 1.0,
+        });
+        self.shake = 0.01 * rough.sum::<f32>() / 4.0 * (speed / 40.0).min(1.0);
+        self.clock = (self.clock + dt) % 1000.0;
+
+        let target_fov: f32 = rush
+            + match self.kind {
+                CameraKind::Chase => 46.0 + 14.0 * (speed / 50.0).min(1.0),
+                CameraKind::Hood | CameraKind::Bumper => 54.0 + 8.0 * (speed / 50.0).min(1.0),
+                CameraKind::Aerial => 45.0,
+            };
         self.fov += (target_fov.to_radians() - self.fov) * blend(4.0);
 
         self.transform = match self.kind {
@@ -174,6 +203,25 @@ impl CameraRig {
     }
 }
 
+impl CameraRig {
+    /// La vue à afficher : en poursuite, décentrée vers l'intérieur du virage, inclinée
+    /// et secouée.
+    fn view(&self) -> Transform {
+        let mut view = self.transform;
+        if self.kind != CameraKind::Chase {
+            return view;
+        }
+        let t = self.clock * std::f32::consts::TAU;
+        let jolt = vec2(
+            (t * 13.0).sin() + 0.6 * (t * 23.0).sin(),
+            (t * 17.0).sin() + 0.6 * (t * 29.0).sin(),
+        ) * (self.shake / 1.6);
+        view.translation += view.right() * (self.lean.x + jolt.x) + view.up() * jolt.y;
+        view.rotate_local_z(self.lean.y);
+        view
+    }
+}
+
 fn spawn(mut commands: Commands, quality: Res<Quality>, settings: Res<Settings>) {
     let mut camera = commands.spawn((
         GameCamera,
@@ -205,7 +253,7 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
     camera.insert(Msaa::Off);
     // Retirés puis remis selon le niveau : sans TAA, la gigue ferait trembler l'image.
     camera.remove::<(TemporalAntiAliasing, TemporalJitter, MipBias, ScreenSpaceAmbientOcclusion)>();
-    camera.remove::<(ContactShadows, VolumetricFog, Bloom)>();
+    camera.remove::<(ContactShadows, VolumetricFog, Bloom, MotionBlur, Film)>();
     camera.remove::<(DepthPrepass, NormalPrepass, MotionVectorPrepass)>();
     if quality == Quality::Low {
         camera.insert(ShadowFilteringMethod::Hardware2x2);
@@ -213,6 +261,10 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
     }
     let bloom = Bloom { intensity: 0.08, ..Bloom::NATURAL };
     camera.insert((bloom, ShadowFilteringMethod::default(), TemporalAntiAliasing::default()));
+    camera.insert(Film::subtle());
+    if settings.blur {
+        camera.insert(MotionBlur { shutter_angle: 0.3, samples: 4 });
+    }
     let high = quality == Quality::High;
     if settings.occlusion {
         let quality_level = if high {
@@ -250,7 +302,7 @@ fn follow(
     }
     rig.update(time.delta_secs(), &stage);
     let (mut transform, mut projection) = camera.into_inner();
-    *transform = rig.transform;
+    *transform = rig.view();
     if let Projection::Perspective(p) = projection.as_mut() {
         p.fov = rig.fov;
     }
