@@ -63,8 +63,23 @@ struct Mud {
 /// Projecteurs allumés en pleine forêt, même à midi (lumens).
 const FOREST_BEAM: f32 = 900_000.0;
 
-/// Distance sur piste donnant une zone entièrement crottée (m).
-const MUD_DISTANCE: f32 = 4000.0;
+/// Ressort visuel de caisse : accentue le roulis en virage et le tangage au freinage/gaz
+/// sans perturber la physique ni décoller les pneus du sol.
+#[derive(Resource, Default)]
+struct BodySpring {
+    last_vel: Vec3,
+    last_pos: Vec3,
+    roll: f32,
+    roll_vel: f32,
+    pitch: f32,
+    pitch_vel: f32,
+}
+
+/// Patine rallye discrète dès le départ (bas de caisse et arrière légèrement poussiéreux).
+const BASE_MUD: Vec4 = Vec4::new(0.06, 0.12, 0.08, 0.06);
+
+/// Distance de roulement (m) sur gravier/terre pour encrasser nettement la carrosserie.
+const MUD_DISTANCE: f32 = 600.0;
 
 #[derive(Resource)]
 struct Lamps {
@@ -131,7 +146,8 @@ pub struct CarPlugin;
 
 impl Plugin for CarPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn)
+        app.init_resource::<BodySpring>()
+            .add_systems(Startup, spawn)
             .add_systems(Update, (animate, soil, lights).in_set(Tick::Show));
     }
 }
@@ -207,20 +223,21 @@ fn spawn(
     ),
 ) {
     let around = gloss::spawn(&mut commands, &mut images);
-    // Pas de `clearcoat` : il ne refléterait que le ciel dégagé et délavait la livrée.
+    // Pas de `clearcoat` Bevy : il reflète le ciel nu même en sous-bois et blanchit les tôles
+    // sombres. `gloss.wesl` assure le vernis à partir du décor réel filmé autour de la voiture.
     let paint = StandardMaterial {
         base_color_texture: Some(images.add(livery())),
         perceptual_roughness: 0.27,
-        reflectance: 0.5,
+        reflectance: 0.48,
         ..default()
     };
-    let paint = glosses.add(around.coat(paint, 0.17, 0.6));
+    let paint = glosses.add(around.coat(paint, 0.11, 1.4));
     let plate = materials.add(StandardMaterial {
         base_color_texture: Some(images.add(plate_image())),
         perceptual_roughness: 0.5,
         ..default()
     });
-    // Reflets mesurés : le ciel ne doit pas éclaircir les pièces noires.
+    // Reflets mesurés : les pièces aéro noires/carbone ne doivent jamais blanchir au ciel.
     let tinted = |roughness: f32, metallic: f32, reflectance: f32| StandardMaterial {
         perceptual_roughness: roughness,
         metallic,
@@ -228,9 +245,9 @@ fn spawn(
         ..default()
     };
     let finish = Finish {
-        paint: glosses.add(around.coat(tinted(0.4, 0.0, 0.3), 0.045, 3.0)),
-        metal: glosses.add(around.coat(tinted(0.32, 0.9, 0.5), 0.30, 3.0)),
-        matte: glosses.add(around.coat(tinted(0.9, 0.0, 0.1), 0.0, 6.0)),
+        paint: glosses.add(around.coat(tinted(0.46, 0.0, 0.22), 0.025, 5.0)),
+        metal: glosses.add(around.coat(tinted(0.36, 0.85, 0.40), 0.12, 4.0)),
+        matte: glosses.add(around.coat(tinted(0.92, 0.0, 0.08), 0.0, 6.0)),
     };
     // Vu à travers les vitres, l'habitacle reste dans la pénombre.
     let mut inner = |base| cabins.add(CabinMaterial { base, extension: Cabin::default() });
@@ -263,13 +280,13 @@ fn spawn(
     // Envers des tôles, vu à travers les vitres et les passages de roue.
     let lining = trim_paint(Face::Front);
     let glass = StandardMaterial {
-        base_color: Color::srgba(0.035, 0.05, 0.06, 0.42),
-        perceptual_roughness: 0.06,
-        reflectance: 0.6,
+        base_color: Color::srgba(0.035, 0.05, 0.06, 0.48),
+        perceptual_roughness: 0.09,
+        reflectance: 0.45,
         alpha_mode: AlphaMode::Blend,
         ..default()
     };
-    let glass = glosses.add(around.coat(glass, 0.15, 0.4));
+    let glass = glosses.add(around.coat(glass, 0.06, 1.2));
     let steel = materials.add(solid(Color::srgb(0.55, 0.55, 0.57), 0.35, 0.9));
     let accent = materials.add(solid(Color::srgb(0.93, 0.40, 0.07), 0.45, 0.0));
     let mut lamp = |color: Color| {
@@ -325,8 +342,8 @@ fn spawn(
     commands.insert_resource(Mud {
         coat: coat.clone(),
         angles: [0.0; 4],
-        // Une voiture en plein rallye n'arrive pas propre au départ.
-        levels: vec4(0.07, 0.10, 0.08, 0.04),
+        // Une voiture en plein rallye porte déjà poussière et éclaboussures en bas de caisse.
+        levels: BASE_MUD,
         shown: Vec4::ZERO,
     });
     for mesh in [hull(false), cabin.0] {
@@ -491,23 +508,33 @@ fn spawn(
     }
 }
 
-/// La boue suit les roues : terre et gravier salissent, l'herbe un peu ; le patinage et
-/// la vitesse projettent davantage.
+/// La boue suit les roues : terre et gravier salissent vite, l'herbe et l'asphalte un peu ;
+/// le patinage et la vitesse projettent davantage sur les bas de caisse et l'arrière.
 fn soil(stage: Res<Stage>, mut mud: ResMut<Mud>, mut materials: ResMut<Assets<MudMaterial>>) {
     let car = &stage.car;
+    // Retour à la patine rallye de départ après un redémarrage de spéciale.
+    if stage.race.time < 0.05 && car.vel.length() < 0.5 && mud.levels != BASE_MUD {
+        mud.levels = BASE_MUD;
+        mud.shown = Vec4::ZERO;
+        mud.angles = car.wheels.map(|w| w.angle);
+        if let Some(mut m) = materials.get_mut(&mud.coat) {
+            m.extension.params.levels = BASE_MUD;
+        }
+        return;
+    }
     let mut gain = [0.0f32; 4];
     for (i, wheel) in car.wheels.iter().enumerate() {
         let run = (wheel.angle - mud.angles[i]).abs() * WHEEL_RADIUS;
         mud.angles[i] = wheel.angle;
         let rate = match wheel.surface {
-            SurfaceType::Dirt => 1.3,
-            SurfaceType::Gravel => 1.0,
-            SurfaceType::Grass => 0.4,
-            SurfaceType::Asphalt => 0.0,
+            SurfaceType::Dirt => 1.5,
+            SurfaceType::Gravel => 1.2,
+            SurfaceType::Grass => 0.45,
+            SurfaceType::Asphalt => 0.08,
         };
         // Une remise à zéro des roues n'est pas une distance parcourue.
         if run < 50.0 {
-            gain[i] = run * rate * (1.0 + 0.15 * wheel.slip_speed.min(12.0)) / MUD_DISTANCE;
+            gain[i] = run * rate * (1.0 + 0.18 * wheel.slip_speed.min(12.0)) / MUD_DISTANCE;
         }
     }
     let fast = (car.vel.length() / 30.0).min(1.0);
@@ -526,8 +553,10 @@ fn soil(stage: Res<Stage>, mut mud: ResMut<Mud>, mut materials: ResMut<Assets<Mu
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn animate(
+    time: Res<Time>,
     stage: Res<Stage>,
     rig: Res<CameraRig>,
+    mut spring: ResMut<BodySpring>,
     body: Single<(&mut Transform, &mut Visibility), With<CarBody>>,
     shade: Single<
         (&mut Transform, &mut Visibility),
@@ -540,8 +569,28 @@ fn animate(
     )>,
 ) {
     let car = &stage.car;
+    let dt = time.delta_secs().clamp(1e-4, 0.05);
+    let pos = car.visual_pos();
+    if pos.distance(spring.last_pos) > 10.0 {
+        *spring = BodySpring { last_vel: car.vel, last_pos: pos, ..default() };
+    } else {
+        let world_acc = (car.vel - spring.last_vel) / dt;
+        spring.last_vel = car.vel;
+        spring.last_pos = pos;
+        let local_acc = car.rot.inverse() * world_acc;
+        // Freinage (acc +Z) → nez plonge (pitch < 0) ; virage à gauche (acc -X) → roulis à droite.
+        let target_pitch = (-local_acc.z * 0.0022).clamp(-0.036, 0.032);
+        let target_roll = (-local_acc.x * 0.0034).clamp(-0.052, 0.052);
+        let k = 42.0;
+        let c = 9.5;
+        spring.pitch_vel += ((target_pitch - spring.pitch) * k - spring.pitch_vel * c) * dt;
+        spring.roll_vel += ((target_roll - spring.roll) * k - spring.roll_vel * c) * dt;
+        spring.pitch = (spring.pitch + spring.pitch_vel * dt).clamp(-0.045, 0.04);
+        spring.roll = (spring.roll + spring.roll_vel * dt).clamp(-0.065, 0.065);
+    }
+    let sway = Quat::from_euler(EulerRot::YXZ, 0.0, spring.pitch, spring.roll);
     let (mut transform, mut visible) = body.into_inner();
-    *transform = Transform { translation: car.visual_pos(), rotation: car.rot, scale: Vec3::ONE };
+    *transform = Transform { translation: pos, rotation: car.rot * sway, scale: Vec3::ONE };
     visible.set_if_neq(if rig.is_onboard() { Visibility::Hidden } else { Visibility::Inherited });
 
     let (mut at, mut shaded) = shade.into_inner();
@@ -555,7 +604,12 @@ fn animate(
     let show = grounded && !rig.is_onboard();
     shaded.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
 
-    let hub = |i: usize| wheel_mount(i) - Vec3::Y * car.wheels[i].length;
+    // Compense le roulis/tangage visuel sur les moyeux pour garder les pneus plaqués au sol.
+    let hub = |i: usize| {
+        let m = wheel_mount(i);
+        let lift = -m.x * spring.roll + m.z * spring.pitch;
+        m - Vec3::Y * (car.wheels[i].length - lift)
+    };
     for (Hub(i), mut t) in &mut wheels.p0() {
         t.translation = hub(*i);
         t.rotation = if *i < 2 { Quat::from_rotation_y(-car.steer_angle) } else { Quat::IDENTITY };

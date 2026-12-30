@@ -35,6 +35,8 @@ pub struct Stage {
     pub pilot: Autopilot,
     /// Dernières commandes appliquées, pour l'affichage.
     pub controls: Controls,
+    /// Tampon réutilisé par la détection d'obstacles (évite une allocation par image).
+    near_buf: Vec<world_gen::Collider>,
 }
 
 /// Active le pilote automatique.
@@ -60,11 +62,12 @@ impl Plugin for StagePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(AutoDrive(self.autopilot))
             .init_resource::<Frozen>()
+            .insert_resource(Time::<Fixed>::from_hz(120.0))
             .configure_sets(
                 Update,
                 (Tick::Input, Tick::Drive, Tick::Show).chain().run_if(resource_exists::<Stage>),
             )
-            .add_systems(Update, drive.in_set(Tick::Drive));
+            .add_systems(FixedUpdate, drive.run_if(resource_exists::<Stage>));
     }
 }
 
@@ -102,6 +105,7 @@ impl Stage {
             attributions: project.attributions.join("\n"),
             credits: credits(project),
             controls: Controls::default(),
+            near_buf: Vec::with_capacity(64),
         };
         stage.car.condition.air = stage.air();
         stage
@@ -172,7 +176,8 @@ impl Stage {
     pub fn advance(&mut self, dt: f32, controls: Controls) {
         self.controls = controls;
         self.car.condition.air = self.air();
-        self.car.advance(dt, &controls, &*self.world, &self.obstacles);
+        self.car
+            .advance_with_buf(dt, &controls, &*self.world, &self.obstacles, &mut self.near_buf);
         let p = self.car.pos;
         if let Some(near) = self.world.line.nearest(p.x, p.z, 60.0) {
             self.race.update(near.distance, dt);
@@ -200,7 +205,7 @@ fn credits(project: &TrackProject) -> String {
 }
 
 fn drive(
-    time: Res<Time>,
+    time: Res<Time<Fixed>>,
     auto: Res<AutoDrive>,
     frozen: Res<Frozen>,
     paused: Res<Paused>,
@@ -213,7 +218,7 @@ fn drive(
     if std::mem::take(&mut driver.reset) {
         stage.reset_to_road();
     }
-    let dt = time.delta_secs().min(0.1);
+    let dt = time.delta_secs().min(0.05);
     // Le pilote automatique rend la main dès que le joueur touche aux commandes.
     let input = driver.take_controls();
     let idle = input.throttle < 0.05 && input.brake < 0.05 && !input.handbrake;

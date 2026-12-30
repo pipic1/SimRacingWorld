@@ -36,7 +36,8 @@ mod structures;
 mod survey;
 mod terrain;
 pub mod textures;
-mod trees;
+pub mod rocks;
+pub mod trees;
 mod types;
 mod water;
 

@@ -50,8 +50,8 @@ pub fn params(
     let count = widths.len().max(1) as f32;
     let half = 0.5 * widths.sum::<f32>() / count;
     let biome = &project.biome;
-    let damp = if biome.sun == SunPreset::Overcast { 0.55 } else { 0.08 };
-    let wet = (damp + 0.6 * biome.fog).clamp(0.0, 1.0);
+    let damp = if biome.sun == SunPreset::Overcast { 0.28 } else { 0.0 };
+    let wet = (damp + (biome.fog - 0.35).max(0.0) * 0.85).clamp(0.0, 1.0);
     TarmacParams { road: vec4(half, wet, 0.0, 0.0), open }
 }
 

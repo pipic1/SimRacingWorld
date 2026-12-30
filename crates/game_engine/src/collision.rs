@@ -37,21 +37,51 @@ impl ColliderGrid {
     /// Obstacles dont l'emprise peut toucher le disque donné, chacun une seule fois.
     pub fn near(&self, x: f32, z: f32, radius: f32, out: &mut Vec<Collider>) {
         out.clear();
-        let mut ids: Vec<u32> = Vec::new();
-        for gz in key(z - radius)..=key(z + radius) {
-            for gx in key(x - radius)..=key(x + radius) {
-                ids.extend(self.cells.get(&(gx, gz)).into_iter().flatten());
+        let (x0, x1) = (key(x - radius), key(x + radius));
+        let (z0, z1) = (key(z - radius), key(z + radius));
+        // Un seul passage sur la grille : déduplication par petit tableau sur la pile
+        // quand la requête reste modeste, sans allocation tas à chaque image.
+        let mut stack_ids = [u32::MAX; 64];
+        let mut stack_len = 0usize;
+        let mut overflow: Option<Vec<u32>> = None;
+        for gz in z0..=z1 {
+            for gx in x0..=x1 {
+                for &id in self.cells.get(&(gx, gz)).into_iter().flatten() {
+                    let seen = if let Some(ref mut vec) = overflow {
+                        if vec.contains(&id) {
+                            true
+                        } else {
+                            vec.push(id);
+                            false
+                        }
+                    } else if stack_ids[..stack_len].contains(&id) {
+                        true
+                    } else if stack_len < stack_ids.len() {
+                        stack_ids[stack_len] = id;
+                        stack_len += 1;
+                        false
+                    } else {
+                        let mut v = Vec::with_capacity(stack_len + 16);
+                        v.extend_from_slice(&stack_ids[..stack_len]);
+                        v.push(id);
+                        overflow = Some(v);
+                        false
+                    };
+                    if seen {
+                        continue;
+                    }
+                    let c = self.colliders[id as usize];
+                    let (min, max) = bounds(&c.shape);
+                    if x + radius >= min[0]
+                        && x - radius <= max[0]
+                        && z + radius >= min[1]
+                        && z - radius <= max[1]
+                    {
+                        out.push(c);
+                    }
+                }
             }
         }
-        ids.sort_unstable();
-        ids.dedup();
-        out.extend(ids.into_iter().map(|i| self.colliders[i as usize]).filter(|c| {
-            let (min, max) = bounds(&c.shape);
-            x + radius >= min[0]
-                && x - radius <= max[0]
-                && z + radius >= min[1]
-                && z - radius <= max[1]
-        }));
     }
 }
 

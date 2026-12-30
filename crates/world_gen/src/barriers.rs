@@ -441,6 +441,14 @@ impl Barriers<'_, '_> {
                 let e = k.min(run.len() - 1 - k) as f32;
                 (1.0 - e / 2.0).max(0.0) * 0.55
             };
+            // Profil métallique galvanisé vieilli : creux plus sombres, arêtes qui accrochent le ciel.
+            let steel = |y: f32, out: f32, k: usize| -> V3 {
+                let wear = 0.88 + 0.22 * value(77, a.p[0] * 0.35 + k as f32 * 0.17, a.p[1] * 0.35, 0);
+                let ao = lerp(0.68, 1.0, ((y - 0.45) / 0.32).clamp(0.0, 1.0));
+                let ridge = lerp(0.84, 1.06, (out / 0.07).clamp(0.0, 1.0));
+                let s = 0.50 * wear * ao * ridge;
+                [s * 0.96, s * 0.99, s * 1.03]
+            };
             for w in PROFILE.windows(2) {
                 let vertex = |q: &Post, d: V2, c: V2, k: usize, back: bool| {
                     let o = -side * c[0];
@@ -451,7 +459,7 @@ impl Barriers<'_, '_> {
                         p: [q.p[0] + d[0] * o, q.y + c[1] - sink(k), q.p[1] + d[1] * o],
                         n: if back { n.map(|v| -v) } else { n },
                         uv: [k as f32 * 2.0, -c[1]],
-                        c: [0.95; 3],
+                        c: steel(c[1], c[0], k),
                     }
                 };
                 for back in [false, true] {
@@ -475,7 +483,7 @@ impl Barriers<'_, '_> {
                     [c[0] - 0.05, a.y - 0.4, c[1] - 0.05],
                     [c[0] + 0.05, a.y + 0.72 - sink(i), c[1] + 0.05],
                     1.0,
-                    [0.7; 3],
+                    [0.36, 0.38, 0.40],
                 );
             }
         }

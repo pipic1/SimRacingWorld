@@ -98,18 +98,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // La même matière, réduite et tournée : le grain moyen que la grande échelle n'a pas.
     let turned = mat2x2<f32>(0.8, 0.6, -0.6, 0.8) * q / 0.62;
     let medium_tone = dot(textureSample(base_color_texture, base_color_sampler, turned).rgb, vec3(0.333)) / mean_tone;
-    let closeup = 1.0 - smoothstep(12.0, 45.0, distance);
-    color *= mix(1.0, clamp(medium_tone, 0.35, 2.2), 0.75 * closeup);
+    let closeup = 1.0 - smoothstep(22.0, 75.0, distance);
+    color *= mix(1.0, clamp(medium_tone, 0.32, 2.35), 0.88 * closeup);
 
     // Granulats : gros éclats visibles depuis la caméra, puis sable au ras du sol.
-    let chips = aggregate(q / 0.03);
-    let sand = aggregate(q / 0.011);
-    let see_chips = 1.0 - smoothstep(0.35, 1.3, footprint / 0.03);
-    let see_sand = 1.0 - smoothstep(0.35, 1.3, footprint / 0.011);
-    // Un éclat sur six est clair, usé par le passage.
-    let pale = mix(0.8, 1.25, chips.w) + 1.1 * step(0.84, chips.w);
-    color *= mix(1.0, mix(0.55, pale, chips.z), 0.8 * see_chips);
-    color *= mix(1.0, mix(0.7, 0.8 + 0.6 * sand.w, sand.z), 0.7 * see_sand);
+    let chips = aggregate(q / 0.032);
+    let sand = aggregate(q / 0.012);
+    let see_chips = 1.0 - smoothstep(0.35, 1.5, footprint / 0.032);
+    let see_sand = 1.0 - smoothstep(0.35, 1.5, footprint / 0.012);
+    // Contraste minéral renforcé (visible aussi à l'ombre, où la lumière directe manque).
+    let pale = mix(0.75, 1.32, chips.w) + 1.25 * step(0.82, chips.w);
+    color *= mix(1.0, mix(0.42, pale, chips.z), 0.92 * see_chips);
+    color *= mix(1.0, mix(0.62, 0.82 + 0.68 * sand.w, sand.z), 0.82 * see_sand);
+    let cavity_ao = mix(1.0, mix(0.58, 1.08, chips.z), 0.85 * see_chips)
+                  * mix(1.0, mix(0.72, 1.05, sand.z), 0.65 * see_sand);
 
     // Fissures par plages, et joints rebouchés au bitume : noirs et lisses.
     let warp = vec2(noise(q / 0.23), noise(q / 0.23 + 40.0)) * 0.16;
@@ -125,44 +127,52 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     color = mix(color, vec3(0.012), 0.85 * tar);
     rough = mix(rough, 0.8, tar);
 
-    // Bandes de roulement polies, ondulantes.
+    // Bandes de roulement polies et ornières centrales légèrement plus sombres.
     let wander = 0.3 * (noise(vec2(along / 17.0, 0.5)) - 0.5);
     let lane = abs(across - wander) - 0.48 * half;
-    let rubber = on_road * exp(-pow(lane / 0.34, 2.0)) * (0.65 + 0.35 * noise(q / 2.3));
-    color *= mix(1.0, 0.72, rubber);
-    rough = mix(rough, 0.52, 0.75 * rubber);
+    let rubber = on_road * exp(-pow(lane / 0.36, 2.0)) * (0.65 + 0.35 * noise(q / 2.3));
+    color *= mix(1.0, 0.68, rubber);
+    rough = mix(rough, 0.64, 0.72 * rubber);
 
-    // Poussière et gravillons poussés vers les bords.
-    let ragged = noise(q / 0.9) - 0.5 + 0.6 * (noise(q / 6.0) - 0.5);
-    let dust = on_road * smoothstep(half - 0.55, half + 0.05, abs(across) + ragged);
-    let grit = step(0.72, hash(vec2<i32>(floor(q / 0.035)))) * (1.0 - smoothstep(10.0, 40.0, distance));
-    color = mix(color, vec3(0.12, 0.105, 0.085), 0.45 * dust);
-    color *= 1.0 + 0.9 * grit * dust;
-    rough = mix(rough, 0.95, dust);
+    // Transition organique route → terre battue → gravier → herbe/mousse sur les bords.
+    let ragged = 0.45 * (noise(q / 0.55) - 0.5)
+        + 0.55 * (noise(q / 2.2) - 0.5)
+        + 0.45 * (noise(q / 8.0) - 0.5);
+    let dust = on_road * smoothstep(half - 0.90, half - 0.04, abs(across) + ragged);
+    let verge = on_road * smoothstep(half - 0.24, half + 0.14, abs(across) + 0.75 * ragged);
+    let grit = step(0.68, hash(vec2<i32>(floor(q / 0.032)))) * (1.0 - smoothstep(10.0, 42.0, distance));
+    let dirt_col = mix(vec3(0.135, 0.118, 0.095), vec3(0.105, 0.090, 0.068), noise(q / 1.4));
+    let moss_col = vec3(0.065, 0.088, 0.032);
+    color = mix(color, dirt_col, 0.82 * dust);
+    color = mix(color, moss_col, 0.55 * verge);
+    color *= 1.0 + 0.85 * grit * dust;
+    rough = mix(rough, 0.96, max(dust, verge));
 
     // Humidité : d'abord les traces creusées, puis des flaques.
     let hollow = 0.6 * noise(q / 3.7) + 0.4 * noise(q / 1.3);
     let level = 0.82 - 0.45 * params.road.y - 0.06 * rubber;
-    let wet = smoothstep(level, level + 0.1, hollow) * smoothstep(0.0, 0.15, params.road.y) * (1.0 - dust);
+    let wet = smoothstep(level, level + 0.1, hollow) * smoothstep(0.18, 0.40, params.road.y) * (1.0 - dust);
     color *= mix(1.0, 0.55, wet);
-    rough = mix(rough, 0.09, wet);
+    rough = mix(rough, 0.22, wet);
 
     // Relief : la normale réduite, puis la facette de chaque granulat.
     let fine_map = textureSample(normal_map_texture, normal_map_sampler, turned).xy * 2.0 - 1.0;
     let back = vec2(0.8 * fine_map.x - 0.6 * fine_map.y, 0.6 * fine_map.x + 0.8 * fine_map.y);
     let dry = (1.0 - wet) * (1.0 - 0.6 * rubber) * (1.0 - 0.8 * tar);
-    var tilt = 0.7 * closeup * vec2(back.x, -back.y);
-    tilt += 0.45 * see_chips * chips.xy + 0.3 * see_sand * sand.xy;
+    var tilt = 0.95 * closeup * vec2(back.x, -back.y);
+    tilt += 0.65 * see_chips * chips.xy + 0.45 * see_sand * sand.xy;
     var n = pbr.N + dry * vec3(tilt.x, 0.0, tilt.y);
     n = mix(n, normalize(in.world_normal), 0.85 * wet);
     pbr.N = normalize(n);
 
     pbr.material.base_color = vec4(color, 1.0);
-    pbr.material.perceptual_roughness = clamp(rough, 0.089, 1.0);
+    // L'asphalte sec reste mat et granuleux même dans les zones ombragées.
+    let min_rough = mix(0.78, 0.09, wet);
+    pbr.material.perceptual_roughness = clamp(rough, min_rough, 1.0);
 
     let sky = textureSampleLevel(open_sky, open_sampler, (q - params.open.xy) * params.open.zw, 0.0).r;
-    pbr.diffuse_occlusion *= sky;
-    pbr.specular_occlusion *= sky;
+    pbr.diffuse_occlusion *= sky * cavity_ao;
+    pbr.specular_occlusion *= sky * cavity_ao;
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr);

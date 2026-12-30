@@ -64,6 +64,7 @@ fn sync(
     paused: Res<Paused>,
     mute: Res<AudioMute>,
     settings: Res<Settings>,
+    openness: Option<Res<crate::openness::OpennessField>>,
     handle: Res<AudioHandle>,
     mut last_impact: Local<f32>,
 ) {
@@ -96,6 +97,9 @@ fn sync(
         }
     }
     loose_roll *= (speed / 28.0).clamp(0.0, 1.0);
+    // Fermeture acoustique d'après la carte `openness` (sec en plaine, réverbéré en forêt/falaise).
+    let open = openness.map_or(1.0, |f| f.sample(car.pos.x, car.pos.z));
+    let enclosure = ((1.0 - open) / 0.72).clamp(0.0, 1.0);
     if let Ok(mut frame) = handle.state.lock() {
         frame.rpm = car.rpm;
         frame.throttle = stage.controls.throttle;
@@ -105,6 +109,7 @@ fn sync(
         frame.loose_slip = loose_slip;
         frame.loose_roll = loose_roll;
         frame.impact += impact_delta;
+        frame.reverb = enclosure;
         frame.engine_gain = settings.master * settings.engine;
         frame.effects_gain = settings.master * settings.effects;
         frame.active = !frozen.0 && !paused.0 && !mute.0;
@@ -123,6 +128,8 @@ pub struct SynthFrame {
     pub loose_roll: f32,
     /// Cumul d'impacts à consommer par le thread audio.
     pub impact: f32,
+    /// Fermeture acoustique (0 = plaine sèche, 1 = forêt dense / falaise réverbérée).
+    pub reverb: f32,
     pub active: bool,
     /// Volumes, de 0 à 1.
     pub engine_gain: f32,
@@ -140,6 +147,7 @@ impl Default for SynthFrame {
             loose_slip: 0.0,
             loose_roll: 0.0,
             impact: 0.0,
+            reverb: 0.0,
             active: false,
             engine_gain: 1.0,
             effects_gain: 1.0,
@@ -176,6 +184,14 @@ pub struct Synth {
     bp_band: f32,
     grain_env: f32,
     limiter_phase: f32,
+    // Réverbération légère en boucle fixe (zéro allocation sur le thread audio).
+    reverb: f32,
+    delay_a: Box<[f32]>,
+    delay_b: Box<[f32]>,
+    idx_a: usize,
+    idx_b: usize,
+    lp_rev_a: f32,
+    lp_rev_b: f32,
 }
 
 impl Default for Synth {
@@ -207,6 +223,13 @@ impl Default for Synth {
             bp_band: 0.0,
             grain_env: 0.0,
             limiter_phase: 0.0,
+            reverb: 0.0,
+            delay_a: vec![0.0; 2205].into_boxed_slice(), // ~50 ms à 44.1 kHz
+            delay_b: vec![0.0; 3528].into_boxed_slice(), // ~80 ms à 44.1 kHz
+            idx_a: 0,
+            idx_b: 0,
+            lp_rev_a: 0.0,
+            lp_rev_b: 0.0,
         }
     }
 }
@@ -246,6 +269,7 @@ impl Synth {
             self.gain += (want_gain - self.gain) * 0.0012;
             self.engine_gain += (target.engine_gain - self.engine_gain) * 0.0012;
             self.effects_gain += (target.effects_gain - self.effects_gain) * 0.0012;
+            self.reverb += (target.reverb.clamp(0.0, 1.0) - self.reverb) * 0.0008;
 
             let n = self.noise();
 
@@ -317,14 +341,23 @@ impl Synth {
                 self.impact_env *= (-9.5 * dt).exp();
             }
 
-            let mono = (((engine_out + turbo_out) * self.engine_gain
-                + (squeal_out + gravel_out + wind_out + impact_out) * self.effects_gain)
-                * self.gain
-                * 0.85)
-                .tanh();
-            let sample = (mono * 32_760.0) as i16;
-            pair[0] = sample;
-            pair[1] = sample;
+            let dry = (engine_out + turbo_out) * self.engine_gain
+                + (squeal_out + gravel_out + wind_out + impact_out) * self.effects_gain;
+            // Réflexions précoces stéréo modulées par la carte `openness` (forêt / falaises).
+            let da = self.delay_a[self.idx_a];
+            let db = self.delay_b[self.idx_b];
+            self.lp_rev_a += (da - self.lp_rev_a) * 0.32;
+            self.lp_rev_b += (db - self.lp_rev_b) * 0.24;
+            let fb = 0.22 + 0.32 * self.reverb;
+            self.delay_a[self.idx_a] = dry + self.lp_rev_a * fb;
+            self.delay_b[self.idx_b] = dry + self.lp_rev_b * fb;
+            self.idx_a = (self.idx_a + 1) % self.delay_a.len();
+            self.idx_b = (self.idx_b + 1) % self.delay_b.len();
+            let wet = 0.03 + 0.26 * self.reverb;
+            let mono_l = ((dry + self.lp_rev_a * wet) * self.gain * 0.85).tanh();
+            let mono_r = ((dry + self.lp_rev_b * wet) * self.gain * 0.85).tanh();
+            pair[0] = (mono_l * 32_760.0) as i16;
+            pair[1] = (mono_r * 32_760.0) as i16;
         }
     }
 }

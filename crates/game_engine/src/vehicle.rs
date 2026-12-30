@@ -259,6 +259,7 @@ impl Vehicle {
 
     /// Avance la simulation de `dt` secondes par sous-pas fixes. Le reliquat est gardé
     /// pour l'appel suivant ; un très long gel est tronqué au lieu d'être rattrapé.
+    #[cfg(test)]
     pub fn advance(
         &mut self,
         dt: f32,
@@ -266,17 +267,29 @@ impl Vehicle {
         terrain: &dyn Terrain,
         obstacles: &ColliderGrid,
     ) {
+        let mut near = Vec::new();
+        self.advance_with_buf(dt, controls, terrain, obstacles, &mut near);
+    }
+
+    /// Variante sans allocation tas utilisant un tampon réutilisable d'obstacles proches.
+    pub fn advance_with_buf(
+        &mut self,
+        dt: f32,
+        controls: &Controls,
+        terrain: &dyn Terrain,
+        obstacles: &ColliderGrid,
+        near: &mut Vec<world_gen::Collider>,
+    ) {
         if !dt.is_finite() {
             return;
         }
         self.manual_shift(controls);
         self.accumulator = (self.accumulator + dt.max(0.0)).min(0.1);
-        let mut near = Vec::new();
-        obstacles.near(self.pos.x, self.pos.z, 3.0 + self.vel.length() * 0.1, &mut near);
+        obstacles.near(self.pos.x, self.pos.z, 3.0 + self.vel.length() * 0.1, near);
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
             let before = self.clone();
-            self.step(controls, terrain, &near);
+            self.step(controls, terrain, near);
             if !self.is_finite() {
                 // Dernier état sain, à l'arrêt : préférable à une voiture perdue.
                 *self = Self { vel: Vec3::ZERO, ang_vel: Vec3::ZERO, ..before };

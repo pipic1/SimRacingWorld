@@ -40,15 +40,15 @@ fn seen(way: vec3<f32>) -> vec3<f32> {
     let edge = 0.5 / size.y;
     let uv = clamp(0.5 + 0.5 * p / max(depth, 1e-4), vec2(edge), vec2(1.0 - edge));
     let at = vec2((face + uv.x) / FACES, uv.y);
-    return min(textureSampleLevel(around, around_sampler, at, 0.0).rgb, vec3(5.0));
+    return min(textureSampleLevel(around, around_sampler, at, 0.0).rgb, vec3(2.0));
 }
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
     let force = params.coat.z;
-    // Le ciel dégagé de l'éclairage ambiant laisse la place au vrai décor.
-    pbr.specular_occlusion *= 1.0 - force;
+    // Conserve une partie de l'occlusion ambiante naturelle pour éviter l'effet chrome plat.
+    pbr.specular_occlusion *= 1.0 - 0.65 * force;
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr);
     if (force > 0.0) {
@@ -57,13 +57,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let side = normalize(cross(way, vec3(0.0, 1.0, 0.02)));
         let up = cross(side, way);
         let r = params.coat.y / 128.0;
-        var image = seen(way) * 0.4;
-        image += 0.15 * (seen(way + r * side) + seen(way - r * side));
-        image += 0.15 * (seen(way + r * up) + seen(way - r * up));
+        var image = seen(way) * 0.28;
+        image += 0.18 * (seen(way + r * side) + seen(way - r * side));
+        image += 0.18 * (seen(way + r * up) + seen(way - r * up));
         // Vers le bas, la voiture se cache la lumière à elle-même.
-        image *= mix(0.45, 1.0, smoothstep(-0.7, 0.05, way.y));
+        image *= mix(0.28, 0.85, smoothstep(-0.7, 0.15, way.y));
         let base = params.coat.x;
-        let share = force * (base + (1.0 - base) * pow(1.0 - facing, 5.0));
+        // Fresnel vernis borné : les pièces sombres (aileron, carbone) ne virent pas au blanc.
+        let fresnel = base + (1.0 - base) * pow(1.0 - facing, 5.0);
+        let max_share = select(min(0.24, base * 4.5), 0.45, params.coat.w > 0.5);
+        let share = clamp(force * fresnel, 0.0, max_share);
         if (params.coat.w > 0.5) {
             let alpha = out.color.a + share * (1.0 - out.color.a);
             let mixed = out.color.rgb * out.color.a * (1.0 - share) + image * share;

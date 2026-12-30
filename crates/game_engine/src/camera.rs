@@ -148,31 +148,33 @@ impl CameraRig {
 
         // La turbine qui charge élargit un peu le champ.
         let rush = 3.0 * car.turbo() * (speed / 30.0).min(1.0);
-        // Accélération latérale : positive en virage à gauche.
+        // Accélération latérale et angle de dérive : décale la caméra pour montrer le profil 3/4.
         let lateral = (car.ang_vel.y * car.forward_speed()).clamp(-14.0, 14.0);
+        let drift = if speed > 4.0 { (car.vel.dot(car.rot * Vec3::X) / speed).clamp(-1.0, 1.0) } else { 0.0 };
         let lean = vec2(
-            (-0.05 * lateral).clamp(-0.6, 0.6),
-            (0.0028 * lateral).clamp(-2.0f32.to_radians(), 2.0f32.to_radians()),
+            (-0.085 * lateral - 0.55 * drift).clamp(-1.05, 1.05),
+            (0.0032 * lateral).clamp(-2.5f32.to_radians(), 2.5f32.to_radians()),
         );
-        self.lean = self.lean.lerp(lean, blend(4.0));
+        self.lean = self.lean.lerp(lean, blend(4.2));
         let rough = car.wheels.iter().filter(|w| w.grounded).map(|w| match w.surface {
-            SurfaceType::Asphalt => 0.25,
-            SurfaceType::Grass => 0.8,
-            SurfaceType::Gravel | SurfaceType::Dirt => 1.0,
+            SurfaceType::Asphalt => 0.28,
+            SurfaceType::Grass => 0.85,
+            SurfaceType::Gravel | SurfaceType::Dirt => 1.15,
         });
+        let slip_jolt = (car.wheels.iter().map(|w| w.slip_speed).sum::<f32>() * 0.0003).min(0.008);
         // Le regard suit le stick et revient de lui-même dans l'axe.
         self.gaze = self.gaze.lerp(self.look.clamp_length_max(1.0), blend(7.0));
-        self.shake = 0.01 * rough.sum::<f32>() / 4.0 * (speed / 40.0).min(1.0);
+        self.shake = 0.015 * rough.sum::<f32>() / 4.0 * (speed / 35.0).min(1.0) + slip_jolt;
         self.clock = (self.clock + dt) % 1000.0;
 
         let target_fov: f32 = rush
             + match self.kind {
-                CameraKind::Chase => 46.0 + 14.0 * (speed / 50.0).min(1.0),
-                CameraKind::Hood | CameraKind::Bumper => 54.0 + 8.0 * (speed / 50.0).min(1.0),
-                CameraKind::Cockpit => 68.0 + 5.0 * (speed / 50.0).min(1.0),
+                CameraKind::Chase => 56.0 + 16.0 * (speed / 48.0).min(1.0),
+                CameraKind::Hood | CameraKind::Bumper => 58.0 + 10.0 * (speed / 48.0).min(1.0),
+                CameraKind::Cockpit => 68.0 + 6.0 * (speed / 48.0).min(1.0),
                 CameraKind::Aerial => 45.0,
             };
-        self.fov += (target_fov.to_radians() - self.fov) * blend(4.0);
+        self.fov += (target_fov.to_radians() - self.fov) * blend(4.5);
 
         self.transform = match self.kind {
             CameraKind::Cockpit => {
@@ -195,20 +197,20 @@ impl CameraRig {
                 Transform::from_translation(eye).looking_at(pos + flat * 25.0, Vec3::Y)
             }
             CameraKind::Chase => {
-                // Entre l'axe de la voiture et sa trajectoire : la glisse reste lisible.
+                // Entre l'axe de la voiture et sa trajectoire : le profil 3/4 en glisse ressort.
                 let heading = if speed > 3.0 && car.forward_speed() > 0.0 && self.aim.is_none() {
-                    fwd.lerp(car.vel / speed, 0.45)
+                    fwd.lerp(car.vel / speed, 0.55)
                 } else {
                     fwd
                 };
                 let flat = Vec3::new(heading.x, 0.0, heading.z).normalize_or(Vec3::NEG_Z);
                 let current = self.transform.forward();
                 let current = Vec3::new(current.x, 0.0, current.z).normalize_or(flat);
-                let dir = current.lerp(flat, blend(5.5)).normalize_or(flat);
-                let back = 6.1 + 0.022 * speed;
+                let dir = current.lerp(flat, blend(5.0)).normalize_or(flat);
+                let back = 5.35 + 0.026 * speed;
                 let slope = fwd.y.clamp(-0.4, 0.4);
-                let mut eye = pos - dir * back + Vec3::Y * (1.70 - 0.75 * slope * back);
-                let lag = blend(12.0);
+                let mut eye = pos - dir * back + Vec3::Y * (1.52 - 0.75 * slope * back);
+                let lag = blend(11.0);
                 eye.y = self.transform.translation.y + (eye.y - self.transform.translation.y) * lag;
                 // Marge au-dessus du sol sur tout le trajet caméra-voiture.
                 for k in 0..4 {
@@ -217,7 +219,7 @@ impl CameraRig {
                     eye.y += (ground - p.y).max(0.0);
                 }
                 Transform::from_translation(eye)
-                    .looking_at(pos + Vec3::Y * 0.55 + dir * 2.0, Vec3::Y)
+                    .looking_at(pos + Vec3::Y * 0.58 + dir * 2.4, Vec3::Y)
             }
         };
     }
@@ -273,36 +275,37 @@ fn spawn(mut commands: Commands, quality: Res<Quality>, settings: Res<Settings>)
     dress(&mut camera, *quality, &settings);
     commands.spawn((
         Veil,
-        FogVolume { density_factor: 0.006, ..default() },
-        Transform::from_scale(vec3(160.0, 40.0, 160.0)),
+        FogVolume { density_factor: 0.0085, ..default() },
+        Transform::from_scale(vec3(180.0, 44.0, 180.0)),
     ));
 }
 
 /// Effets d'image de chaque niveau de qualité.
 pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings) {
     if settings.aces {
-        // ACES assombrit : on rend un demi-diaphragme.
+        // ACES : jamais de `contrast > 1` ni de `lift < 0` en linéaire (ils noient les ombres
+        // dans le noir pur). Gamma doux uniforme pour déboucher les sous-bois naturellement.
         let global = ColorGradingGlobal {
             exposure: crate::exposure::OPEN,
-            post_saturation: 0.98,
+            temperature: 0.015,
+            tint: -0.005,
+            post_saturation: 1.03,
             ..default()
         };
-        // Ombres débouchées, comme sur une prise de vue réelle. Le même gamma partout : réservé
-        // aux ombres, il découpait les dégradés là où elles commencent.
         let section = ColorGradingSection { gamma: 1.14, ..default() };
         let grading = ColorGrading::with_identical_sections(global, section);
         camera.insert((Tonemapping::AcesFitted, grading));
     } else {
-        // AgX seul rend les teintes ternes. Pas de `contrast` : il retranche une valeur fixe et
-        // noyait tout ce qui est à l'ombre dans le noir.
-        let grading = ColorGrading {
-            global: ColorGradingGlobal {
-                exposure: crate::exposure::OPEN_AGX,
-                post_saturation: 1.22,
-                ..default()
-            },
+        // AgX : dynamique douce sans écrasement des ombres.
+        let global = ColorGradingGlobal {
+            exposure: crate::exposure::OPEN_AGX,
+            temperature: 0.018,
+            tint: -0.005,
+            post_saturation: 1.22,
             ..default()
         };
+        let section = ColorGradingSection { gamma: 1.04, ..default() };
+        let grading = ColorGrading::with_identical_sections(global, section);
         camera.insert((Tonemapping::AgX, grading));
     }
     // Le SSAO et l'anticrénelage temporel excluent le MSAA.
@@ -315,16 +318,17 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         camera.insert(ShadowFilteringMethod::Hardware2x2);
         return;
     }
-    let bloom = Bloom { intensity: 0.08, ..Bloom::NATURAL };
+    let bloom = Bloom { intensity: 0.11, low_frequency_boost: 0.55, ..Bloom::NATURAL };
     camera.insert((bloom, ShadowFilteringMethod::default(), TemporalAntiAliasing::default()));
     camera.insert(Film::subtle());
     if settings.blur {
-        camera.insert(MotionBlur { shutter_angle: 0.3, samples: 4 });
+        let samples = if quality >= Quality::High { 6 } else { 4 };
+        camera.insert(MotionBlur { shutter_angle: 0.25, samples });
     }
     let high = quality >= Quality::High;
     let ultra = quality == Quality::Ultra;
     if settings.occlusion {
-        let quality_level = if high {
+        let quality_level = if ultra {
             ScreenSpaceAmbientOcclusionQualityLevel::High
         } else {
             ScreenSpaceAmbientOcclusionQualityLevel::Medium
@@ -338,7 +342,7 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         // Pas d'ambiance : Bevy la compte à rebours, la plus forte sur ce qui touche l'objectif,
         // et tout l'habitacle passait au gris.
         camera.insert(VolumetricFog {
-            step_count: if ultra { 64 } else { 48 },
+            step_count: if ultra { 32 } else { 24 },
             ambient_intensity: 0.0,
             ..default()
         });
@@ -352,23 +356,38 @@ fn veil(
     veil.translation = camera.translation + Vec3::Y * 8.0;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn follow(
+    mut commands: Commands,
     time: Res<Time>,
     stage: Res<Stage>,
     photo: Res<crate::menu::Photo>,
     settings: Res<Settings>,
+    quality: Res<Quality>,
     mut rig: ResMut<CameraRig>,
-    camera: Single<(&mut Transform, &mut Projection), With<GameCamera>>,
+    camera: Single<(Entity, &mut Transform, &mut Projection, Option<&VolumetricFog>), With<GameCamera>>,
 ) {
     // Le mode photo tient la caméra.
     if photo.active {
         return;
     }
     rig.update(time.delta_secs(), &stage);
-    let (mut transform, mut projection) = camera.into_inner();
+    let (entity, mut transform, mut projection, has_fog) = camera.into_inner();
     *transform = rig.view(&stage);
     if let Projection::Perspective(p) = projection.as_mut() {
         p.fov = rig.fov + settings.fov.to_radians();
+    }
+    // Coupe le brouillard volumétrique en mode cockpit / pare-chocs (gain GPU en forêt rasante).
+    let onboard = matches!(rig.kind(), CameraKind::Cockpit | CameraKind::Bumper);
+    let want_fog = *quality >= Quality::High && settings.volumetrics && !onboard;
+    if want_fog && has_fog.is_none() {
+        commands.entity(entity).insert(VolumetricFog {
+            step_count: if *quality == Quality::Ultra { 32 } else { 24 },
+            ambient_intensity: 0.0,
+            ..default()
+        });
+    } else if !want_fog && has_fog.is_some() {
+        commands.entity(entity).remove::<VolumetricFog>();
     }
 }
 

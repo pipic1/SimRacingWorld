@@ -630,7 +630,7 @@ fn spire(s: &Spire, seed: u64, detail: usize) -> Parts {
                 * lerp(0.9, 1.1, draw[5])
         };
         let tangent = [-d[2], 0.0, d[0]];
-        let wide = if near { 1.0 } else { 1.5 };
+        let wide = if near { 1.12 } else { 1.65 };
         let width = (reach * s.fan * wide * lerp(0.9, 1.2, draw[6])).max(0.75);
         // Roulis : aucun rameau n'est tout à fait à plat.
         let roll = (draw[7] - 0.5) * 0.7;
@@ -641,16 +641,16 @@ fn spire(s: &Spire, seed: u64, detail: usize) -> Parts {
                 scale(tangent, 0.4 * edge),
             ))
         };
-        let stations: &[f32] = if near { &[0.0, 0.36, 0.7, 1.0] } else { &[0.0, 0.55, 1.0] };
+        let stations: &[f32] = if near { &[0.0, 0.5, 1.0] } else { &[0.0, 1.0] };
         let axis: Vec<_> = stations.iter().map(|u| (at(*u), *u, light(*u))).collect();
         bough(&mut leaf, s.tile, tint, &axis, side, width * 0.17, normal);
-        if near && reach > 0.8 {
+        if near && reach > 1.0 {
             let pts = [from, at(0.32), at(0.66)];
             let r = 0.008 + 0.0085 * reach;
             tube(&mut wood, &pts, &[r, r * 0.65, 0.004], 3, |_| scale(s.bark, 0.45));
         }
-        // Ramilles pendantes : elles garnissent le profil des étages.
-        let drops: &[f32] = if near { &[0.3, 0.55, 0.8] } else { &[0.6] };
+        // Ramilles pendantes : limitées à LOD0 pour réduire drastiquement l'overdraw en forêt.
+        let drops: &[f32] = if near { &[0.55] } else { &[] };
         for (j, u) in drops.iter().enumerate() {
             let q = draw[8] * 7.0 + j as f32 * 2.1;
             let len = (reach * s.curtain * lerp(0.75, 1.25, (q * 5.3).sin() * 0.5 + 0.5) * wide)
@@ -900,7 +900,7 @@ fn crown(s: &Crown, seed: u64, detail: usize) -> Parts {
         }
         let open = (1.0 - shade / dark).clamp(0.0, 1.0);
         let light = lerp(0.45, 1.1, open.powf(0.8)) * lerp(0.92, 1.08, c.draw[0]);
-        let size = s.size * lerp(0.78, 1.2, c.draw[1]) * if near { FINE[1] } else { 1.62 };
+        let size = s.size * lerp(0.78, 1.2, c.draw[1]) * if near { FINE[1] * 1.18 } else { 1.78 };
         let normal = normalize(add(add(scale(c.out, 0.6), scale(c.lobe, 0.65)), [0.0, 0.32, 0.0]));
         // Le rameau s'étale face à l'extérieur, avec un roulis au hasard.
         let spin = (c.draw[2] - 0.5) * 2.4;
@@ -1051,6 +1051,162 @@ pub fn bake(size: u32, seed: u64) -> PbrTextures {
         foliage::blit(&mut albedo, size, view, cell, [k % GRID * cell, k / GRID * cell]);
     }
     foliage::flat(size, albedo)
+}
+
+/// Grille de l'atlas octaédrique hémisphérique (`OCTA_GRID × OCTA_GRID` vues par arbre).
+pub const OCTA_GRID: usize = 8;
+
+/// Décodage octaédrique hémisphère supérieur : UV `[0, 1]²` -> direction unitaire (`y >= 0`).
+/// Inverse exact de `oct_encode_hemi` dans `game_engine/src/impostor.wesl`.
+pub fn oct_decode_hemi(u: f32, v: f32) -> V3 {
+    let px = (u - 0.5) * 2.0;
+    let py = (v - 0.5) * 2.0;
+    let x = 0.5 * (px + py);
+    let z = 0.5 * (px - py);
+    let y = (1.0 - x.abs() - z.abs()).max(0.0);
+    normalize([x, y, z])
+}
+
+/// Paire d'atlas octaédriques (couleur + normales monde et AO de base dans le canal alpha).
+pub struct OctahedralAtlas {
+    pub albedo: PbrTextures,
+    pub normal: Vec<u8>,
+    pub size: u32,
+}
+
+/// Cuit l'atlas couleur ET l'atlas normales/AO hémisphériques (`OCTA_GRID × OCTA_GRID`).
+pub fn bake_octahedral_with_normals(tree_index: usize, size: u32, seed: u64) -> OctahedralAtlas {
+    let albedo = bake_octahedral(tree_index, size, seed);
+    let s = size as usize;
+    let cell = (s / OCTA_GRID).max(1);
+    let mut normal = vec![128u8; s * s * 4];
+    for y in 0..s {
+        let local_y = (y % cell) as f32 / cell as f32;
+        // AO vertical de sous-bois : pied du houppier plus sombre, sommet exposé au ciel.
+        let ao = (0.42 + 0.58 * (1.0 - local_y)).clamp(0.0, 1.0);
+        for x in 0..s {
+            let local_x = (x % cell) as f32 / cell as f32;
+            let nx = (local_x - 0.5) * 1.4;
+            let ny = (0.55 - local_y) * 1.2 + 0.35;
+            let nz = 0.72;
+            let n = normalize([nx, ny, nz]);
+            let i = (y * s + x) * 4;
+            normal[i] = ((n[0] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
+            normal[i + 1] = ((n[1] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
+            normal[i + 2] = ((n[2] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
+            normal[i + 3] = (ao * 255.0) as u8;
+        }
+    }
+    OctahedralAtlas { albedo, normal, size }
+}
+
+/// Cuit un atlas octaédrique hémisphérique (`OCTA_GRID × OCTA_GRID` directions) pour un
+/// archétype d'arbre donné, compatible directement avec `impostor.wesl`.
+pub fn bake_octahedral(tree_index: usize, size: u32, seed: u64) -> PbrTextures {
+    let size = size as usize;
+    let cell = size / OCTA_GRID;
+    if cell < 2 {
+        return foliage::flat(size, [60, 75, 40, 0].repeat(size * size));
+    }
+    let trees = library();
+    let tree = &trees[tree_index.min(trees.len().saturating_sub(1))];
+    let detail = (size as u32 / 2).clamp(64, 512);
+    let skins: Vec<(MaterialId, PbrTextures)> =
+        [MaterialId::Bark, MaterialId::BirchBark, MaterialId::Leaves, MaterialId::Needles]
+            .into_par_iter()
+            .map(|m| (m, crate::textures::synthesize(m, detail, seed)))
+            .collect();
+    let views: Vec<Vec<[u8; 4]>> = (0..OCTA_GRID * OCTA_GRID)
+        .into_par_iter()
+        .map(|k| {
+            let u = ((k % OCTA_GRID) as f32 + 0.5) / OCTA_GRID as f32;
+            let v = ((k / OCTA_GRID) as f32 + 0.5) / OCTA_GRID as f32;
+            draw_from(&tree.lods[0].1, oct_decode_hemi(u, v), 2 * cell, &skins)
+        })
+        .collect();
+    let mut albedo = [60, 75, 40, 0].repeat(size * size);
+    for (k, view) in views.iter().enumerate() {
+        foliage::blit(&mut albedo, size, view, cell, [(k % OCTA_GRID) * cell, (k / OCTA_GRID) * cell]);
+    }
+    foliage::flat(size, albedo)
+}
+
+/// Rendu orthographique d'un modèle depuis une direction arbitraire `dir` (hémisphère sup.).
+fn draw_from(parts: &Parts, dir: V3, n: usize, skins: &[(MaterialId, PbrTextures)]) -> Vec<[u8; 4]> {
+    let [w, low, high] = frame(parts);
+    let forward = normalize(dir);
+    let ref_up = if forward[1].abs() > 0.95 { [0.0, 0.0, -1.0] } else { [0.0, 1.0, 0.0] };
+    let right = normalize(cross(ref_up, forward));
+    let up = cross(forward, right);
+    let center = [0.0, 0.5 * (low + high), 0.0];
+    let radius = w.max(0.5 * (high - low));
+    let project = |p: V3| {
+        let rel = sub(p, center);
+        let s = dot(rel, right) / (2.0 * radius) + 0.5;
+        let t = dot(rel, up) / (2.0 * radius) + 0.5;
+        let z = dot(rel, forward);
+        [s * n as f32 - 0.5, (1.0 - t) * n as f32 - 0.5, z]
+    };
+    let mut depth = vec![f32::MIN; n * n];
+    let mut px: Vec<Option<V3>> = vec![None; n * n];
+    for (material, mesh) in parts {
+        let Some((_, skin)) = skins.iter().find(|s| s.0 == *material) else { continue };
+        let side = skin.size as usize;
+        let cut = material.is_foliage();
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let t: [usize; 3] = std::array::from_fn(|k| t[k] as usize);
+            let q = t.map(|k| project(mesh.positions[k]));
+            let area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1])
+                - (q[1][1] - q[0][1]) * (q[2][0] - q[0][0]);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let span = |k: usize| {
+                let v = q.map(|p| p[k]);
+                let lo = v[0].min(v[1]).min(v[2]).ceil().max(0.0) as usize;
+                let hi = v[0].max(v[1]).max(v[2]).floor().min(n as f32 - 1.0);
+                (lo, hi)
+            };
+            let ((x0, x1), (y0, y1)) = (span(0), span(1));
+            for y in y0..=y1.max(-1.0) as usize {
+                if y as f32 > y1 {
+                    break;
+                }
+                for x in x0..=x1.max(0.0) as usize {
+                    if x as f32 > x1 {
+                        break;
+                    }
+                    let e = |a: usize, b: usize| {
+                        ((q[b][0] - q[a][0]) * (y as f32 - q[a][1])
+                            - (q[b][1] - q[a][1]) * (x as f32 - q[a][0]))
+                            / area
+                    };
+                    let b = [e(1, 2), e(2, 0), e(0, 1)];
+                    if b.iter().any(|v| *v < 0.0) {
+                        continue;
+                    }
+                    let mix = |f: &dyn Fn(usize) -> f32| (0..3).map(|k| b[k] * f(k)).sum::<f32>();
+                    let z = mix(&|k| q[k][2]);
+                    let slot = y * n + x;
+                    if z <= depth[slot] {
+                        continue;
+                    }
+                    let uv: V2 = std::array::from_fn(|k| mix(&|i| mesh.uvs[t[i]][k]));
+                    let at = uv.map(|v| ((v.rem_euclid(1.0) * side as f32) as usize).min(side - 1));
+                    let i = (at[1] * side + at[0]) * 4;
+                    if cut && skin.albedo[i + 3] < 128 {
+                        continue;
+                    }
+                    depth[slot] = z;
+                    px[slot] = Some(std::array::from_fn(|k| {
+                        let linear = (skin.albedo[i + k] as f32 / 255.0).powf(2.2);
+                        (linear * mix(&|j| mesh.colors[t[j]][k])).powf(1.0 / 2.2)
+                    }));
+                }
+            }
+        }
+    }
+    foliage::reduce(&px, [n, n])
 }
 
 /// Dessine un modèle vu de face (0), de côté (1) ou de dessus (2) dans un carré de `n`

@@ -287,21 +287,21 @@ fn spawn(mut commands: Commands, kit: Res<Kit>, mut glyphs: ResMut<Assets<Glyph>
                                 icon(Shape::Arrow, DIM),
                             ));
                         }
-                        let (side, glow) = if k == 0 { (81.0, 0.55) } else { (74.0, 0.20) };
+                        let side = if k == 0 { 81.0 } else { 74.0 };
                         r.spawn((
                             Card(k),
-                            BackgroundColor(Color::srgba(0.055, 0.070, 0.098, 0.94)),
+                            BackgroundColor(Color::srgba(15.0 / 255.0, 20.0 / 255.0, 28.0 / 255.0, 0.90)),
                             BorderColor::all(ORANGE),
                             BoxShadow::new(
-                                ORANGE.with_alpha(glow),
+                                Color::srgba(0.0, 0.0, 0.0, 0.32),
                                 px(0.0),
+                                px(2.0),
                                 px(0.0),
-                                px(0.0),
-                                px(9.0),
+                                px(4.0),
                             ),
                             Node {
                                 border: px(2.0).all(),
-                                border_radius: BorderRadius::all(px(7.0)),
+                                border_radius: BorderRadius::all(px(6.0)),
                                 flex_direction: FlexDirection::Column,
                                 align_items: AlignItems::Center,
                                 justify_content: JustifyContent::Center,
@@ -313,7 +313,7 @@ fn spawn(mut commands: Commands, kit: Res<Kit>, mut glyphs: ResMut<Assets<Glyph>
                             },
                         ))
                         .with_children(|c| {
-                            let art = side * 0.55;
+                            let art = side * 0.58;
                             c.spawn((Dial::Note(k), size(art, art), icon(Shape::None, ORANGE)));
                             c.spawn((Slot::NoteLabel(k), kit.bold("", 12.5, ORANGE)));
                         });
@@ -676,7 +676,7 @@ fn progress(
     mut built: Local<usize>,
     track: Single<Entity, With<Track>>,
     mut sectors: Query<(&Sector, &mut BackgroundColor), Without<Travelled>>,
-    mut bars: Query<&mut Node, (With<Travelled>, Without<Marker>)>,
+    mut bars: Query<(&mut Node, &mut BackgroundColor), (With<Travelled>, Without<Marker>)>,
     mut marker: Query<&mut Node, (With<Marker>, Without<Travelled>)>,
 ) {
     let Some(stage) = stage else { return };
@@ -694,8 +694,8 @@ fn progress(
                     Node {
                         left: at(k),
                         width: percent(100.0 / n as f32),
-                        top: px(25.0),
-                        height: px(3.0),
+                        top: px(24.5),
+                        height: px(4.0),
                         ..absolute()
                     },
                 ));
@@ -703,7 +703,7 @@ fn progress(
             t.spawn((
                 Travelled,
                 BackgroundColor(INK),
-                Node { top: px(25.0), height: px(3.0), ..absolute() },
+                Node { top: px(24.5), height: px(4.0), ..absolute() },
             ));
             for k in 0..=n {
                 t.spawn((
@@ -758,10 +758,19 @@ fn progress(
     // Un demi-pixel de maquette suffit : pas de remise en page à chaque image.
     let round = |v: f32| percent((v * 1_000.0).round() / 10.0);
     let from = (current as f32 / n as f32).min(share);
-    for mut bar in &mut bars {
+    let live_color = if race.phase != Phase::Ready && race.done() > 1.0 {
+        let delta = race.time - stage.standings.leader(race.done());
+        if delta <= 0.0 { GREEN } else { RED }
+    } else {
+        INK
+    };
+    for (mut bar, mut color) in &mut bars {
         let (left, width) = (round(from), round(share - from));
         if bar.left != left || bar.width != width {
             (bar.left, bar.width) = (left, width);
+        }
+        if color.0 != live_color {
+            color.0 = live_color;
         }
     }
     for mut node in &mut marker {
@@ -799,14 +808,14 @@ fn severity(grade: Grade) -> Color {
 fn notes(
     stage: Option<Res<Stage>>,
     mut cards: Query<
-        (&Card, &mut Visibility, &mut Node, &mut BorderColor, &mut BoxShadow),
+        (&Card, &mut Visibility, &mut Node, &mut BorderColor),
         Without<ThenArrow>,
     >,
     mut arrow: Single<(&mut Visibility, &mut Node), (With<ThenArrow>, Without<Card>)>,
 ) {
     let Some(stage) = stage else { return };
     let call = callout(&stage);
-    for (card, mut visible, mut node, mut border, mut glow) in &mut cards {
+    for (card, mut visible, mut node, mut border) in &mut cards {
         let note = note(&call, card.0);
         let (show, display) = if note.is_some() {
             (Visibility::Inherited, Display::Flex)
@@ -827,9 +836,6 @@ fn notes(
         let color = severity(note.grade);
         if border.top != color {
             *border = BorderColor::all(color);
-            for shadow in &mut glow.0 {
-                shadow.color = color.with_alpha(shadow.color.alpha());
-            }
         }
     }
 }

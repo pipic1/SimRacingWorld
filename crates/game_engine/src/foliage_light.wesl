@@ -45,6 +45,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let tint = tone * vec3(1.0 + warm, 1.0, 1.0 - warm);
     pbr.material.base_color = vec4(pbr.material.base_color.rgb * tint, pbr.material.base_color.a);
 }
+    // Variation macro par arbre (~4,5 m) active à toutes distances : casse l'effet forêt uniforme.
+    let tree_h = hash(floor(in.world_position.xz * 0.22));
+    let tree_val = 0.84 + 0.34 * tree_h.x;
+    let tree_shift = (tree_h.y - 0.5) * 0.24;
+    let tree_tint = tree_val * vec3(1.0 + tree_shift, 1.0 + 0.35 * tree_shift, 1.0 - 0.9 * tree_shift);
+    pbr.material.base_color = vec4(pbr.material.base_color.rgb * tree_tint, pbr.material.base_color.a);
+
     // À contre-jour, la feuille s'allume d'un vert plus jaune.
     if (lights.n_directional_lights > 0u) {
         let sun = lights.directional_lights[0].direction_to_light.xyz;

@@ -19,6 +19,7 @@ mod gloss;
 mod ground;
 mod guide;
 mod hud;
+mod impostor;
 mod input;
 mod loading;
 mod marks;
@@ -26,12 +27,14 @@ mod menu;
 mod openness;
 mod pacenotes;
 mod race;
+mod rock;
 mod scene;
 mod settings;
 mod shape;
 mod shot;
 mod sky;
 mod splits;
+pub mod srwchunk;
 mod stage;
 mod telemetry;
 mod vehicle;
@@ -40,6 +43,7 @@ mod debris;
 mod dents;
 mod film;
 mod mud;
+mod tape;
 mod tarmac;
 
 pub use camera::CameraKind;
@@ -132,8 +136,11 @@ pub fn run(options: Options) -> AppExit {
         // Matières et effets : Bevy limite la longueur d'une liste d'extensions.
         (
             foliage::FoliagePlugin,
+            impostor::ImpostorPlugin,
             ground::GroundPlugin,
+            rock::RockPlugin,
             tarmac::TarmacPlugin,
+            tape::TapePlugin,
             mud::MudPlugin,
             gloss::GlossPlugin,
             clouds::CloudsPlugin,

@@ -1,6 +1,7 @@
 //! Matériaux de feuillage : découpe adoucie, lumière transmise et balancement au vent.
 
 use crate::Quality;
+use crate::impostor::ImpostorMaterial;
 use crate::tarmac::TarmacMaterial;
 use bevy::asset::embedded_asset;
 use bevy::ecs::system::EntityCommands;
@@ -56,6 +57,8 @@ pub enum Skin {
     Plain(Handle<StandardMaterial>),
     Windy(Handle<FoliageMaterial>),
     Tarmac(Handle<TarmacMaterial>),
+    #[allow(dead_code)]
+    Impostor(Handle<ImpostorMaterial>),
 }
 
 impl Skin {
@@ -64,6 +67,7 @@ impl Skin {
             Self::Plain(m) => entity.insert(MeshMaterial3d(m.clone())),
             Self::Windy(m) => entity.insert(MeshMaterial3d(m.clone())),
             Self::Tarmac(m) => entity.insert(MeshMaterial3d(m.clone())),
+            Self::Impostor(m) => entity.insert(MeshMaterial3d(m.clone())),
         };
     }
 }
@@ -74,9 +78,10 @@ pub fn skin(
     quality: Quality,
     standard: &mut Assets<StandardMaterial>,
     windy: &mut Assets<FoliageMaterial>,
-) -> Skin {
+) -> (Skin, Skin) {
     if !id.is_foliage() {
-        return Skin::Plain(standard.add(m));
+        let plain = Skin::Plain(standard.add(m));
+        return (plain.clone(), plain);
     }
     let low = quality == Quality::Low;
     // Découpe franche : l'anticrénelage temporel adoucit les bords.
@@ -87,6 +92,7 @@ pub fn skin(
     m.double_sided = false;
     m.metallic = 0.0;
     m.reflectance = 0.2;
+    let plain = Skin::Plain(standard.add(m.clone()));
     if !low {
         // Lumière qui traverse les feuilles à contre-jour.
         m.diffuse_transmission = if id == MaterialId::TreeFar { 0.12 } else { 0.18 };
@@ -100,10 +106,13 @@ pub fn skin(
         _ => vec4(70.0, 2.0, 0.35, 1.8),
     };
     if low || id == MaterialId::TreeFar {
-        Skin::Plain(standard.add(m))
+        let p = Skin::Plain(standard.add(m));
+        (p.clone(), p)
     } else {
-        Skin::Windy(
+        let near = Skin::Windy(
             windy.add(FoliageMaterial { base: m, extension: Wind { params: LeafParams { leaf } } }),
-        )
+        );
+        // LOD ≥ 1 : pas de balancement au vent ni de bruit par feuille (coût ALU/ombres réduit).
+        (near, plain)
     }
 }

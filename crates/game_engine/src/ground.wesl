@@ -103,10 +103,11 @@ fn blend(a: Layer, b: Layer, t: f32) -> Layer {
 }
 
 // Texture à deux échelles et deux orientations : aucune répétition ne s'aligne.
+// Au loin (`spot.far > 0.75`), un seul échantillon suffit : bande passante divisée par 2.
 fn varied(id: i32, tile: f32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, spot: Spot) -> Layer {
     let k = 1.0 / tile;
-    if !spot.detailed {
-        return tap(id, p * k, dx * k, dy * k, false);
+    if !spot.detailed || spot.far > 0.75 {
+        return tap(id, p * k, dx * k, dy * k, spot.detailed);
     }
     let near = tap(id, p * k, dx * k, dy * k, true);
     let r = mat2x2<f32>(0.754, 0.657, -0.657, 0.754) * (k * 0.43);
@@ -129,7 +130,7 @@ fn cliff_layer(id: i32, tile: f32, spot: Spot, normal: vec3<f32>) -> Layer {
     var out = flat_layer(id, tile, spot);
     let w = pow(abs(normal), vec3(4.0));
     let side = smoothstep(0.12, 0.4, (w.x + w.z) / (w.x + w.y + w.z));
-    if !spot.detailed || side <= 0.0 {
+    if !spot.detailed || side <= 0.0 || spot.far > 0.7 {
         return out;
     }
     var wall: Layer;
@@ -393,16 +394,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if spot.detailed {
         pbr.N = normalize(normal + ground.tilt * (1.0 - 0.5 * spot.far));
     }
-    // Ornières et cordon central en relief, pour accrocher la lumière rasante.
+    // Ornières et cordon central en relief + micro-parallaxe bornée (< 25 m) pour accrocher la lumière rasante.
     let lateral = in.uv.x + 40.0;
     let dug = ruts(q, lateral, in.uv.y) * (1.0 - smoothstep(in.uv.y - 0.4, in.uv.y, abs(lateral)));
     let loose_road = along_road && in.uv_b.x > 0.5;
-    let depth = select(0.0, -0.07 * dug + 0.015 * dug * fine, loose_road);
+    let pom_fade = 1.0 - smoothstep(14.0, 25.0, distance);
+    let pom_relief = select(0.0, (ground.height - 0.5) * 0.045 * pom_fade, spot.detailed && pom_fade > 0.0);
+    let depth = select(pom_relief, -0.085 * dug + 0.02 * dug * fine + pom_relief, loose_road);
     let r1 = cross(spot.dy, pbr.N);
     let r2 = cross(pbr.N, spot.dx);
     let det = dot(spot.dx, r1);
     let slope = sign(det) * (dpdx(depth) * r1 + dpdy(depth) * r2);
-    if loose_road && abs(det) > 1e-9 {
+    if (loose_road || pom_fade > 0.0) && abs(det) > 1e-9 {
         pbr.N = normalize(abs(det) * pbr.N - slope);
     }
     var out: FragmentOutput;

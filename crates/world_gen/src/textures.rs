@@ -576,11 +576,16 @@ fn metal(size: u32, seed: u64) -> Canvas {
     Canvas::fill(size, |u, v| {
         let flake = worley(seed ^ 1, u, v, 26, 26, 1.0).random(1);
         let broad = cloud(seed ^ 2, u, v, 4, 4);
-        let k = 0.6 + 0.05 * (flake - 0.5) + 0.05 * broad;
-        let rust = smoothstep(0.36, 0.55, cloud(seed ^ 3, u, v, 8, 4));
-        let c = blend([k, k * 1.005, k * 1.01], [0.42, 0.29, 0.2], 0.4 * rust);
-        let mut t = Texel::new(c, 0.0004 * broad, 0.48 + 0.1 * flake + 0.3 * rust);
-        t.metal = 0.85 * (1.0 - 0.7 * rust);
+        let streak = cloud(seed ^ 4, u * 0.5, v * 5.0, 12, 3);
+        let k = 0.44 + 0.06 * (flake - 0.5) + 0.06 * broad + 0.04 * (streak - 0.5);
+        let rust = smoothstep(0.32, 0.56, cloud(seed ^ 3, u, v, 8, 4));
+        let c = blend([k, k * 1.01, k * 1.03], [0.34, 0.21, 0.14], 0.45 * rust);
+        let mut t = Texel::new(
+            c,
+            0.0005 * broad + 0.0003 * streak,
+            (0.41 + 0.10 * flake + 0.30 * rust).clamp(0.30, 0.88),
+        );
+        t.metal = 0.82 * (1.0 - 0.65 * rust);
         t
     })
 }

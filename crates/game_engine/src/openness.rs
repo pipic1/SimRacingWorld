@@ -18,6 +18,29 @@ pub struct Openness {
     pub image: Image,
     /// Coin nord-ouest, puis inverse de l'étendue.
     pub place: Vec4,
+    /// Grille CPU réduite (≤ 128×128) utilisée par l'acoustique temps réel (`audio.rs`).
+    pub field: OpennessField,
+}
+
+/// Champ CPU compact de l'ouverture du ciel (1.0 = plaine ouverte, 0.22 = forêt/falaise).
+#[derive(Resource, Clone)]
+pub struct OpennessField {
+    place: Vec4,
+    size: UVec2,
+    samples: Vec<u8>,
+}
+
+impl OpennessField {
+    pub fn sample(&self, x: f32, z: f32) -> f32 {
+        if self.samples.is_empty() || self.size.x == 0 || self.size.y == 0 {
+            return 1.0;
+        }
+        let u = ((x - self.place.x) * self.place.z).clamp(0.0, 0.9999);
+        let v = ((z - self.place.y) * self.place.w).clamp(0.0, 0.9999);
+        let gx = (u * self.size.x as f32) as usize;
+        let gy = (v * self.size.y as f32) as usize;
+        self.samples[gy * self.size.x as usize + gx] as f32 / 255.0
+    }
 }
 
 struct Map {
@@ -106,7 +129,17 @@ pub fn bake(world: &World, bounced: bool) -> Openness {
         });
     }
 
-    let data = map.open.iter().map(|v| (v.max(0.22) * 255.0).round() as u8).collect();
+    let data: Vec<u8> = map.open.iter().map(|v| (v.max(0.22) * 255.0).round() as u8).collect();
+    // Sous-échantillonnage ≤ 128×128 pour les requêtes audio O(1) (≤ 16 KiB).
+    let ds = UVec2::new(size.x.min(128), size.y.min(128));
+    let mut samples = Vec::with_capacity((ds.x * ds.y) as usize);
+    for dy in 0..ds.y {
+        let sy = ((dy as usize * size.y as usize) / ds.y as usize).min(size.y as usize - 1);
+        for dx in 0..ds.x {
+            let sx = ((dx as usize * size.x as usize) / ds.x as usize).min(size.x as usize - 1);
+            samples.push(data[sy * size.x as usize + sx]);
+        }
+    }
     let mut image = Image::new(
         Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
         TextureDimension::D2,
@@ -116,7 +149,8 @@ pub fn bake(world: &World, bounced: bool) -> Openness {
     );
     image.sampler = ImageSampler::linear();
     let span = size.as_vec2() * cell;
-    Openness { image, place: vec4(min.x, min.y, 1.0 / span.x, 1.0 / span.y) }
+    let place = vec4(min.x, min.y, 1.0 / span.x, 1.0 / span.y);
+    Openness { image, place, field: OpennessField { place, size: ds, samples } }
 }
 
 #[cfg(test)]

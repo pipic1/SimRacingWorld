@@ -61,8 +61,8 @@ fn spawn(
             ..default()
         })
     };
-    let grit = solid(Color::srgb(0.42, 0.39, 0.35));
-    let mud = solid(Color::srgb(0.22, 0.16, 0.10));
+    let grit = solid(Color::srgb(0.28, 0.25, 0.22));
+    let mud = solid(Color::srgb(0.16, 0.12, 0.08));
     let pool = (0..POOL)
         .map(|_| {
             commands
@@ -136,23 +136,23 @@ fn fly(
     for (i, wheel) in car.wheels.iter().enumerate() {
         let (rate, muddy) = match wheel.surface {
             SurfaceType::Asphalt => (0.0, false),
-            SurfaceType::Gravel => (1.0, false),
-            SurfaceType::Dirt => (0.8, true),
-            SurfaceType::Grass => (0.3, true),
+            SurfaceType::Gravel => (1.4, false),
+            SurfaceType::Dirt => (1.15, true),
+            SurfaceType::Grass => (0.35, true),
         };
         if budget == 0 || !wheel.grounded || rate == 0.0 {
             continue;
         }
-        // Les roues arrière arrachent le plus.
-        let axle = if i < 2 { 0.5 } else { 1.0 };
-        let effort = (speed * 1.2 + wheel.slip_speed * 5.0) * axle;
-        kit.owed[i] += (rate * effort * dt).min(4.0);
+        // Les roues arrière arrachent le plus de gravier/mottes.
+        let axle = if i < 2 { 0.45 } else { 1.25 };
+        let effort = (speed * 1.3 + wheel.slip_speed * 5.8) * axle;
+        kit.owed[i] += (rate * effort * dt).min(5.0);
         while kit.owed[i] >= 1.0 {
             kit.owed[i] -= 1.0;
             kit.next = (kit.next + 1) % budget;
             let entity = kit.pool[kit.next];
             let spread = Vec3::from([(); 3].map(|_| kit.random() - 0.5));
-            let size = 0.015 + 0.05 * kit.random().powi(2);
+            let size = 0.018 + 0.062 * kit.random().powi(2);
             let lift = 0.8 + (1.5 + 0.08 * speed) * kit.random();
             let Ok((mut stone, mut at, mut seen, mut material)) = stones.get_mut(entity) else {
                 continue;

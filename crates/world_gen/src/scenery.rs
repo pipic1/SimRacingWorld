@@ -16,8 +16,8 @@ use std::f32::consts::{PI, TAU};
 use track_core::{BuildingKind, SurfaceType};
 
 /// Zones de public au plus, et distance minimale entre deux zones (m).
-const MAX_ZONES: usize = 14;
-const ZONE_GAP: f32 = 140.0;
+const MAX_ZONES: usize = 24;
+const ZONE_GAP: f32 = 85.0;
 /// Pas des poteaux électriques et longueur totale au plus.
 const POLE_STEP: f32 = 46.0;
 const MAX_POLES: usize = 90;
@@ -120,12 +120,17 @@ impl Scenery<'_, '_> {
             std::array::from_fn(|k| lerp(a[k], b[k], t) - if k == 1 { sag } else { 0.0 })
         };
         for k in 0..steps {
-            let (p, q) = (at(k as f32 / steps as f32), at((k + 1) as f32 / steps as f32));
+            let t0 = k as f32 / steps as f32;
+            let t1 = (k + 1) as f32 / steps as f32;
+            let (p, q) = (at(t0), at(t1));
             let up = [0.0, height, 0.0];
-            let c = if k % 2 == 0 { [0.85, 0.03, 0.03] } else { [1.0; 3] };
+            let c = if k % 2 == 0 { [0.88, 0.04, 0.04] } else { [0.96; 3] };
             let ps = [p, q, add(q, up), add(p, up)];
-            mesh.push_facet(&ps, &[[0.0; 2]; 4], c);
-            mesh.push_facet(&[ps[3], ps[2], ps[1], ps[0]], &[[0.0; 2]; 4], c);
+            // `uv.x` court de 0 à 1 entre deux piquets : `tape.wesl` fixe les extrémités au vent.
+            let uvs = [[t0, 0.0], [t1, 0.0], [t1, 1.0], [t0, 1.0]];
+            let back_uvs = [[t0, 1.0], [t1, 1.0], [t1, 0.0], [t0, 0.0]];
+            mesh.push_facet(&ps, &uvs, c);
+            mesh.push_facet(&[ps[3], ps[2], ps[1], ps[0]], &back_uvs, c);
         }
     }
 
@@ -342,42 +347,42 @@ impl Scenery<'_, '_> {
             2,
         );
 
-        // Virages serrés : le public se place là où le terrain le permet.
+        // Virages et talus visibles : rubalise et spectateurs le long de la spéciale.
         let mut last = f32::MIN;
         let mut zones = 0;
-        let list: Vec<_> = bends(nodes).into_iter().filter(|(_, t)| t.abs() > 1.0 / 30.0).collect();
+        let list: Vec<_> = bends(nodes).into_iter().filter(|(_, t)| t.abs() > 1.0 / 55.0).collect();
         for (range, turn) in list {
             let mid = nodes[(range.start + range.end) / 2].dist;
             if mid - last < ZONE_GAP
-                || mid < start + 60.0
-                || mid > finish - 50.0
+                || mid < start + 40.0
+                || mid > finish - 40.0
                 || zones >= MAX_ZONES
             {
                 continue;
             }
             let half =
-                (nodes[range.end - 1].dist - nodes[range.start].dist).clamp(16.0, 34.0) * 0.5;
+                (nodes[range.end - 1].dist - nodes[range.start].dist).clamp(18.0, 38.0) * 0.5;
             let span = &nodes[index(mid - half)..=index(mid + half)];
             let outer = -turn.signum();
             let score = |s: &Self, side: f32| {
                 let open = span.iter().filter(|n| {
-                    let p = s.beside(n, side * (s.edge(n) + 5.2));
-                    s.free(p, 1.8, 0.2).is_some_and(|(y, slope)| {
-                        slope < 0.6 && (-1.8..4.5).contains(&(y - n.pos[1]))
+                    let p = s.beside(n, side * (s.edge(n) + 3.4));
+                    s.free(p, 1.4, 0.15).is_some_and(|(y, slope)| {
+                        slope < 0.72 && (-1.8..5.0).contains(&(y - n.pos[1]))
                     })
                 });
                 open.count() as f32 * if side == outer { 1.3 } else { 1.0 }
             };
             let side = if score(self, outer) >= score(self, -outer) { outer } else { -outer };
-            if score(self, side) < 0.3 * span.len() as f32 {
+            if score(self, side) < 0.25 * span.len() as f32 {
                 continue;
             }
-            let rail = self.tape(span, |n| side * (n.half + relief.main.section.extra() + 4.0));
+            let rail = self.tape(span, |n| side * (n.half + relief.main.section.extra() + 2.5));
             if rail.len() < 3 {
                 continue;
             }
-            let count = 12 + (rng.unit() * 10.0) as usize;
-            self.crowd(span, side, 4.35, count, &mut rng);
+            let count = 14 + (rng.unit() * 12.0) as usize;
+            self.crowd(span, side, 2.95, count, &mut rng);
             for w in rail.windows(2).filter(|w| dist2(w[0], w[1]) < 5.0) {
                 // Clairière : aucun arbre au milieu du public.
                 let d = inward(

@@ -140,22 +140,46 @@ fn update(
     }
     visible.set_if_neq(Visibility::Inherited);
     let count = marks.quads.len();
-    let mut positions = Vec::with_capacity(4 * count);
-    let mut colors = Vec::with_capacity(4 * count);
-    let mut indices = Vec::with_capacity(6 * count);
+    let Some(mut m) = meshes.get_mut(&mesh.0) else { return };
+    // Mutation en place des buffers existants : zéro clone, zéro réallocation de slab GPU.
+    let mut positions = match m.remove_attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(v)) => v,
+        _ => Vec::with_capacity(4 * count),
+    };
+    let mut normals = match m.remove_attribute(Mesh::ATTRIBUTE_NORMAL) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(v)) => v,
+        _ => Vec::with_capacity(4 * count),
+    };
+    let mut uvs = match m.remove_attribute(Mesh::ATTRIBUTE_UV_0) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x2(v)) => v,
+        _ => Vec::with_capacity(4 * count),
+    };
+    let mut colors = match m.remove_attribute(Mesh::ATTRIBUTE_COLOR) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x4(v)) => v,
+        _ => Vec::with_capacity(4 * count),
+    };
+    let mut indices = match m.remove_indices() {
+        Some(Indices::U32(v)) => v,
+        _ => Vec::with_capacity(6 * count),
+    };
+    positions.clear();
+    normals.clear();
+    uvs.clear();
+    colors.clear();
+    indices.clear();
     for (k, q) in marks.quads.iter().enumerate() {
-        positions.extend(q.verts);
+        for v in q.verts {
+            positions.push(v.to_array());
+            normals.push([0.0, 1.0, 0.0]);
+            uvs.push([0.0, 0.0]);
+        }
         colors.extend([q.color; 4]);
         let b = (k * 4) as u32;
-        indices.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
+        indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
     }
-    let fresh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![Vec3::Y; 4 * count])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![Vec2::ZERO; 4 * count])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-        .with_inserted_indices(Indices::U32(indices));
-    if let Err(e) = meshes.insert(&mesh.0, fresh) {
-        warn!("traces de pneus non affichées : {e}");
-    }
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    m.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    m.insert_indices(Indices::U32(indices));
 }

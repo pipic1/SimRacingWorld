@@ -93,6 +93,7 @@ pub struct Chunk {
     pub material: MaterialId,
     pub origin: Vec3,
     pub ground: bool,
+    pub is_tape: bool,
 }
 
 /// Archétype de végétation ou d'accessoire, niveaux de détail compris.
@@ -107,7 +108,7 @@ pub struct Lod {
 }
 
 /// Groupe d'instances voisines. De loin, un seul maillage fusionné par matériau ; en deçà
-/// de `near`, des instances individuelles avec leurs niveaux de détail.
+/// de `near`, des instances individuelles partageant les maillages d'archétypes (mémoire GPU constante).
 pub struct Cell {
     pub center: Vec3,
     pub near: f32,
@@ -226,6 +227,7 @@ fn build(
                 material: m.material,
                 origin: m.origin.into(),
                 ground: matches!(m.physics, PhysicsClass::Ground(_)),
+                is_tape: m.name == "tape",
             }
         })
         .collect();

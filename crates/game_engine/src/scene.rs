@@ -8,8 +8,10 @@ use crate::ground::{self, Arrays, GroundMaterial};
 use crate::loading::{Built, Cell, Loader, News};
 use crate::sky::{GLOW_EXPONENT, Sky};
 use crate::stage::{Frozen, Stage, Tick};
+use crate::tape::{self, TapeMaterial};
 use crate::tarmac::{self, Tarmac, TarmacMaterial};
 use crate::{bounce, clouds};
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::Exposure;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::VisibilityRange;
@@ -17,6 +19,7 @@ use bevy::light::{
     CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap,
     DirectionalLightTexture, NotShadowCaster, NotShadowReceiver, Skybox, VolumetricLight,
 };
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
@@ -39,16 +42,16 @@ struct WorldRoot;
 pub struct Sun;
 
 #[derive(Resource, Default)]
-struct Materials(HashMap<MaterialId, Skin>);
+struct Materials(HashMap<MaterialId, (Skin, Skin)>);
 
-type Part = (Skin, (Mesh3d, Aabb, VisibilityRange));
+type Part = (Skin, bool, (Mesh3d, Aabb, VisibilityRange));
 #[derive(Resource, Default)]
 struct GroundTextures(Option<Arrays<Handle<Image>>>);
 
 /// Végétation du monde courant.
 #[derive(Resource, Default)]
 struct Flora {
-    /// Pièces à instancier, par archétype.
+    /// Pièces à instancier, par archétype (maillages GPU partagés : empreinte VRAM constante).
     models: Vec<Vec<Part>>,
     cells: Vec<LiveCell>,
     root: Option<Entity>,
@@ -80,6 +83,7 @@ impl Plugin for ScenePlugin {
             .init_resource::<GroundTextures>()
             .init_resource::<Flora>()
             .init_resource::<Settling>()
+            .init_resource::<crate::srwchunk::UploadBudget>()
             .add_systems(Startup, spawn_sun)
             .add_systems(PreUpdate, receive)
             .add_systems(Update, refresh_flora.in_set(Tick::Show));
@@ -91,7 +95,7 @@ fn spawn_sun(mut commands: Commands, quality: Res<Quality>) {
         Sun,
         DirectionalLight {
             shadow_maps_enabled: true,
-            contact_shadows_enabled: true,
+            contact_shadows_enabled: *quality >= Quality::High,
             illuminance: 0.0,
             ..default()
         },
@@ -101,18 +105,18 @@ fn spawn_sun(mut commands: Commands, quality: Res<Quality>) {
 }
 
 fn cascades(quality: Quality) -> CascadeShadowConfig {
-    let (cascades, reach) = match quality {
-        Quality::Low => (2, 60.0),
-        Quality::Medium => (3, 130.0),
-        Quality::High => (4, 260.0),
-        Quality::Ultra => (4, 420.0),
+    let (cascades, reach, first_bound) = match quality {
+        Quality::Low => (2, 55.0, 10.0),
+        Quality::Medium => (3, 120.0, 9.5),
+        Quality::High => (4, 185.0, 8.5),
+        Quality::Ultra => (4, 240.0, 8.0),
     };
     CascadeShadowConfigBuilder {
         num_cascades: cascades,
         minimum_distance: 0.2,
         maximum_distance: reach,
-        first_cascade_far_bound: 11.0,
-        overlap_proportion: 0.15,
+        first_cascade_far_bound: first_bound,
+        overlap_proportion: 0.18,
     }
     .build()
 }
@@ -149,11 +153,12 @@ fn receive(
     mut images: ResMut<Assets<Image>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
     mut windy: ResMut<Assets<FoliageMaterial>>,
-    (mut soils, mut soil_textures, quality, mut roads, device): (
+    (mut soils, mut soil_textures, quality, mut roads, mut tapes, device): (
         ResMut<Assets<GroundMaterial>>,
         ResMut<GroundTextures>,
         Res<Quality>,
         ResMut<Assets<TarmacMaterial>>,
+        ResMut<Assets<TapeMaterial>>,
         Res<RenderDevice>,
     ),
 ) {
@@ -186,7 +191,8 @@ fn receive(
                 let base = material(id, set, &mut images);
                 if id == MaterialId::Asphalt && *quality > Quality::Low {
                     let tarmac = TarmacMaterial { base, extension: Tarmac::default() };
-                    return (id, Skin::Tarmac(roads.add(tarmac)));
+                    let s = Skin::Tarmac(roads.add(tarmac));
+                    return (id, (s.clone(), s));
                 }
                 (id, foliage::skin(id, base, *quality, &mut standard, &mut windy))
             })
@@ -214,7 +220,8 @@ fn receive(
         ..
     } = *built;
     let open_sky = (images.add(openness.image), openness.place);
-    if let Some(Skin::Tarmac(handle)) = materials.0.get(&MaterialId::Asphalt)
+    commands.insert_resource(openness.field);
+    if let Some((Skin::Tarmac(handle), _)) = materials.0.get(&MaterialId::Asphalt)
         && let Some(mut road) = roads.get_mut(handle)
     {
         let widths = world.line.samples.iter().map(|s| s.width);
@@ -241,6 +248,7 @@ fn receive(
             }
         }
     }
+    let tape_mat = (*quality > Quality::Low).then(|| tapes.add(tape::material()));
     for chunk in chunks {
         let mut entity = commands.spawn((
             Mesh3d(meshes.add(chunk.mesh)),
@@ -248,7 +256,13 @@ fn receive(
             chunk.aabb,
             ChildOf(root),
         ));
-        materials.0[&chunk.material].dress(&mut entity);
+        if chunk.is_tape
+            && let Some(mat) = &tape_mat
+        {
+            entity.insert((MeshMaterial3d(mat.clone()), NotShadowCaster));
+        } else {
+            materials.0[&chunk.material].0.dress(&mut entity);
+        }
         if chunk.ground {
             entity.insert(NotShadowCaster);
         }
@@ -278,6 +292,36 @@ fn receive(
                 ChildOf(root),
             ));
         }
+    } else {
+        // Arrière-plan montagneux procédural pour fermer l'horizon et capter la brume alpine.
+        let center = if world.line.samples.is_empty() {
+            Vec3::ZERO
+        } else {
+            let n = world.line.samples.len() as f32;
+            world.line.samples.iter().map(|s| Vec3::from(s.pos)).sum::<Vec3>() / n
+        };
+        let vista_mat = standard.add(StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 0.96,
+            metallic: 0.0,
+            reflectance: 0.10,
+            fog_enabled: true,
+            ..default()
+        });
+        for (layer, radius, base_h, peak_h) in [
+            (0u32, 1_550.0f32, -80.0f32, 340.0f32),
+            (1u32, 3_600.0f32, -160.0f32, 820.0f32),
+        ] {
+            let mesh = vista_ring(radius, base_h, peak_h, project.seed.wrapping_add(layer as u64 * 97));
+            commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(vista_mat.clone()),
+                Transform::from_translation(vec3(center.x, center.y, center.z)),
+                NotShadowCaster,
+                NotShadowReceiver,
+                ChildOf(root),
+            ));
+        }
     }
 
     flora.root = Some(root);
@@ -287,16 +331,19 @@ fn receive(
             let count = model.lods.len();
             let mut parts = Vec::new();
             for (k, lod) in model.lods.into_iter().enumerate() {
-                // Fondu croisé sur 8 % ; le dernier niveau est relayé par la fusion.
+                // Fondu croisé sur 8 % : évite les sauts visibles en roulant.
                 let fade = |d: f32| if d > 0.0 { d * 0.96..d * 1.04 } else { 0.0..0.0 };
                 let end = if k + 1 == count { 1e6..1e6 } else { fade(lod.end) };
                 let range =
                     VisibilityRange { start_margin: fade(lod.start), end_margin: end, ..default() };
                 for (id, mesh, aabb) in lod.parts {
-                    parts.push((
-                        materials.0[&id].clone(),
-                        (Mesh3d(meshes.add(mesh)), aabb, range.clone()),
-                    ));
+                    let (near_skin, far_skin) = &materials.0[&id];
+                    // LOD ≥ 1 : shader simple (sans vent ni bruit par feuille) et sans ombre portée.
+                    let skin = if k == 0 { near_skin.clone() } else { far_skin.clone() };
+                    let no_shadow = id == MaterialId::GrassBlades
+                        || id == MaterialId::TreeFar
+                        || (k > 0 && id.is_foliage());
+                    parts.push((skin, no_shadow, (Mesh3d(meshes.add(mesh)), aabb, range.clone())));
                 }
             }
             parts
@@ -318,8 +365,8 @@ fn receive(
                     },
                     ChildOf(parent),
                 ));
-                materials.0[&id].dress(&mut entity);
-                if id == MaterialId::GrassBlades {
+                materials.0[&id].1.dress(&mut entity);
+                if matches!(id, MaterialId::GrassBlades | MaterialId::TreeFar) {
                     entity.insert(NotShadowCaster);
                 }
             }
@@ -328,11 +375,11 @@ fn receive(
         .collect();
 
     light(&sky, &mut sun);
-    // L'ambiance renforcée bouchait les ombres ; sans occlusion ni TAA, elle reste.
-    let ambient = if *quality == Quality::Low { 2.25 } else { 1.5 };
+    // Ambiance + rebond indirect calibrés : ombres lisibles en sous-bois sans délavage.
+    let ambient = if *quality == Quality::Low { 2.15 } else { 1.45 };
     dress_camera(&mut commands, *camera, sky, ambient, &mut images);
     if let Some(bounce) = bounce.filter(|_| bounce::usable(&device)) {
-        bounce::spawn(&mut commands, root, bounce, 1.2 * ambient, &mut images);
+        bounce::spawn(&mut commands, root, bounce, 1.15 * ambient, &mut images);
     }
     let start = world.line.samples.first().map_or(Vec3::ZERO, |s| s.pos.into());
     let shade = clouds::cast(project.biome.sun, project.seed, start, &mut sun.1, &mut images);
@@ -373,9 +420,10 @@ fn dress_camera(
         Exposure { ev100: sky.ev100 },
         DistanceFog {
             color: sky.fog_color.into(),
-            directional_light_color: Color::linear_rgba(1.0, 1.0, 1.0, sky.fog_glow),
+            directional_light_color: Color::linear_rgba(1.0, 0.95, 0.86, sky.fog_glow),
             directional_light_exponent: GLOW_EXPONENT,
-            falloff: FogFalloff::Exponential { density: sky.fog_density },
+            // Brume atmosphérique minimale de vallée pour détacher les plans au loin.
+            falloff: FogFalloff::Exponential { density: sky.fog_density.max(0.00058) },
         },
     ));
 }
@@ -404,7 +452,8 @@ fn material(id: MaterialId, set: TextureSet, images: &mut Assets<Image>) -> Stan
     m
 }
 
-/// Remplace le maillage fusionné des cases proches par des instances détaillées.
+/// Remplace le maillage fusionné des cases proches par des instances partageant les
+/// maillages d'archétypes (mémoire GPU bornée), en un seul passage de recherche.
 fn refresh_flora(
     mut commands: Commands,
     camera: Single<&Transform, With<GameCamera>>,
@@ -413,40 +462,152 @@ fn refresh_flora(
     frozen: Res<Frozen>,
     mut shown: Query<&mut Visibility>,
 ) {
-    // Une case par image suffit en roulant et évite les à-coups.
-    let mut budget = if frozen.0 { usize::MAX } else { 2 };
+    let mut budget = if frozen.0 { usize::MAX } else { 1 };
     let eye = camera.translation;
     let Flora { models, cells, root } = flora.as_mut();
     let Some(root) = *root else { return };
     settling.0 = false;
-    for cell in cells.iter_mut().filter(|c| !c.instances.is_empty()) {
-        let gap = eye.distance(cell.center);
-        // Hystérésis : une voiture à l'arrêt sur la limite ne fait pas clignoter la case.
-        let wanted = gap < cell.near + if cell.detail.is_some() { 12.0 } else { 0.0 };
-        if wanted == cell.detail.is_some() {
-            continue;
+    while budget > 0 {
+        let mut best: Option<(usize, f32)> = None;
+        let mut pending = 0usize;
+        for (idx, c) in cells.iter().enumerate() {
+            if c.instances.is_empty() {
+                continue;
+            }
+            let gap = eye.distance(c.center);
+            // Hystérésis : une voiture à l'arrêt sur la limite ne fait pas clignoter la case.
+            let wanted = gap < c.near + if c.detail.is_some() { 12.0 } else { 0.0 };
+            if wanted != c.detail.is_some() {
+                pending += 1;
+                if best.is_none_or(|(_, d)| gap < d) {
+                    best = Some((idx, gap));
+                }
+            }
         }
-        if budget == 0 {
-            settling.0 = true;
-            break;
-        }
+        let Some((idx, _)) = best else { break };
         budget -= 1;
-        // Le passage au maillage fusionné se fait dans la même image que l'inverse.
+        let cell = &mut cells[idx];
         let Ok(mut merged) = shown.get_mut(cell.merged) else { continue };
         if let Some(old) = cell.detail.take() {
             commands.entity(old).despawn();
             *merged = Visibility::Inherited;
-            continue;
-        }
-        *merged = Visibility::Hidden;
-        let group =
-            commands.spawn((Transform::default(), Visibility::default(), ChildOf(root))).id();
-        for (model, i) in &cell.instances {
-            let at = crate::assets::pose(i);
-            for (skin, part) in &models[*model] {
-                skin.dress(&mut commands.spawn((part.clone(), at, ChildOf(group))));
+        } else {
+            *merged = Visibility::Hidden;
+            let group =
+                commands.spawn((Transform::default(), Visibility::default(), ChildOf(root))).id();
+            for (model, i) in &cell.instances {
+                let at = crate::assets::pose(i);
+                for (skin, no_shadow, part) in &models[*model] {
+                    let mut entity = commands.spawn((part.clone(), at, ChildOf(group)));
+                    skin.dress(&mut entity);
+                    if *no_shadow {
+                        entity.insert(NotShadowCaster);
+                    }
+                }
             }
+            cell.detail = Some(group);
         }
-        cell.detail = Some(group);
+        if budget == 0 && pending > 1 {
+            settling.0 = true;
+            break;
+        }
     }
+}
+
+/// Anneau montagneux procédural (crêtes alpines en fond de vallée) quand le projet ne fournit
+/// pas de panorama DEM. Les normales sont tournées vers l'intérieur pour accrocher le soleil.
+fn vista_ring(radius: f32, base_h: f32, peak_h: f32, seed: u64) -> Mesh {
+    let segs: usize = 144;
+    let rings: usize = 7;
+    let ridge = |theta: f32, oct: u32| -> f32 {
+        let mut sum = 0.0f32;
+        let mut amp = 0.55f32;
+        let mut freq = 3.0f32;
+        for o in 0..oct {
+            let phase = ((seed.wrapping_mul(6364136223846793005).wrapping_add(o as u64 * 1013904223)
+                >> 32) as f32)
+                / (u32::MAX as f32)
+                * std::f32::consts::TAU;
+            let wave = (theta * freq + phase).sin();
+            sum += amp * (1.0 - wave.abs()).powf(1.35);
+            amp *= 0.52;
+            freq *= 2.0;
+        }
+        sum
+    };
+
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity((segs + 1) * rings);
+    let mut normals: Vec<[f32; 3]> = Vec::with_capacity((segs + 1) * rings);
+    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity((segs + 1) * rings);
+    let mut colors: Vec<[f32; 4]> = Vec::with_capacity((segs + 1) * rings);
+
+    let heights: Vec<f32> = (0..=segs)
+        .map(|s| {
+            let theta = (s % segs) as f32 / segs as f32 * std::f32::consts::TAU;
+            0.25 + 0.75 * ridge(theta, 5)
+        })
+        .collect();
+
+    for r in 0..rings {
+        let v = r as f32 / (rings - 1) as f32;
+        // Profil légèrement convexe : versant doux en bas, arête plus raide vers la crête.
+        let profile = v.powf(0.85);
+        let ring_r = radius * (1.0 + 0.28 * (1.0 - v));
+        for s in 0..=segs {
+            let theta = (s % segs) as f32 / segs as f32 * std::f32::consts::TAU;
+            let (sin_t, cos_t) = theta.sin_cos();
+            let h = base_h + (peak_h * heights[s] - base_h) * profile;
+            // Léger relief intermédiaire sur les flancs pour capter la lumière rasante.
+            let flank_rib = (1.0 - (v - 0.55).abs() * 2.0).max(0.0)
+                * (theta * 18.0 + seed as f32).sin()
+                * 0.04
+                * radius;
+            let rr = ring_r + flank_rib;
+            positions.push([rr * sin_t, h, -rr * cos_t]);
+            uvs.push([s as f32 / segs as f32 * 8.0, v]);
+
+            let h_prev = heights[(s + segs - 1) % segs];
+            let h_next = heights[(s + 1) % segs];
+            let d_az = (h_next - h_prev) * peak_h * profile / (2.0 * radius * std::f32::consts::TAU / segs as f32);
+            let inward = vec3(-sin_t, 0.42 + 0.25 * (1.0 - v), cos_t);
+            let tangent = vec3(cos_t, 0.0, sin_t);
+            let n = (inward - tangent * d_az * 1.4).normalize();
+            normals.push(n.to_array());
+
+            // Dégradé alpin : forêt sombre en bas → roche gris-ardoise → crête claire/neige.
+            let pine = Vec3::new(0.045, 0.068, 0.042);
+            let slate = Vec3::new(0.145, 0.155, 0.165);
+            let ridge_col = Vec3::new(0.28, 0.29, 0.31);
+            let snow = Vec3::new(0.58, 0.62, 0.68);
+            let c = if v < 0.48 {
+                pine.lerp(slate, (v / 0.48).powf(1.2))
+            } else if v < 0.84 {
+                slate.lerp(ridge_col, (v - 0.48) / 0.36)
+            } else {
+                let cap = ((heights[s] - 0.68) * 3.0).clamp(0.0, 1.0) * ((v - 0.84) / 0.16);
+                ridge_col.lerp(snow, cap)
+            };
+            colors.push([c.x, c.y, c.z, 1.0]);
+        }
+    }
+
+    let stride = (segs + 1) as u32;
+    let mut indices: Vec<u32> = Vec::with_capacity(segs * (rings - 1) * 6);
+    for r in 0..(rings - 1) as u32 {
+        for s in 0..segs as u32 {
+            let a = r * stride + s;
+            let b = a + 1;
+            let c = (r + 1) * stride + s;
+            let d = c + 1;
+            // Enroulement face vers le centre de la vallée.
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(indices))
 }

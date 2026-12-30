@@ -30,7 +30,10 @@ fn vertex(packed: Vertex) -> VertexOutput {
     tip = 1.0 - fract(vertex.uv.y * 2.0);
 }
     let rest = world.xyz;
+    world = vec4<f32>(rest, world.w);
+@if(!UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     world = vec4<f32>(rest + sway(rest, tip, globals.time), world.w);
+}
     out.world_position = world;
     out.position = position_world_to_clip(world.xyz);
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {

@@ -239,7 +239,12 @@ fn scatter(
             continue;
         }
         let bush = draw > chance;
-        let d = line.iter().map(|q| crate::geom::dist2(p, *q)).fold(f32::MAX, f32::min);
+        let nearest = line
+            .iter()
+            .copied()
+            .map(|q| (q, crate::geom::dist2(p, q)))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((near_road, d)) = nearest else { continue };
         if bush && d > 170.0 {
             continue;
         }
@@ -256,6 +261,22 @@ fn scatter(
         }
         if g.normal[1] < 0.66 || (open && g.surface != SurfaceType::Grass) {
             continue;
+        }
+        // Pré-culling hors-ligne : écarte les arbres lointains complètement masqués derrière
+        // une crête ou un talus par rapport au tracé (marge de sécurité 28 m de cime + 22 m).
+        if !bush && d > 140.0
+            && let Some(rg) = site.ground.terrain(near_road[0], near_road[1])
+        {
+            let eye_h = rg.height + 2.0;
+            let top_h = g.height + 28.0;
+            let occluded = [0.3, 0.5, 0.7].iter().any(|&t| {
+                let q = [near_road[0] + (p[0] - near_road[0]) * t, near_road[1] + (p[1] - near_road[1]) * t];
+                let los_h = eye_h + (top_h - eye_h) * t;
+                site.ground.terrain(q[0], q[1]).is_some_and(|m| m.height > los_h + 22.0)
+            });
+            if occluded {
+                continue;
+            }
         }
         let kind =
             fbm(seed ^ 0x62, p[0] / 45.0, p[1] / 45.0, 0, 3) * 0.5 + 0.5 + r.range(-0.12, 0.12);

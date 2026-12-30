@@ -70,9 +70,10 @@ impl Plugin for DustPlugin {
 
 fn capacity(quality: Quality) -> usize {
     match quality {
-        Quality::Low => 60,
-        Quality::Medium => 320,
-        Quality::High | Quality::Ultra => 600,
+        Quality::Low => 64,
+        Quality::Medium => 260,
+        Quality::High => 420,
+        Quality::Ultra => 560,
     }
 }
 
@@ -85,39 +86,62 @@ impl Dust {
     pub fn update(&mut self, dt: f32, car: &Vehicle) {
         self.puffs.retain_mut(|p| {
             p.age += dt;
-            p.vel *= (-1.8 * dt).exp();
+            // Traînée persistante en suspension avec légère montée thermique.
+            p.vel *= (-1.25 * dt).exp();
+            p.vel.y += 0.25 * dt;
             p.pos += p.vel * dt;
             p.age < p.life
         });
+        let speed = car.vel.length();
+        let back = -car.forward() * car.forward_speed().signum();
         for (i, wheel) in car.wheels.iter().enumerate() {
+            let rear = i >= 2;
             let (rate, color, opacity) = match wheel.surface {
+                SurfaceType::Asphalt if wheel.slip_speed > 3.2 => {
+                    (0.45, Vec3::new(0.72, 0.74, 0.77), 0.22)
+                }
                 SurfaceType::Asphalt => (0.0, Vec3::ZERO, 0.0),
-                SurfaceType::Gravel => (1.0, Vec3::new(0.46, 0.405, 0.33), 0.42),
-                SurfaceType::Dirt => (1.1, Vec3::new(0.44, 0.33, 0.23), 0.50),
-                SurfaceType::Grass => (0.25, Vec3::new(0.30, 0.27, 0.17), 0.22),
+                SurfaceType::Gravel => (1.35, Vec3::new(0.54, 0.46, 0.36), 0.52),
+                SurfaceType::Dirt => (1.45, Vec3::new(0.48, 0.36, 0.25), 0.58),
+                SurfaceType::Grass => (0.38, Vec3::new(0.34, 0.30, 0.20), 0.28),
             };
             if !wheel.grounded || rate == 0.0 {
                 continue;
             }
-            let effort = car.vel.length() * 0.5 + wheel.slip_speed * 2.0;
-            self.owed[i] += (rate * effort * dt).min(3.0);
+            // Les roues arrière soulèvent le panache principal, amplifié par la glisse.
+            let axle = if rear { 1.45 } else { 0.65 };
+            let effort = if wheel.surface == SurfaceType::Asphalt {
+                (wheel.slip_speed - 3.0) * 1.4
+            } else {
+                (speed * 0.65 + wheel.slip_speed * 3.4) * axle
+            };
+            self.owed[i] += (rate * effort * dt).min(5.0);
             while self.owed[i] >= 1.0 {
                 self.owed[i] -= 1.0;
                 if self.puffs.len() >= self.capacity {
                     continue;
                 }
                 let spread = Vec3::from([(); 3].map(|_| self.random() - 0.5));
-                // Quelques volutes traînent bien après le passage.
+                // Mélange de volutes basses rapides et de panaches durables en suspension.
                 let lazy = self.random();
-                let (life, size) = (1.1 + 2.9 * lazy * lazy, 0.26 + 0.30 * self.random());
+                let (life, size) = (
+                    1.2 + 3.2 * lazy * lazy,
+                    (0.28 + 0.34 * self.random()) * if rear { 1.15 } else { 0.85 },
+                );
                 let spin = std::f32::consts::TAU * self.random();
+                let tone = 0.90 + 0.22 * self.random();
+                let lift = 0.85 + 0.6 * self.random();
+                let kick = if rear { 0.22 * speed + 0.32 * wheel.slip_speed } else { 0.08 * speed };
                 self.puffs.push(Puff {
-                    pos: wheel.contact + Vec3::Y * 0.12 + spread * 0.25,
-                    vel: car.vel * 0.22 + spread * 1.6 + Vec3::Y * 0.9,
+                    pos: wheel.contact + Vec3::Y * 0.14 + spread * 0.28,
+                    vel: car.vel * 0.20
+                        + back * kick.min(7.5)
+                        + spread * (1.8 + 0.15 * wheel.slip_speed)
+                        + Vec3::Y * lift,
                     age: 0.0,
                     life,
                     size,
-                    color,
+                    color: color * tone,
                     opacity,
                     spin,
                 });
@@ -197,6 +221,11 @@ fn spawn(
     ));
 }
 
+#[derive(Default)]
+struct DustScratch {
+    order: Vec<Puff>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show(
     time: Res<Time>,
@@ -209,6 +238,7 @@ fn show(
     camera: Single<&Transform, (With<GameCamera>, Without<Cloud>)>,
     cloud: Single<(&Mesh3d, &mut Transform, &mut Visibility), With<Cloud>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut scratch: Local<DustScratch>,
 ) {
     dust.capacity = if settings.particles { capacity(*quality) } else { 0 };
     if !frozen.0 && !paused.0 {
@@ -225,34 +255,57 @@ fn show(
     transform.translation = origin;
     let (right, up) = (camera.right(), camera.up());
     let eye = camera.translation;
-    let mut order: Vec<Puff> = dust.puffs.clone();
-    order.sort_by(|a, b| eye.distance_squared(b.pos).total_cmp(&eye.distance_squared(a.pos)));
+    scratch.order.clear();
+    scratch.order.extend_from_slice(&dust.puffs);
+    scratch.order.sort_by(|a, b| eye.distance_squared(b.pos).total_cmp(&eye.distance_squared(a.pos)));
 
-    let count = order.len();
-    let mut positions = Vec::with_capacity(4 * count);
-    let mut colors = Vec::with_capacity(4 * count);
-    let mut uvs = Vec::with_capacity(4 * count);
-    for p in &order {
+    let count = scratch.order.len();
+    let Some(mut m) = meshes.get_mut(&mesh.0) else { return };
+    // Mutation en place des buffers du maillage : zéro clone, zéro réallocation de slab GPU.
+    let mut positions = match m.remove_attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(v)) => v,
+        _ => Vec::with_capacity(4 * count),
+    };
+    let mut normals = match m.remove_attribute(Mesh::ATTRIBUTE_NORMAL) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(v)) => v,
+        _ => Vec::with_capacity(4 * count),
+    };
+    let mut uvs = match m.remove_attribute(Mesh::ATTRIBUTE_UV_0) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x2(v)) => v,
+        _ => Vec::with_capacity(4 * count),
+    };
+    let mut colors = match m.remove_attribute(Mesh::ATTRIBUTE_COLOR) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x4(v)) => v,
+        _ => Vec::with_capacity(4 * count),
+    };
+    let mut indices = match m.remove_indices() {
+        Some(Indices::U32(v)) => v,
+        _ => Vec::with_capacity(6 * count),
+    };
+    positions.clear();
+    normals.clear();
+    uvs.clear();
+    colors.clear();
+    indices.clear();
+    for (k, p) in scratch.order.iter().enumerate() {
         let t = p.age / p.life;
-        let size = p.size * (1.0 + 4.6 * t.sqrt());
+        let size = p.size * (1.0 + 5.2 * t.sqrt());
         let near = ((eye.distance(p.pos) - 0.8) / 2.0).clamp(0.0, 1.0);
-        let alpha = p.opacity * (1.0 - t).powi(2) * (p.age / 0.08).min(1.0) * near;
+        let alpha = p.opacity * (1.0 - t).powi(2) * (p.age / 0.06).min(1.0) * near;
         let (s, c) = (p.spin + 0.35 * p.age).sin_cos();
         let (right, up) = (right * c + up * s, up * c - right * s);
         for (u, v) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-            positions.push(p.pos - origin + right * (u * size) + up * (v * size));
-            uvs.push(vec2(u * 0.5 + 0.5, v * 0.5 + 0.5));
+            positions.push((p.pos - origin + right * (u * size) + up * (v * size)).to_array());
+            normals.push([0.0, 1.0, 0.0]);
+            uvs.push([u * 0.5 + 0.5, v * 0.5 + 0.5]);
             colors.push(p.color.extend(alpha).to_array());
         }
+        let b = (k * 4) as u32;
+        indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
     }
-    let indices = (0..count as u32).flat_map(|k| [0, 1, 2, 0, 2, 3].map(|i| 4 * k + i)).collect();
-    let fresh = empty_mesh()
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![Vec3::Y; positions.len()])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-        .with_inserted_indices(Indices::U32(indices));
-    if let Err(e) = meshes.insert(&mesh.0, fresh) {
-        warn!("poussière non affichée : {e}");
-    }
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    m.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    m.insert_indices(Indices::U32(indices));
 }
