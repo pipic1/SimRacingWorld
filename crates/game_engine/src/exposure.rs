@@ -11,8 +11,8 @@ use track_core::SunPreset;
 use world_gen::World;
 
 /// Exposition en plein jour (diaphragmes), et ce que gagne une forêt fermée.
-pub const OPEN: f32 = 0.45;
-pub const OPEN_AGX: f32 = 0.35;
+pub const OPEN: f32 = 0.38;
+pub const OPEN_AGX: f32 = 0.30;
 const DEEP: f32 = 1.25;
 /// Maille de la carte et rayon regardé autour de la voiture (m).
 const CELL: f32 = 12.0;

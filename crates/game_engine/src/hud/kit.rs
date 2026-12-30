@@ -9,9 +9,9 @@ use bevy::text::{FontFeatureTag, FontFeatures};
 pub const INK: Color = Color::srgb(0.97, 0.975, 0.98);
 pub const DIM: Color = Color::srgba(0.86, 0.88, 0.91, 0.78);
 pub const FAINT: Color = Color::srgba(0.86, 0.88, 0.91, 0.50);
-pub const PANEL: Color = Color::srgba(15.0 / 255.0, 20.0 / 255.0, 28.0 / 255.0, 0.78);
+pub const PANEL: Color = Color::srgba(13.0 / 255.0, 18.0 / 255.0, 26.0 / 255.0, 0.86);
 pub const EDGE: Color = Color::srgba(0.62, 0.70, 0.80, 0.0);
-pub const RULE: Color = Color::srgba(0.75, 0.80, 0.88, 0.16);
+pub const RULE: Color = Color::srgba(0.75, 0.80, 0.88, 0.18);
 pub const ORANGE: Color = Color::srgb(0.965, 0.620, 0.220);
 pub const HOT: Color = Color::srgb(0.925, 0.355, 0.130);
 pub const GREEN: Color = Color::srgb(0.330, 0.780, 0.330);
@@ -103,12 +103,20 @@ pub fn row(gap: f32) -> Node {
 #[derive(Component)]
 pub struct Pane;
 
-/// Fond gris-bleu très sombre semi-transparent à coins arrondis, sans bordure agressive.
+/// Fond gris-bleu très sombre semi-transparent à coins arrondis et légère ombre portée,
+/// lisible même sur les nuages clairs.
 pub fn panel(node: Node) -> impl Bundle {
     (
         Pane,
         BackgroundColor(PANEL),
         BorderColor::all(EDGE),
+        BoxShadow::new(
+            Color::srgba(0.0, 0.0, 0.0, 0.42),
+            px(0.0),
+            px(3.0),
+            px(0.0),
+            px(8.0),
+        ),
         Node { border: UiRect::ZERO, border_radius: BorderRadius::all(px(6.0)), ..node },
     )
 }

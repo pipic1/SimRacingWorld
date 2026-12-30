@@ -283,29 +283,37 @@ fn spawn(mut commands: Commands, quality: Res<Quality>, settings: Res<Settings>)
 /// Effets d'image de chaque niveau de qualité.
 pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings) {
     if settings.aces {
-        // ACES : jamais de `contrast > 1` ni de `lift < 0` en linéaire (ils noient les ombres
-        // dans le noir pur). Gamma doux uniforme pour déboucher les sous-bois naturellement.
+        // ACES : creuse subtilement les ombres par gain multiplicatif (jamais de `lift < 0`
+        // ni `contrast > 1` qui écrasent la forêt dans le noir pur).
         let global = ColorGradingGlobal {
             exposure: crate::exposure::OPEN,
             temperature: 0.015,
             tint: -0.005,
-            post_saturation: 1.03,
+            post_saturation: 1.04,
             ..default()
         };
-        let section = ColorGradingSection { gamma: 1.14, ..default() };
-        let grading = ColorGrading::with_identical_sections(global, section);
+        let grading = ColorGrading {
+            global,
+            shadows: ColorGradingSection { gamma: 1.08, gain: 0.90, ..default() },
+            midtones: ColorGradingSection { gamma: 1.10, gain: 1.00, ..default() },
+            highlights: ColorGradingSection { gamma: 1.08, gain: 1.04, ..default() },
+        };
         camera.insert((Tonemapping::AcesFitted, grading));
     } else {
-        // AgX : dynamique douce sans écrasement des ombres.
+        // AgX : dynamique filmique avec noirs profonds dans les murets/châssis et sous-bois lisibles.
         let global = ColorGradingGlobal {
             exposure: crate::exposure::OPEN_AGX,
             temperature: 0.018,
             tint: -0.005,
-            post_saturation: 1.22,
+            post_saturation: 1.18,
             ..default()
         };
-        let section = ColorGradingSection { gamma: 1.04, ..default() };
-        let grading = ColorGrading::with_identical_sections(global, section);
+        let grading = ColorGrading {
+            global,
+            shadows: ColorGradingSection { gamma: 1.00, gain: 0.88, ..default() },
+            midtones: ColorGradingSection { gamma: 1.02, gain: 1.00, ..default() },
+            highlights: ColorGradingSection { gamma: 1.00, gain: 1.05, ..default() },
+        };
         camera.insert((Tonemapping::AgX, grading));
     }
     // Le SSAO et l'anticrénelage temporel excluent le MSAA.
@@ -340,9 +348,9 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
     }
     if high && settings.volumetrics {
         // Pas d'ambiance : Bevy la compte à rebours, la plus forte sur ce qui touche l'objectif,
-        // et tout l'habitacle passait au gris.
+        // et tout l'habitacle passait au gris. 16 pas en High gardent le coût GPU contenu.
         camera.insert(VolumetricFog {
-            step_count: if ultra { 32 } else { 24 },
+            step_count: if ultra { 24 } else { 16 },
             ambient_intensity: 0.0,
             ..default()
         });
@@ -382,7 +390,7 @@ fn follow(
     let want_fog = *quality >= Quality::High && settings.volumetrics && !onboard;
     if want_fog && has_fog.is_none() {
         commands.entity(entity).insert(VolumetricFog {
-            step_count: if *quality == Quality::Ultra { 32 } else { 24 },
+            step_count: if *quality == Quality::Ultra { 24 } else { 16 },
             ambient_intensity: 0.0,
             ..default()
         });

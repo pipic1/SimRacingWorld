@@ -238,7 +238,7 @@ impl Default for Settings {
             occlusion: true,
             volumetrics: true,
             blur: true,
-            aces: true,
+            aces: false,
             particles: true,
             shadows: true,
             fullscreen: false,

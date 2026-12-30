@@ -41,6 +41,35 @@ pub fn pose(i: &Instance) -> Transform {
 
 /// Ajoute une instance à un maillage fusionné relatif à `origin`.
 pub fn merge_instance(out: &mut MeshData, source: &MeshData, i: &Instance, origin: Vec3) {
+    merge_instance_with(out, source, i, origin, false);
+}
+
+/// Variante avec légère variation de teinte par instance (arbres, haies, buissons) :
+/// casse l'effet bloc sans coût GPU supplémentaire.
+pub fn merge_instance_tinted(out: &mut MeshData, source: &MeshData, i: &Instance, origin: Vec3) {
+    merge_instance_with(out, source, i, origin, true);
+}
+
+fn instance_tint(i: &Instance) -> [f32; 3] {
+    let mut h = (i.pos[0].to_bits().wrapping_mul(0x9E37_79B1))
+        ^ (i.pos[2].to_bits().wrapping_mul(0x85EB_CA77))
+        ^ (i.yaw.to_bits().wrapping_mul(0xC2B2_AE3D));
+    h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+    let u = ((h >> 8) & 0xFFFF) as f32 / 65535.0;
+    h = (h ^ (h >> 13)).wrapping_mul(0x297A_2D39);
+    let v = ((h >> 8) & 0xFFFF) as f32 / 65535.0;
+    let val = 0.84 + 0.32 * u;
+    let shift = (v - 0.5) * 0.18;
+    [val * (1.0 + shift), val * (1.0 + 0.3 * shift), val * (1.0 - 0.85 * shift)]
+}
+
+fn merge_instance_with(
+    out: &mut MeshData,
+    source: &MeshData,
+    i: &Instance,
+    origin: Vec3,
+    tint: bool,
+) {
     let base = out.positions.len() as u32;
     let pose = pose(i);
     let at = pose.translation - origin;
@@ -56,7 +85,18 @@ pub fn merge_instance(out: &mut MeshData, source: &MeshData, i: &Instance, origi
         }),
     );
     out.uvs.extend_from_slice(&source.uvs);
-    out.colors.extend_from_slice(&source.colors);
+    if tint {
+        let t = instance_tint(i);
+        if source.colors.len() == source.positions.len() {
+            out.colors.extend(
+                source.colors.iter().map(|c| [c[0] * t[0], c[1] * t[1], c[2] * t[2], c[3]]),
+            );
+        } else {
+            out.colors.extend(std::iter::repeat_n([t[0], t[1], t[2], 1.0], source.positions.len()));
+        }
+    } else {
+        out.colors.extend_from_slice(&source.colors);
+    }
     out.indices.extend(source.indices.iter().map(|k| k + base));
 }
 

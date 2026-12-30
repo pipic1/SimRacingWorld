@@ -375,11 +375,11 @@ fn receive(
         .collect();
 
     light(&sky, &mut sun);
-    // Ambiance + rebond indirect calibrés : ombres lisibles en sous-bois sans délavage.
-    let ambient = if *quality == Quality::Low { 2.15 } else { 1.45 };
+    // Ratio soleil / IBL calibré : évite l'effet ciel laiteux tout en gardant les sous-bois lisibles.
+    let ambient = if *quality == Quality::Low { 1.85 } else { 1.18 };
     dress_camera(&mut commands, *camera, sky, ambient, &mut images);
     if let Some(bounce) = bounce.filter(|_| bounce::usable(&device)) {
-        bounce::spawn(&mut commands, root, bounce, 1.15 * ambient, &mut images);
+        bounce::spawn(&mut commands, root, bounce, 1.05 * ambient, &mut images);
     }
     let start = world.line.samples.first().map_or(Vec3::ZERO, |s| s.pos.into());
     let shade = clouds::cast(project.biome.sun, project.seed, start, &mut sun.1, &mut images);
@@ -396,7 +396,7 @@ fn receive(
 }
 
 fn light(sky: &Sky, sun: &mut (Mut<DirectionalLight>, Mut<Transform>, Entity)) {
-    sun.0.illuminance = sky.sun_lux;
+    sun.0.illuminance = sky.sun_lux * 1.15;
     sun.0.color = sky.sun_color.into();
     *sun.1 = Transform::IDENTITY.looking_to(-sky.sun_dir, Vec3::Y);
 }
@@ -408,6 +408,13 @@ fn dress_camera(
     ambient: f32,
     images: &mut Assets<Image>,
 ) {
+    // Par temps clair, `ExponentialSquared` laisse l'asphalte du premier plan parfaitement net
+    // (< 0,05 % à 30 m) et n'installe la brume bleutée que sur les reliefs lointains (> 300 m).
+    let falloff = if sky.fog_density >= 0.0015 {
+        FogFalloff::Exponential { density: sky.fog_density }
+    } else {
+        FogFalloff::ExponentialSquared { density: sky.fog_density.max(0.00068) }
+    };
     commands.entity(camera).insert((
         Skybox { image: Some(images.add(sky.background)), brightness: 1.0, ..default() },
         EnvironmentMapLight {
@@ -422,8 +429,7 @@ fn dress_camera(
             color: sky.fog_color.into(),
             directional_light_color: Color::linear_rgba(1.0, 0.95, 0.86, sky.fog_glow),
             directional_light_exponent: GLOW_EXPONENT,
-            // Brume atmosphérique minimale de vallée pour détacher les plans au loin.
-            falloff: FogFalloff::Exponential { density: sky.fog_density.max(0.00058) },
+            falloff,
         },
     ));
 }
@@ -517,21 +523,21 @@ fn refresh_flora(
 /// Anneau montagneux procédural (crêtes alpines en fond de vallée) quand le projet ne fournit
 /// pas de panorama DEM. Les normales sont tournées vers l'intérieur pour accrocher le soleil.
 fn vista_ring(radius: f32, base_h: f32, peak_h: f32, seed: u64) -> Mesh {
-    let segs: usize = 144;
-    let rings: usize = 7;
+    let segs: usize = 192;
+    let rings: usize = 8;
     let ridge = |theta: f32, oct: u32| -> f32 {
         let mut sum = 0.0f32;
-        let mut amp = 0.55f32;
-        let mut freq = 3.0f32;
+        let mut amp = 0.52f32;
+        let mut freq = 5.0f32;
         for o in 0..oct {
             let phase = ((seed.wrapping_mul(6364136223846793005).wrapping_add(o as u64 * 1013904223)
                 >> 32) as f32)
                 / (u32::MAX as f32)
                 * std::f32::consts::TAU;
             let wave = (theta * freq + phase).sin();
-            sum += amp * (1.0 - wave.abs()).powf(1.35);
-            amp *= 0.52;
-            freq *= 2.0;
+            sum += amp * (1.0 - wave.abs()).powf(1.85);
+            amp *= 0.54;
+            freq *= 2.15;
         }
         sum
     };
@@ -574,11 +580,11 @@ fn vista_ring(radius: f32, base_h: f32, peak_h: f32, seed: u64) -> Mesh {
             let n = (inward - tangent * d_az * 1.4).normalize();
             normals.push(n.to_array());
 
-            // Dégradé alpin : forêt sombre en bas → roche gris-ardoise → crête claire/neige.
-            let pine = Vec3::new(0.045, 0.068, 0.042);
-            let slate = Vec3::new(0.145, 0.155, 0.165);
-            let ridge_col = Vec3::new(0.28, 0.29, 0.31);
-            let snow = Vec3::new(0.58, 0.62, 0.68);
+            // Dégradé alpin bleuté/désaturé pour la perspective aérienne des reliefs lointains.
+            let pine = Vec3::new(0.055, 0.082, 0.075);
+            let slate = Vec3::new(0.115, 0.145, 0.185);
+            let ridge_col = Vec3::new(0.22, 0.26, 0.32);
+            let snow = Vec3::new(0.50, 0.56, 0.65);
             let c = if v < 0.48 {
                 pine.lerp(slate, (v / 0.48).powf(1.2))
             } else if v < 0.84 {

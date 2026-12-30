@@ -346,7 +346,7 @@ fn scatter(
                 v if v < 0.2 => 0.58,
                 v if v > 0.88 && model != "oak_old" => 1.25,
                 _ => 1.0,
-            } * if bush { 1.0 } else { 1.0 + 0.38 * deep };
+            } * if bush { r.range(0.72, 1.32) } else { 1.0 + 0.38 * deep };
         out.push(Candidate {
             item: Placement {
                 model,

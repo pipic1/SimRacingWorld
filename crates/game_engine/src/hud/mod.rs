@@ -191,7 +191,7 @@ fn spawn(mut commands: Commands, kit: Res<Kit>, mut glyphs: ResMut<Assets<Glyph>
         let node = Node {
             top: px(SAFE),
             left: px(SAFE),
-            width: px(272.0),
+            width: px(284.0),
             height: px(162.0),
             flex_direction: FlexDirection::Column,
             justify_content: JustifyContent::SpaceBetween,
@@ -200,7 +200,7 @@ fn spawn(mut commands: Commands, kit: Res<Kit>, mut glyphs: ResMut<Assets<Glyph>
         };
         commands.spawn((Part::Timing, hidden, panel(node))).with_children(|p| {
             p.spawn(Node { overflow: Overflow::clip(), ..default() })
-                .with_child((Slot::Stage, kit.text("", 12.5, INK)));
+                .with_child((Slot::Stage, kit.bold("", 11.0, INK)));
             p.spawn(rule());
             p.spawn(row(6.0)).with_children(|r| {
                 r.spawn((Slot::Split, kit.bold("", 21.0, INK)));
@@ -866,10 +866,11 @@ fn refresh(
         let value = match *slot {
             Slot::Stage => {
                 let short = stage.region.split(',').next().unwrap_or("").trim();
-                if short.is_empty() {
-                    stage.name.to_uppercase()
+                let name = stage.name.to_uppercase();
+                if short.is_empty() || name.chars().count() + short.chars().count() > 28 {
+                    name
                 } else {
-                    format!("{}  |  {}", stage.name.to_uppercase(), short.to_uppercase())
+                    format!("{name}  |  {}", short.to_uppercase())
                 }
             }
             Slot::Split => format!("SPLIT {sector}"),

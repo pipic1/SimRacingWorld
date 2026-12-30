@@ -224,14 +224,14 @@ fn spawn(
 ) {
     let around = gloss::spawn(&mut commands, &mut images);
     // Pas de `clearcoat` Bevy : il reflète le ciel nu même en sous-bois et blanchit les tôles
-    // sombres. `gloss.wesl` assure le vernis à partir du décor réel filmé autour de la voiture.
+    // sombres. `gloss.wesl` assure le vernis net à partir du décor réel, contrastant avec la boue mate.
     let paint = StandardMaterial {
         base_color_texture: Some(images.add(livery())),
-        perceptual_roughness: 0.27,
-        reflectance: 0.48,
+        perceptual_roughness: 0.19,
+        reflectance: 0.55,
         ..default()
     };
-    let paint = glosses.add(around.coat(paint, 0.11, 1.4));
+    let paint = glosses.add(around.coat(paint, 0.13, 0.95));
     let plate = materials.add(StandardMaterial {
         base_color_texture: Some(images.add(plate_image())),
         perceptual_roughness: 0.5,
@@ -992,9 +992,23 @@ fn shade() -> Image {
     let data = (0..n * n)
         .flat_map(|i| {
             let p = vec2((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32 * 2.0 - 1.0;
-            let edge = (p.abs() * vec2(1.15, 2.35) - vec2(0.55, 1.65)).max(Vec2::ZERO).length();
-            let a = (1.0 - edge / 0.58).clamp(0.0, 1.0);
-            [255, 255, 255, (a * a * (3.0 - 2.0 * a) * 140.0) as u8]
+            let world = p * vec2(1.15, 2.35);
+            // Noyau d'AO dense directement sous le châssis + pénombre douce autour.
+            let core_d = (world.abs() - vec2(0.76, 1.76)).max(Vec2::ZERO).length();
+            let core = (1.0 - core_d / 0.28).clamp(0.0, 1.0);
+            let skirt_d = (world.abs() - vec2(0.62, 1.68)).max(Vec2::ZERO).length();
+            let skirt = (1.0 - skirt_d / 0.58).clamp(0.0, 1.0);
+            // Ancrage renforcé sous les 4 pneus pour coller visuellement les roues à la route.
+            let mut wheels = 0.0f32;
+            for sx in [-0.78f32, 0.78] {
+                for sz in [-AXLE_FRONT, AXLE_REAR] {
+                    let wd = ((world - vec2(sx, sz)) / vec2(0.24, 0.38)).length();
+                    wheels = wheels.max((1.0 - wd).clamp(0.0, 1.0));
+                }
+            }
+            let smooth = |v: f32| v * v * (3.0 - 2.0 * v);
+            let a = (0.76 * smooth(core) + 0.22 * smooth(skirt) + 0.35 * smooth(wheels)).min(0.92);
+            [255, 255, 255, (a * 255.0) as u8]
         })
         .collect();
     Image::new(

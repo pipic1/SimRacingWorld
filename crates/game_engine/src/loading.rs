@@ -505,7 +505,7 @@ fn grass_cells(
             let mut data = MeshData::default();
             for (model, i) in &instances {
                 for (_, part) in archetypes[*model].lods.iter().take(1).flat_map(|l| &l.parts) {
-                    assets::merge_instance(&mut data, part, i, center);
+                    assets::merge_instance_tinted(&mut data, part, i, center);
                 }
             }
             let (mesh, aabb) = assets::mesh(&data, false);
@@ -564,7 +564,11 @@ fn split_cells<'a>(
                         parts.push((*id, MeshData::default()));
                         parts.len() - 1
                     });
-                    assets::merge_instance(&mut parts[slot].1, data, i, center);
+                    if id.is_foliage() || *id == MaterialId::Hedge {
+                        assets::merge_instance_tinted(&mut parts[slot].1, data, i, center);
+                    } else {
+                        assets::merge_instance(&mut parts[slot].1, data, i, center);
+                    }
                 }
             }
             let merged = parts
