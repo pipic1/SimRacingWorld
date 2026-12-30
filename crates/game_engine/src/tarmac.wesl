@@ -119,7 +119,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let tar = on_road * max(joint, cut);
     color *= 1.0 - 0.75 * crack;
     color = mix(color, vec3(0.012), 0.85 * tar);
-    rough = mix(rough, 0.45, tar);
+    rough = mix(rough, 0.8, tar);
 
     // Bandes de roulement polies, ondulantes.
     let wander = 0.3 * (noise(vec2(along / 17.0, 0.5)) - 0.5);

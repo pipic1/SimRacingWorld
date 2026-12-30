@@ -240,7 +240,12 @@ fn spawn(mut commands: Commands, quality: Res<Quality>, settings: Res<Settings>)
 /// Effets d'image de chaque niveau de qualité.
 pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings) {
     if settings.aces {
-        camera.insert((Tonemapping::AcesFitted, ColorGrading::default()));
+        // ACES assombrit : on rend un demi-diaphragme.
+        let grading = ColorGrading {
+            global: ColorGradingGlobal { exposure: 0.45, ..default() },
+            ..default()
+        };
+        camera.insert((Tonemapping::AcesFitted, grading));
     } else {
         // AgX seul rend les teintes ternes : un peu de contraste et de saturation.
         let grading = ColorGrading::with_identical_sections(

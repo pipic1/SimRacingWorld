@@ -14,8 +14,8 @@ use track_core::{LeafKind, PropKind, SurfaceType, TrackProject};
 
 /// Arbres au plus dans un monde.
 const MAX_TREES: usize = 60_000;
-const MAX_TUFTS: f32 = 90_000.0;
-const MAX_STONES: f32 = 45_000.0;
+const MAX_TUFTS: f32 = 140_000.0;
+const MAX_STONES: f32 = 90_000.0;
 const CELL: f32 = CHUNK_SIZE / 26.0;
 /// Distance à la spéciale au-delà de laquelle le décor n'a plus de collision.
 const COLLIDER_REACH: f32 = 120.0;
@@ -273,7 +273,12 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
     let mut rng = Rng::new(project.seed ^ 0x7E);
     let mut out = Vec::new();
     let nodes = path.nodes.len();
-    let tufts = (biome.undergrowth_density * 19.0).min(MAX_TUFTS / (2.0 * nodes as f32));
+    // Même une campagne rase garde des bas-côtés fournis : c'est ce que voit le pilote.
+    let lush = match biome.undergrowth_density {
+        d if d > 0.0 => 0.42 + 0.58 * d,
+        _ => 0.0,
+    };
+    let tufts = (lush * 19.0).min(MAX_TUFTS / (2.0 * nodes as f32));
     let mountain = path.nodes.iter().map(|n| n.pos[1]).fold(f32::MIN, f32::max) > 850.0;
     let climate = Climate::new(project);
     let mut last_post = [f32::MIN; 2];
@@ -354,8 +359,27 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
                 put(model, node.half + o, along, yaw, rng.range(0.55, 1.25), 0.0);
             }
+            // Sous-bois : fougères, jeunes résineux, bois mort ; dense jusqu'à 15 m.
+            if woody {
+                for _ in 0..7 {
+                    let away = 1.2 + 15.0 * rng.unit().powf(1.5);
+                    let (l, along) = (edge + away, rng.range(0.0, 2.0));
+                    let yaw = rng.range(0.0, TAU);
+                    let (model, scale, margin) = match rng.unit() / (lush * thin).max(0.01) {
+                        v if v < 0.42 => ("fern", rng.range(0.7, 1.35), 0.0),
+                        v if v < 0.6 => ("grass_c", rng.range(0.6, 1.1), 0.0),
+                        v if v < 0.68 => ("bush_b", rng.range(0.5, 1.0), 0.7),
+                        v if v < 0.72 && away > 2.5 => ("spruce_young", rng.range(0.4, 1.0), 0.7),
+                        v if v < 0.735 && away > 3.5 => ("stump", rng.range(0.8, 1.3), 0.7),
+                        v if v < 0.75 && away > 5.0 => ("log_a", rng.range(0.8, 1.3), 1.5),
+                        v if v < 0.765 && away > 5.0 => ("log_b", rng.range(0.8, 1.3), 1.5),
+                        _ => continue,
+                    };
+                    put(model, l, along, yaw, scale, margin);
+                }
+            }
             // Broussailles : le talus se referme derrière les hautes herbes.
-            if rng.unit() < biome.undergrowth_density * if woody { 0.16 } else { 0.05 } {
+            if rng.unit() < lush * if woody { 0.16 } else { 0.05 } {
                 let (l, yaw) = (node.half + rng.range(3.2, 9.0), rng.range(0.0, TAU));
                 let model = ["bush_b", "bush_a", "bush_c"][(rng.unit() * 3.0) as usize];
                 put(model, l, 0.0, yaw, rng.range(0.55, 1.15), 0.7);
@@ -368,9 +392,19 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
             // Détail dense contre la route, clairsemé au-delà de 6 m, rien après 15 m.
             // Herbe serrée qui mord sur la lisière.
             for _ in 0..3 {
-                if rng.unit() < biome.undergrowth_density * thin {
+                if rng.unit() < lush * thin {
                     let (l, along) = (node.half + rng.range(0.22, 1.4), rng.range(0.0, 2.0));
                     put("grass_a", l, along, rng.range(0.0, TAU), rng.range(0.35, 0.7), 0.0);
+                }
+            }
+            // L'herbe gagne sur l'accotement, de plus en plus haute vers l'extérieur.
+            for _ in 0..4 {
+                if rng.unit() < 0.8 * lush * thin {
+                    let t = rng.unit().sqrt();
+                    let l = node.half + 0.45 + t * (sec.extra() + 0.3);
+                    let model = if rng.unit() < 0.5 + 0.4 * t { "grass_b" } else { "grass_d" };
+                    let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
+                    put(model, l, along, yaw, 0.3 + 0.45 * t + 0.2 * rng.unit(), -0.01);
                 }
             }
             // Gravillons chassés hors de la chaussée.
@@ -428,7 +462,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                         up += rng.range(1.1, 1.8);
                     }
                     for _ in 0..(2.0 * tall.min(6.0)) as usize {
-                        if rng.unit() < 0.45 * biome.undergrowth_density * thin {
+                        if rng.unit() < 0.45 * lush * thin {
                             let l = edge + foot + rng.unit() * tall;
                             let model = if rng.unit() < 0.6 { "grass_c" } else { "grass_b" };
                             let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
@@ -439,7 +473,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     for _ in 0..5 {
                         let (l, along) = (edge + foot + rng.range(-1.3, 0.5), rng.range(0.0, 2.0));
                         let yaw = rng.range(0.0, TAU);
-                        if rng.unit() < 0.55 * biome.undergrowth_density * thin {
+                        if rng.unit() < 0.55 * lush * thin {
                             let model = if rng.unit() < 0.6 { "grass_b" } else { "grass_c" };
                             put(model, l, along, yaw, rng.range(0.5, 1.0), -0.01);
                         } else if rng.unit() < 0.7 * thin {
@@ -449,12 +483,12 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     }
                     let crest = edge + foot + tall;
                     for _ in 0..3 {
-                        if rng.unit() < biome.undergrowth_density * thin {
+                        if rng.unit() < lush * thin {
                             let (l, along) = (crest + rng.range(-0.3, 1.6), rng.range(0.0, 2.0));
                             put("grass_c", l, along, rng.range(0.0, TAU), rng.range(0.8, 1.4), 0.0);
                         }
                     }
-                    if rng.unit() < 0.3 * biome.undergrowth_density {
+                    if rng.unit() < 0.3 * lush {
                         let model = ["bush_a", "bush_b", "bush_b"][(rng.unit() * 3.0) as usize];
                         let l = crest + rng.range(0.2, 2.0);
                         put(model, l, 0.0, rng.range(0.0, TAU), rng.range(0.6, 1.1), 0.7);

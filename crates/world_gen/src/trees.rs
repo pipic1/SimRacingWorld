@@ -361,7 +361,13 @@ fn specimens() -> Vec<Specimen> {
 }
 
 /// Brosse un cylindre effilé le long d'une ligne, anneaux partagés.
-fn tube(mesh: &mut MeshData, pts: &[V3], radii: &[f32], sides: u32, tint: impl Fn(usize) -> V3) {
+pub fn tube(
+    mesh: &mut MeshData,
+    pts: &[V3],
+    radii: &[f32],
+    sides: u32,
+    tint: impl Fn(usize) -> V3,
+) {
     let base = mesh.positions.len() as u32;
     let around = (TAU * radii[0]).round().max(1.0);
     let mut side = [1.0, 0.0, 0.0];

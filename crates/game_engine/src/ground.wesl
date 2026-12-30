@@ -138,7 +138,8 @@ fn cliff_layer(id: i32, tile: f32, spot: Spot, normal: vec3<f32>) -> Layer {
         wall = varied(id, tile, spot.p.xy * flip, spot.dx.xy * flip, spot.dy.xy * flip, spot);
         wall.tilt = vec3(wall.tilt.x, wall.tilt.y, 0.0);
     }
-    return blend(out, wall, side);
+    let pick = clamp(0.5 + 3.0 * (side - 0.5) + 1.6 * (wall.height - out.height), 0.0, 1.0);
+    return blend(out, wall, pick);
 }
 
 // Part effective d'un sol : la frontière à 0,5 devient irrégulière et suit le relief.

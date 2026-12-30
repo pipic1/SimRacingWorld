@@ -33,6 +33,11 @@ fn source(material: MaterialId) -> Option<([&'static [u8]; 3], f32)> {
         MaterialId::Gravel => Some((scan!("gravel"), 0.7)),
         MaterialId::Dirt => Some((scan!("dirt"), 0.85)),
         MaterialId::Asphalt => Some((scan!("asphalt"), 0.6)),
+        MaterialId::DryStone => Some((scan!("dry_stone"), 0.8)),
+        MaterialId::RoofTile => Some((scan!("roof_tile"), 0.9)),
+        MaterialId::RoofSlate => Some((scan!("roof_slate"), 0.6)),
+        MaterialId::Plaster => Some((scan!("plaster"), 0.4)),
+        MaterialId::Bark => Some((scan!("bark"), 0.35)),
         _ => None,
     }
 }
@@ -95,7 +100,17 @@ mod tests {
 
     #[test]
     fn scans_keep_the_palette() {
-        for m in [MaterialId::Rock, MaterialId::Gravel, MaterialId::Dirt, MaterialId::Asphalt] {
+        for m in [
+            MaterialId::Rock,
+            MaterialId::Gravel,
+            MaterialId::Dirt,
+            MaterialId::Asphalt,
+            MaterialId::DryStone,
+            MaterialId::RoofTile,
+            MaterialId::RoofSlate,
+            MaterialId::Plaster,
+            MaterialId::Bark,
+        ] {
             let t = scanned(m, 256, 1).expect("matière scannée absente");
             assert_eq!(t.albedo.len(), 256 * 256 * 4);
             assert_eq!(t.normal.len(), t.orm.len());

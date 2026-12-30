@@ -207,7 +207,7 @@ fn asphalt(size: u32, seed: u64) -> Canvas {
         let broad = cloud(seed ^ 3, u, v, 4, 5);
         let worn = smoothstep(-0.25, 0.45, cloud(seed ^ 4, u, v, 6, 4));
         // Enrobé sombre : le clair des granulats suffit à le faire lire.
-        let gray = 0.21 + 0.025 * broad + 0.02 * worn;
+        let gray = 0.165 + 0.02 * broad + 0.02 * worn;
         let mut c = [gray, gray * 0.992, gray * 0.975];
         let tone = 0.86 + 0.28 * coarse.random(1);
         c = blend(shade(c, 0.86), shade(c, tone * 1.05), stone);

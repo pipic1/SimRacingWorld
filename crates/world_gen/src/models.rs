@@ -231,6 +231,46 @@ fn boulder(seed: u64, subdivisions: usize, squash: f32, blocky: bool) -> Parts {
     vec![(MaterialId::Rock, mesh)]
 }
 
+/// Tronc couché, cassé aux deux bouts, avec quelques moignons de branches.
+fn log(seed: u64, sides: u32) -> Parts {
+    let mut rng = Rng::new(seed);
+    let mut wood = MeshData::default();
+    let (half, r) = (rng.range(1.9, 2.8), rng.range(0.15, 0.21));
+    let pts: Vec<V3> = (0..5)
+        .map(|k| {
+            let x = lerp(-half, half, k as f32 / 4.0);
+            [x, r * 0.75 + rng.range(-0.03, 0.03), rng.range(-0.07, 0.07)]
+        })
+        .collect();
+    let radii: Vec<f32> = (0..5).map(|k| r * lerp(1.0, 0.68, k as f32 / 4.0)).collect();
+    let bark = [0.95, 0.92, 0.82];
+    crate::trees::tube(&mut wood, &pts, &radii, sides, |_| bark);
+    let cut = [1.9, 1.55, 1.1];
+    disc(&mut wood, pts[0], [-1.0, 0.0, 0.0], radii[0], sides as usize, cut);
+    disc(&mut wood, pts[4], [1.0, 0.0, 0.0], radii[4], sides as usize, cut);
+    if sides > 5 {
+        for _ in 0..6 {
+            let at = [rng.range(-half * 0.6, half * 0.9), r * 0.8, 0.0];
+            let a = rng.range(0.3, 2.8);
+            let tip = [rng.range(0.1, 0.3), a.sin() * 0.5, a.cos() * 0.5];
+            let end = add(at, scale(tip, rng.range(0.6, 1.4)));
+            crate::trees::tube(&mut wood, &[at, end], &[0.035, 0.012], 4, |_| bark);
+        }
+    }
+    vec![(MaterialId::Bark, wood)]
+}
+
+/// Souche évasée au pied.
+fn stump(seed: u64, sides: u32) -> Parts {
+    let mut rng = Rng::new(seed);
+    let mut wood = MeshData::default();
+    let (h, r) = (rng.range(0.3, 0.5), rng.range(0.2, 0.28));
+    let pts = [[0.0, -0.12, 0.0], [0.0, 0.1, 0.0], [0.0, h, 0.0]];
+    crate::trees::tube(&mut wood, &pts, &[r * 1.7, r * 1.15, r], sides, |_| [0.9, 0.88, 0.8]);
+    disc(&mut wood, pts[2], [0.0, 1.0, 0.0], r, sides as usize, [2.0, 1.6, 1.1]);
+    vec![(MaterialId::Bark, wood)]
+}
+
 /// Affleurement : gros blocs fracturés, serrés les uns contre les autres. L'axe X suit le
 /// talus ; `detail` va de 0 (lointain) à 3.
 fn outcrop(seed: u64, detail: usize) -> Parts {
@@ -369,6 +409,10 @@ pub fn library(span: f32) -> Vec<Model> {
             vec![(60.0, boulder(seed, 2, squash, false)), (260.0, boulder(seed, 1, squash, false))];
         out.push(model(name, lods, Some((0.52, 0.65)), 0.0));
     }
+    for (name, seed) in [("log_a", 380), ("log_b", 381)] {
+        out.push(model(name, vec![(35.0, log(seed, 9)), (110.0, log(seed, 5))], None, 0.0));
+    }
+    out.push(model("stump", vec![(35.0, stump(384, 11)), (90.0, stump(384, 5))], None, 0.0));
     // Affleurements des talus, plantés à mi-corps dans la pente.
     for (name, seed) in [("crag_a", 350), ("crag_b", 361), ("crag_c", 372)] {
         let lods =
