@@ -125,3 +125,13 @@ Les erreurs de shader n'apparaissent qu'au lancement, dans la console.
 ```powershell
 cargo run --release -p game_engine --locked -- --project examples\alpes.rallyproj --quality high
 ```
+
+## Après le plan
+
+- **Vue pilote** (`cockpit.rs`, `cockpit.sculta`, `cockpit_wheel.sculta`) : après toute retouche des
+  modèles ou de la caisse, relancer `cargo test -p game_engine bake_light -- --ignored`, qui regrave
+  la lumière dans `cockpit_light.bin`.
+- **Rétroviseur** : seconde caméra, en vue pilote seulement, une image sur deux, absente en qualité basse.
+- **Ciel visible** (`openness.rs`) : carte calculée au chargement, qui assombrit l'ambiance au sol.
+- **Vernis** (`clearcoat`) : à ne pas remettre sans contrôle, il délavait la livrée et le carbone.
+- **À mesurer sur une vraie carte graphique** : coût du rétroviseur, de la poussière et des cailloux.

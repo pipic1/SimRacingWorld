@@ -610,7 +610,11 @@ fn hull(closed: bool) -> Mesh {
         if end == 0 {
             cap.reverse();
         }
-        shape.grid(&cap, side_uv, |_, _| true);
+        // Dépliage tiré vers le milieu de la voiture : sans lui, une face plate lirait une
+        // seule colonne de la texture et se couvrirait de rayures.
+        let inward = if end == 0 { 0.55 } else { -0.55 };
+        let uv = |p: Vec3| side_uv(p + Vec3::Z * inward * (0.72 - p.x.abs()).max(0.0));
+        shape.grid(&cap, uv, |_, _| true);
     }
     shape.mirror();
     shape.build()
@@ -856,7 +860,7 @@ fn mud_image() -> Image {
         let grain = noise(z * 60.0, y * 60.0 + v * 9.0);
         let a = (film * (0.6 + grain)).max(low * (0.72 + 0.3 * grain)).max(drops * 0.75).min(0.95);
         let tone = 0.75 + 0.5 * grain;
-        data.extend([118.0, 92.0, 66.0].map(|c: f32| (c * tone).min(255.0) as u8));
+        data.extend([100.0, 83.0, 64.0].map(|c: f32| (c * tone).min(255.0) as u8));
         data.push((a * 255.0) as u8);
     }
     Image::new(
