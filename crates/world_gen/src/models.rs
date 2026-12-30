@@ -50,63 +50,84 @@ pub fn card(mesh: &mut MeshData, base: V3, right: V3, up: V3, n: V3, c: [V3; 2])
     mesh.push_fan(&[v(-0.5, 0.0), v(0.5, 0.0), v(0.5, 1.0), v(-0.5, 1.0)]);
 }
 
-/// Module de haie de 2 m : cœur opaque et rameaux débordants.
+/// Haie vive : volume bosselé d'une tranche à l'autre, hérissé de rameaux. Les deux bouts
+/// ont la même coupe, pour que les modules s'enchaînent.
 fn hedge(seed: u64, cards: usize) -> Parts {
     let mut rng = Rng::new(seed);
     let mut leaf = MeshData::default();
-    let (w, h) = (0.42, 1.35);
-    let dark = [0.4, 0.42, 0.4];
-    // Coupe trapézoïdale : flancs et dessus, pris au cœur dense de la texture.
-    let ring: [V2; 4] = [[w, -0.25], [w * 0.8, h], [-w * 0.8, h], [-w, -0.25]];
-    for i in 0..3 {
-        let (a, b) = (ring[i], ring[i + 1]);
-        let n = normalize([0.0, 0.35 + (b[0] - a[0]).abs(), (a[0] + b[0]) * 0.9]);
-        let v = |x: f32, p: V2, uv: V2| Vertex {
-            p: [x, p[1], p[0]],
-            n,
-            uv: SHRUB.uv(uv[0], uv[1]),
-            c: dark,
-        };
-        let height = (b[0] - a[0]).hypot(b[1] - a[1]) * 0.2;
-        for k in 0..3 {
-            // Motif en miroir d'un panneau à l'autre.
-            let (x0, x1) = (-1.05 + k as f32 * 0.7, -0.35 + k as f32 * 0.7);
-            let (u0, u1) = if k % 2 == 0 { (0.38, 0.62) } else { (0.62, 0.38) };
-            let (v0, v1) = (0.5 + height * 0.5, 0.5 - height * 0.5);
+    let slices: usize = if cards > 0 { 7 } else { 3 };
+    // Demi-largeur, hauteur et éclairement de chaque tranche.
+    let mut shapes: Vec<[f32; 3]> = (0..slices)
+        .map(|_| [rng.range(0.32, 0.52), rng.range(1.05, 1.6), rng.range(0.42, 0.66)])
+        .collect();
+    shapes.push(shapes[0]);
+    let ring = |[w, h, _]: [f32; 3]| -> [V2; 7] {
+        [
+            [w * 0.85, -0.25],
+            [w * 1.12, h * 0.42],
+            [w * 0.8, h * 0.85],
+            [w * 0.1, h],
+            [-w * 0.75, h * 0.88],
+            [-w * 1.1, h * 0.46],
+            [-w * 0.85, -0.25],
+        ]
+    };
+    for k in 0..slices {
+        let x = |k: usize| -1.05 + 2.1 * k as f32 / slices as f32;
+        let (near, far) = (ring(shapes[k]), ring(shapes[k + 1]));
+        let (u0, u1) = if k % 2 == 0 { (0.38, 0.62) } else { (0.62, 0.38) };
+        for i in 0..6 {
+            let n = |r: &[V2; 7]| {
+                let (a, b) = (r[i], r[i + 1]);
+                normalize([0.0, 0.3 + (b[0] - a[0]).abs(), (a[0] + b[0]) * 0.9])
+            };
+            let v = |end: usize, r: &[V2; 7], j: usize, u: f32| Vertex {
+                p: [x(end), r[j][1], r[j][0]],
+                n: n(r),
+                uv: SHRUB.uv(u, 0.62 - 0.12 * r[j][1]),
+                // Le pied reste dans l'ombre.
+                c: {
+                    let low = 0.6 + 0.4 * (r[j][1] / 0.8).clamp(0.0, 1.0);
+                    [shapes[end % slices][2] * low; 3]
+                },
+            };
             leaf.push_fan(&[
-                v(x0, a, [u0, v0]),
-                v(x1, a, [u1, v0]),
-                v(x1, b, [u1, v1]),
-                v(x0, b, [u0, v1]),
+                v(k, &near, i, u0),
+                v(k + 1, &far, i, u1),
+                v(k + 1, &far, i + 1, u1),
+                v(k, &near, i + 1, u0),
             ]);
         }
     }
     for k in 0..cards {
-        let x = lerp(-0.95, 0.95, (k as f32 + 0.5) / cards as f32) + rng.range(-0.1, 0.1);
-        let place = k % 3;
-        let size = rng.range(0.85, 1.25);
-        let spin = rng.range(-0.5, 0.5);
+        let x = lerp(-0.98, 0.98, (k as f32 + 0.5) / cards as f32) + rng.range(-0.12, 0.12);
+        let [w, h, _] = shapes[((x + 1.05) / 2.1 * slices as f32) as usize % slices];
+        // Flancs, dessus, puis quelques pousses qui dépassent de la silhouette.
+        let place = k % 4;
+        let size = if place == 3 { rng.range(0.45, 0.75) } else { rng.range(0.7, 1.15) };
+        let spin = rng.range(-0.6, 0.6);
         let (p, n) = match place {
-            0 => ([x, rng.range(0.35, 0.95), w], [0.0, 0.35, 1.0]),
-            1 => ([x, rng.range(0.35, 0.95), -w], [0.0, 0.35, -1.0]),
-            _ => ([x, h - 0.05, rng.range(-0.15, 0.15)], [0.0, 1.0, 0.0]),
+            0 => ([x, rng.range(0.3, h * 0.85), w], [0.0, 0.35, 1.0]),
+            1 => ([x, rng.range(0.3, h * 0.85), -w], [0.0, 0.35, -1.0]),
+            2 => ([x, h - 0.1, rng.range(-0.2, 0.2)], [0.0, 1.0, 0.0]),
+            _ => ([x, h + rng.range(0.0, 0.22), rng.range(-0.25, 0.25)], [0.0, 0.8, 0.6]),
         };
         let n = normalize(n);
-        let right = [spin.cos(), spin.sin(), 0.25 * spin];
-        let up = if place == 2 {
-            [spin * 0.3, 0.9, rng.range(-0.5, 0.5)]
+        let right = [spin.cos(), spin.sin(), 0.35 * spin];
+        let up = if place >= 2 {
+            [spin * 0.5, 0.9, rng.range(-0.6, 0.6)]
         } else {
-            [-spin.sin(), spin.cos(), -n[2] * 0.22]
+            [-spin.sin(), spin.cos(), n[2] * rng.range(0.1, 0.45)]
         };
         let base = sub(p, scale(up, size * 0.5));
-        let k = rng.range(0.85, 1.12);
+        let k = rng.range(0.75, 1.2);
         card(
             &mut leaf,
             base,
             scale(right, size),
             scale(up, size),
             n,
-            [[0.62 * k; 3], [1.02 * k; 3]],
+            [[0.55 * k; 3], [1.08 * k; 3]],
         );
     }
     vec![(MaterialId::Leaves, leaf)]
@@ -291,7 +312,7 @@ pub fn library(span: f32) -> Vec<Model> {
     let lods = vec![(30.0, trees::fern(320, 7, 0.85)), (75.0, trees::fern(320, 4, 0.9))];
     out.push(model("fern", lods, None, 1.0));
     for (name, seed) in [("hedge_a", 320), ("hedge_b", 321)] {
-        let lods = vec![(45.0, hedge(seed, 14)), (130.0, hedge(seed, 6)), (450.0, hedge(seed, 0))];
+        let lods = vec![(45.0, hedge(seed, 28)), (130.0, hedge(seed, 10)), (450.0, hedge(seed, 0))];
         out.push(model(name, lods, None, 0.75));
     }
     for (name, seed, squash) in [("rock_a", 330, 0.8), ("rock_b", 331, 1.05)] {
