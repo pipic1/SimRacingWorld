@@ -269,6 +269,7 @@ fn build(
         far.is_some_and(|l| l.parts.iter().all(|p| p.0 == MaterialId::TreeFar))
     };
     let mut groups: Vec<Vec<(usize, Instance)>> = Vec::new();
+    let mut grass: Vec<(usize, Instance)> = Vec::new();
     let mut woods: HashMap<[i32; 2], usize> = HashMap::default();
     for batch in &world.batches {
         let list = batch.instances.iter().map(|i| (batch.archetype, *i));
@@ -279,14 +280,17 @@ fn build(
                 groups.len() - 1
             });
             groups[slot].extend(list);
+        } else if is_grass(&world.archetypes[batch.archetype].lods) {
+            grass.extend(list);
         } else {
             groups.push(list.collect());
         }
     }
-    let cells = groups
+    let mut cells: Vec<Cell> = groups
         .par_iter()
         .flat_map_iter(|instances| split_cells(&lods_of, reach, instances, detailed))
         .collect();
+    cells.extend(grass_cells(&world.archetypes, reach, &grass));
 
     let mut ground_textures = None;
     let textures = (*texture_seed != Some(project.seed)).then(|| {
@@ -456,6 +460,64 @@ fn airlight(source: &Backdrop, eye: Vec3, air: &Air) -> Image {
     image
 }
 
+fn is_grass(lods: &[world_gen::ArchetypeLod]) -> bool {
+    lods.first().is_some_and(|l| l.parts.iter().all(|p| p.0 == MaterialId::GrassBlades))
+}
+
+/// Paliers de l'herbe : distance d'effacement et maille des cases (m).
+const GRASS: [(f32, f32); 3] = [(42.0, 32.0), (75.0, 32.0), (130.0, 64.0)];
+
+/// Palier d'une touffe. La prairie s'éclaircit avec la distance au lieu de s'arrêter net : une
+/// touffe basse sur deux s'efface la première, les nappes portent plus loin.
+fn grass_tier(low: bool, draw: f32) -> usize {
+    let [first, second] = if low { [0.52, 0.86] } else { [0.20, 0.55] };
+    usize::from(draw > first) + usize::from(draw > second)
+}
+
+/// Herbes fusionnées par case et par palier, toutes espèces ensemble. Leur niveau fin ne coûte
+/// que quelques triangles : il sert à toute distance.
+fn grass_cells(
+    archetypes: &[world_gen::Archetype],
+    reach: f32,
+    instances: &[(usize, Instance)],
+) -> Vec<Cell> {
+    let mut groups: HashMap<(usize, i32, i32), Vec<(usize, Instance)>> = HashMap::default();
+    for (model, i) in instances {
+        let low = archetypes[*model].lods.last().is_some_and(|l| l.max_distance < 100.0);
+        // Tirage propre à chaque touffe, stable d'un chargement à l'autre.
+        let tier = grass_tier(low, (i.yaw * 97.31).fract().abs());
+        let size = GRASS[tier].1;
+        let key = (tier, (i.pos[0] / size).floor() as i32, (i.pos[2] / size).floor() as i32);
+        // Celles qui restent seules au loin s'étoffent un peu.
+        let scale = i.scale * [1.0, 1.05, 1.2][tier];
+        groups.entry(key).or_default().push((*model, Instance { scale, ..*i }));
+    }
+    let groups: Vec<_> = groups.into_iter().collect();
+    groups
+        .into_par_iter()
+        .map(|((tier, ..), instances)| {
+            let sum: Vec3 = instances.iter().map(|(_, i)| Vec3::from(i.pos)).sum();
+            let center = sum / instances.len() as f32;
+            let from = |i: &Instance| Vec3::from(i.pos).distance(center);
+            let spread = instances.iter().map(|(_, i)| from(i)).fold(0.0, f32::max);
+            let mut data = MeshData::default();
+            for (model, i) in &instances {
+                for (_, part) in archetypes[*model].lods.iter().take(1).flat_map(|l| &l.parts) {
+                    assets::merge_instance(&mut data, part, i, center);
+                }
+            }
+            let (mesh, aabb) = assets::mesh(&data, false);
+            Cell {
+                center,
+                near: 0.0,
+                far: GRASS[tier].0 * reach + 0.5 * spread,
+                merged: vec![(MaterialId::GrassBlades, mesh, aabb)],
+                instances: Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// Découpe les instances en cases d'autant plus petites qu'elles s'effacent près de la
 /// caméra : une touffe d'herbe visible à 60 m ne doit pas entraîner 128 m de prairie.
 ///
@@ -468,12 +530,8 @@ fn split_cells<'a>(
     tangents: bool,
 ) -> Vec<Cell> {
     let Some(lods) = instances.first().map(|i| lods_of(i.0)) else { return Vec::new() };
-    let (Some(first), Some(last)) = (lods.first(), lods.last()) else { return Vec::new() };
+    let Some(last) = lods.last() else { return Vec::new() };
     let far = last.max_distance * reach;
-    // Les touffes d'herbe sont trop nombreuses pour être des entités, et leur niveau fin
-    // ne coûte que quelques triangles : toujours fusionnées, sans second niveau.
-    let grass = first.parts.iter().all(|p| p.0 == MaterialId::GrassBlades);
-    let lods = if grass { &lods[..1] } else { lods };
     let size = if far < 200.0 { 32.0 } else { 64.0 };
     let mut groups: HashMap<(i32, i32), Vec<(usize, Instance)>> = HashMap::default();
     for (model, i) in instances {
@@ -498,9 +556,7 @@ fn split_cells<'a>(
             let mut parts: Vec<(MaterialId, MeshData)> = Vec::new();
             for (model, i) in &instances {
                 let lods = lods_of(*model);
-                let Some(shown) = (if grass { lods.first() } else { lods.last() }) else {
-                    continue;
-                };
+                let Some(shown) = lods.last() else { continue };
                 for (id, data) in &shown.parts {
                     let slot = parts.iter().position(|p| p.0 == *id).unwrap_or_else(|| {
                         parts.push((*id, MeshData::default()));

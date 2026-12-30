@@ -65,7 +65,7 @@ impl Barriers<'_, '_> {
         }
     }
 
-    fn clear_runs(&self, line: &[V2]) -> Vec<Vec<Post>> {
+    pub fn clear_runs(&self, line: &[V2]) -> Vec<Vec<Post>> {
         let mut out = vec![Vec::new()];
         for p in line {
             let free = self.site.main_outside(*p) > 0.35
@@ -369,8 +369,25 @@ impl Barriers<'_, '_> {
         self.collide(run, 1.5, 0.45, 0.75);
     }
 
+    /// Haie de jardin, taillée : plus basse et sans arbuste échappé.
+    pub fn clipped(&mut self, run: &[Post]) {
+        for w in run.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let p = [(a.p[0] + b.p[0]) * 0.5, (a.p[1] + b.p[1]) * 0.5];
+            let v = |k: u64| hash2(k, (p[0] * 8.0) as i32, (p[1] * 8.0) as i32);
+            let flip = if v(92) > 0.5 { std::f32::consts::PI } else { 0.0 };
+            self.plants.push(Placement {
+                model: ["hedge_a", "hedge_b", "hedge_c", "hedge_d"][(v(91) * 4.0) as usize % 4],
+                pos: [p[0], (a.y + b.y) * 0.5 - 0.08, p[1]],
+                yaw: (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]) + flip,
+                scale: (dist2(a.p, b.p) / 2.0).max(0.88) * lerp(0.98, 1.06, v(93)),
+            });
+        }
+        self.collide(run, 1.4, 0.45, 0.75);
+    }
+
     /// Clôture métallique légère (poteaux + deux lisses horizontales).
-    fn fence(&mut self, run: &[Post], height: f32) {
+    pub fn fence(&mut self, run: &[Post], height: f32) {
         let h = height.clamp(0.8, 2.5);
         for w in run.windows(2) {
             let (a, b) = (w[0], w[1]);

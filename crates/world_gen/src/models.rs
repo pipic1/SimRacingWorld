@@ -392,13 +392,21 @@ pub fn library(span: f32) -> Vec<Model> {
     // Teintes proches du sol de prairie : la touffe en sort sans s'y découper.
     let dry = [1.2, 1.08, 1.3];
     for (name, seed, cards, size, tile, tint) in [
-        ("grass_a", 310, 4, [1.15, 0.38], foliage::MEADOW, [1.2, 1.08, 1.35]),
-        ("grass_b", 311, 4, [1.2, 0.55], foliage::TALL, dry),
-        ("grass_c", 312, 5, [1.4, 0.85], foliage::TALL, [1.12, 1.04, 1.25]),
-        ("grass_d", 313, 4, [0.75, 0.58], foliage::WEEDS, [0.95, 0.95, 0.9]),
+        ("grass_a", 310, 4, [0.70, 0.21], foliage::MEADOW, [1.2, 1.08, 1.35]),
+        ("grass_b", 311, 4, [0.70, 0.30], foliage::TALL, dry),
+        ("grass_c", 312, 5, [0.78, 0.44], foliage::TALL, [1.12, 1.04, 1.25]),
+        ("grass_d", 313, 4, [0.46, 0.32], foliage::WEEDS, [0.95, 0.95, 0.9]),
     ] {
         let tuft = |n| trees::tuft(seed, n, size, tile, tint);
         out.push(model(name, vec![(30.0, tuft(cards)), (75.0, tuft(2))], None, 1.0));
+    }
+    // Larges nappes d'herbe des prés, au-delà des bas-côtés : peu de triangles, vues de loin.
+    for (name, seed, size, tile, tint) in [
+        ("grass_e", 314, [1.5, 0.36], foliage::TALL, dry),
+        ("grass_f", 315, [1.7, 0.24], foliage::MEADOW, [1.2, 1.08, 1.35]),
+    ] {
+        let clump = |n| trees::tuft(seed, n, size, tile, tint);
+        out.push(model(name, vec![(40.0, clump(4)), (110.0, clump(2))], None, 1.0));
     }
     let lods = vec![(30.0, trees::fern(320, 7, 0.85)), (75.0, trees::fern(320, 4, 0.9))];
     out.push(model("fern", lods, None, 1.0));

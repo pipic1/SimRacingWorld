@@ -155,6 +155,10 @@ cargo run --release -p game_engine --locked -- --project examples\alpes.rallypro
 - **Affichage** (`display.rs`, page « Affichage ») : plein écran (F11), synchro, luminosité, champ de
   vision, qualité Ultra (ombres 4096 jusqu'à 420 m, détails 1,6 fois plus loin). Pas de sortie HDR
   vers l'écran : Bevy 0.20 ne crée que des surfaces sRGB.
+- **Jardins** (`gardens.rs`) : parcelle autour de chaque maison (haie taillée, muret ou grillage,
+  portail côté route), arbres, massifs, fleurs.
+- **Densité** : `flora.rs::thinning` raréfie prés et sous-bois jusqu'à 115 m sans coupure ;
+  `loading.rs::GRASS` efface l'herbe par paliers (42, 75, 130 m).
 - **Essences** (`flora.rs`) : feuillus ou conifères selon `leaf_type` d'OpenStreetMap ; la photo ne
   tranche que pour les bois sans précision.
 - **Forêts** (`flora.rs`) : lisières basses et fournies, fûts élancés au cœur, étage bas d'aubépines,

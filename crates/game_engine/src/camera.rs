@@ -324,9 +324,7 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
     let high = quality >= Quality::High;
     let ultra = quality == Quality::Ultra;
     if settings.occlusion {
-        let quality_level = if ultra {
-            ScreenSpaceAmbientOcclusionQualityLevel::Ultra
-        } else if high {
+        let quality_level = if high {
             ScreenSpaceAmbientOcclusionQualityLevel::High
         } else {
             ScreenSpaceAmbientOcclusionQualityLevel::Medium
@@ -340,7 +338,7 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         // Pas d'ambiance : Bevy la compte à rebours, la plus forte sur ce qui touche l'objectif,
         // et tout l'habitacle passait au gris.
         camera.insert(VolumetricFog {
-            step_count: if ultra { 96 } else { 48 },
+            step_count: if ultra { 64 } else { 48 },
             ambient_intensity: 0.0,
             ..default()
         });

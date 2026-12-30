@@ -14,8 +14,9 @@ use track_core::{LeafKind, PropKind, SurfaceType, TrackProject};
 
 /// Arbres au plus dans un monde.
 const MAX_TREES: usize = 60_000;
-const MAX_TUFTS: f32 = 140_000.0;
+const MAX_TUFTS: f32 = 200_000.0;
 const MAX_STONES: f32 = 90_000.0;
+const MAX_CLUMPS: f32 = 90_000.0;
 const CELL: f32 = CHUNK_SIZE / 26.0;
 /// Distance à la spéciale au-delà de laquelle le décor n'a plus de collision.
 const COLLIDER_REACH: f32 = 120.0;
@@ -222,7 +223,12 @@ fn scatter(
             }
         };
         let in_residential = residential.iter().any(|m| m.near(p, 0.0) && m.sdf(p) < 0.0);
-        let chance = if in_residential && forest.is_none() { chance * 0.08 } else { chance };
+        // Un village sans photo reste dégagé ; sur la photo, les arbres des jardins sont les vrais.
+        let chance = if in_residential && forest.is_none() && seen.is_none() {
+            chance * 0.08
+        } else {
+            chance
+        };
         let undergrowth = 0.22
             * biome.undergrowth_density
             * if chance > 0.2 { 1.0 } else { 0.12 }
@@ -346,7 +352,7 @@ fn understory(
     out: &mut Vec<Candidate>,
 ) {
     const STEP: f32 = 3.2;
-    const REACH: f32 = 48.0;
+    const REACH: f32 = 115.0;
     let biome = &site.relief.project.biome;
     let n = (CHUNK_SIZE / STEP) as usize;
     let mut rng = Rng::new(
@@ -360,12 +366,12 @@ fn understory(
         ];
         let (what, size, turn, keep) = (rng.unit(), rng.unit(), rng.range(0.0, TAU), rng.unit());
         let d = line.iter().map(|q| crate::geom::dist2(p, *q)).fold(f32::MAX, f32::min);
-        if d > REACH + 14.0 {
+        // De moins en moins fourni en s'éloignant de la route, sans limite visible.
+        if d > REACH || keep > thinning(d) {
             continue;
         }
         let gap = site.main_outside(p);
-        // Moins fourni en s'éloignant de la route.
-        if !(1.6..REACH).contains(&gap) || keep > 1.0 - 0.6 * smoothstep(15.0, REACH, gap) {
+        if gap < 1.6 {
             continue;
         }
         let inside = |areas: &[Polygon]| areas.iter().any(|a| a.near(p, 1.0) && a.sdf(p) < 1.0);
@@ -413,13 +419,25 @@ fn understory(
                 _ => ("log_b", 0.8 + 0.5 * size),
             }
         } else {
-            // Pierres affleurantes, groupées par taches dans les prés.
+            // Pierres affleurantes et buissons, groupés par taches dans les prés.
             let seed = site.relief.project.seed;
             let patch = fbm(seed ^ 0x57E, p[0] / 26.0, p[1] / 26.0, 0, 2);
-            if what > 0.10 * smoothstep(0.05, 0.35, patch) + 0.004 {
-                continue;
+            let scrub = fbm(seed ^ 0x5C2B, p[0] / 34.0, p[1] / 34.0, 0, 2);
+            let stones = 0.10 * smoothstep(0.05, 0.35, patch) + 0.004;
+            let bushes = biome.undergrowth_density
+                * (0.30 * smoothstep(0.02, 0.34, scrub) + 0.022)
+                * smoothstep(climate.timber_line() + 250.0, climate.timber_line(), g.height);
+            match what {
+                v if v < stones => (if size < 0.5 { "rock_a" } else { "rock_b" }, 0.8 * block),
+                v if v < stones + bushes => match (v - stones) / bushes {
+                    v if low && v < 0.22 => ("hawthorn", 0.35 + 0.45 * size),
+                    v if low && v < 0.36 => ("hazel", 0.35 + 0.4 * size),
+                    v if v < 0.62 => ("bush_a", 0.45 + 0.7 * size),
+                    v if v < 0.84 => ("bush_b", 0.5 + 0.7 * size),
+                    _ => ("bush_c", 0.4 + 0.5 * size),
+                },
+                _ => continue,
             }
-            (if size < 0.5 { "rock_a" } else { "rock_b" }, 0.8 * block)
         };
         if model.starts_with("log") && gap < 5.0 {
             continue;
@@ -435,6 +453,105 @@ fn understory(
             draw: rng.unit(),
         });
     }
+}
+
+/// Part du décor gardée à cette distance de la spéciale (m) : tout au bord, la moitié vers 35 m,
+/// un dixième vers 100 m.
+fn thinning(d: f32) -> f32 {
+    let far = (d - 8.0).max(0.0) / 28.0;
+    1.0 / (1.0 + far * far)
+}
+
+/// Nappes d'herbe des prés et des clairières, dans le prolongement des bas-côtés.
+pub fn meadows(site: &Site, cover: &LandCover) -> Vec<Placement> {
+    const GRID: f32 = 1.9;
+    const NEAR: f32 = 9.0;
+    const FAR: f32 = 110.0;
+    let relief = site.relief;
+    let seed = relief.project.seed;
+    let lush = relief.project.biome.undergrowth_density;
+    if lush <= 0.0 {
+        return Vec::new();
+    }
+    let climate = Climate::new(relief.project);
+    let line = relief.main.outline(12.0);
+    let length = 12.0 * line.len() as f32;
+    // Environ 13 nappes par mètre de route ; une longue spéciale s'éclaircit partout pareil.
+    let thin = (0.55 + 0.45 * lush) * (MAX_CLUMPS / (13.0 * length)).min(1.0);
+    let r = (FAR / CHUNK_SIZE).ceil() as i32;
+    let mut chunks: BTreeMap<(i32, i32), ()> = BTreeMap::new();
+    for p in &line {
+        let (cx, cz) = chunk_of(p[0], p[1]);
+        (cz - r..=cz + r).for_each(|z| {
+            (cx - r..=cx + r).for_each(|x| {
+                chunks.insert((x, z), ());
+            });
+        });
+    }
+    let chunks: Vec<_> = chunks.into_keys().collect();
+    let found: Vec<Vec<Placement>> = chunks
+        .par_iter()
+        .map(|&(cx, cz)| {
+            let min = [cx as f32 * CHUNK_SIZE, cz as f32 * CHUNK_SIZE];
+            let mid = [min[0] + 0.5 * CHUNK_SIZE, min[1] + 0.5 * CHUNK_SIZE];
+            let line: Vec<V2> = line
+                .iter()
+                .copied()
+                .filter(|q| crate::geom::dist2(*q, mid) < FAR + 0.75 * CHUNK_SIZE)
+                .collect();
+            let bare: Vec<&Polygon> = [&cover.fields, &cover.parkings, &cover.residential]
+                .into_iter()
+                .flat_map(|areas| nearby(areas, min, 2.0))
+                .collect();
+            let forests = nearby(&cover.forests, min, 0.0);
+            let mut rng =
+                Rng::new(mix(seed ^ 0x3EAD) ^ mix((cx as u32 as u64) << 32 | cz as u32 as u64));
+            let mut out = Vec::new();
+            let n = (CHUNK_SIZE / GRID) as usize;
+            for k in 0..n * n {
+                let p = [
+                    min[0] + ((k % n) as f32 + rng.unit()) * GRID,
+                    min[1] + ((k / n) as f32 + rng.unit()) * GRID,
+                ];
+                let (keep, what, size, yaw) =
+                    (rng.unit(), rng.unit(), rng.unit(), rng.range(0.0, TAU));
+                let d = line.iter().map(|q| crate::geom::dist2(p, *q)).fold(f32::MAX, f32::min);
+                // Par plaques : un pré n'est pas uniforme.
+                let patch = 0.7 + 1.2 * fbm(seed ^ 0x6A5, p[0] / 19.0, p[1] / 19.0, 0, 2);
+                if !(NEAR..FAR).contains(&d) || keep > thinning(d) * thin * patch {
+                    continue;
+                }
+                let Some(g) = site.ground.terrain(p[0], p[1]) else { continue };
+                let up = g.normal[1].max(0.05);
+                let slope = [-g.normal[0] / up, -g.normal[2] / up];
+                if g.surface != SurfaceType::Grass
+                    || g.normal[1] < 0.72
+                    || g.height > climate.snow_line - 100.0
+                    || site.main_outside(p) < 5.0
+                    || site.road_outside(p) < 1.6
+                    || site.building(p) < 6.0
+                    || site.stream(p) < 0.8
+                    || site.barrier(p) < 0.6
+                    || bare.iter().any(|a| a.near(p, 1.5) && a.sdf(p) < 1.5)
+                    || cover.crop(p, g.height, slope).is_some()
+                {
+                    continue;
+                }
+                // Sous les arbres, l'herbe manque de lumière.
+                let shaded = forests.iter().any(|f| f.near(p, 0.0) && f.sdf(p) < 0.0)
+                    || cover.woods(&climate, p, g.height, slope, GRID) > 0.5;
+                if shaded && what < 0.75 {
+                    continue;
+                }
+                let model = if size < 0.6 { "grass_e" } else { "grass_f" };
+                // Fines près du pilote, plus larges au loin, où elles sont rares.
+                let scale = (0.6 + 0.55 * rng.unit()) * (1.0 + 0.7 * smoothstep(20.0, 80.0, d));
+                out.push(Placement { model, pos: [p[0], g.height, p[1]], yaw, scale });
+            }
+            out
+        })
+        .collect();
+    found.into_iter().flatten().collect()
 }
 
 /// Ramène un tirage retenu sous `limit` à l'intervalle entier.
@@ -456,7 +573,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
         d if d > 0.0 => 0.42 + 0.58 * d,
         _ => 0.0,
     };
-    let tufts = (lush * 19.0).min(MAX_TUFTS / (2.0 * nodes as f32));
+    let tufts = (lush * 32.0).min(MAX_TUFTS / (2.0 * nodes as f32));
     let mountain = path.nodes.iter().map(|n| n.pos[1]).fold(f32::MIN, f32::max) > 850.0;
     let climate = Climate::new(project);
     let mut last_post = [f32::MIN; 2];
@@ -501,7 +618,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     && (ground.surface != SurfaceType::Grass
                             || cover.parkings.iter().any(|r| r.near(p, 1.0) && r.sdf(p) < 0.5)
                             // En village, des touffes éparses seulement.
-                            || (hash2(0x71F7, (p[0] * 8.0) as i32, (p[1] * 8.0) as i32) > 0.45
+                            || (model != "grass_a" && hash2(0x71F7, (p[0] * 8.0) as i32, (p[1] * 8.0) as i32) > 0.45
                                 && cover.residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0)))
                 {
                     return None;
@@ -567,12 +684,20 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 let (l, yaw) = (edge + rng.range(1.2, 6.0), rng.range(0.0, TAU));
                 put(model, l, 0.0, yaw, rng.range(0.5, 1.5), 0.6);
             }
-            // Détail dense contre la route, clairsemé au-delà de 6 m, rien après 15 m.
+            // Détail dense contre la route ; `meadows` et `understory` prennent la suite.
             // Herbe serrée qui mord sur la lisière.
             for _ in 0..3 {
                 if rng.unit() < lush * thin {
                     let (l, along) = (node.half + rng.range(0.22, 1.4), rng.range(0.0, 2.0));
-                    put("grass_a", l, along, rng.range(0.0, TAU), rng.range(0.35, 0.7), 0.0);
+                    put("grass_a", l, along, rng.range(0.0, TAU), rng.range(0.6, 1.0), 0.0);
+                }
+            }
+            // Tapis d'herbe rase entre les touffes, de plus en plus lâche vers le pré.
+            for _ in 0..14 {
+                if rng.unit() < lush * thin {
+                    let l = node.half + 0.5 + 10.0 * rng.unit().powf(1.4);
+                    let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
+                    put("grass_a", l, along, yaw, rng.range(0.7, 1.35), 0.0);
                 }
             }
             // L'herbe gagne sur l'accotement, de plus en plus haute vers l'extérieur.

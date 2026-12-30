@@ -14,6 +14,7 @@ mod barriers;
 mod buildings;
 mod flora;
 mod foliage;
+mod gardens;
 mod geom;
 pub mod glb;
 mod ground;
@@ -163,6 +164,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     };
     barriers.mapped(&map.hedges, &map.walls, &cover.residential);
     barriers.mapped_fences(&map.fences);
+    gardens::build(&mut barriers, &usable_buildings, &map);
     barriers.roadside(&relief, cover, &towns[0]);
     parcels::build(&mut barriers, &relief, &map);
     items.extend(roadside::mapped_furniture(&mut site, &map));
@@ -207,6 +209,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
 
     let trees = flora::trees(&site, &map.cover, &map.leaves, &map.trees);
     items.extend(trees);
+    items.extend(flora::meadows(&site, &map.cover));
     items.extend(flora::verges(&site, &map.cover, &towns[0]));
     let mut placed = flora::props(project, &world);
     // Une arche posée à la main au même endroit que celle du chrono ferait doublon.

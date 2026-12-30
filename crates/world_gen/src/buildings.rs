@@ -14,15 +14,22 @@ const TIMBER: V3 = [0.98, 0.66, 0.42];
 const STONE: V3 = [0.98, 0.95, 0.88];
 
 /// Emprise rectangulaire orientée : centre, axe long, demi-dimensions.
-struct Rect {
-    center: V2,
-    axis: V2,
-    half: V2,
+pub struct Rect {
+    pub center: V2,
+    pub axis: V2,
+    pub half: V2,
 }
 
 impl Rect {
     /// Plus petit rectangle aligné sur un côté, si le contour le remplit presque.
-    fn fit(poly: &Polygon) -> Option<Self> {
+    pub fn fit(poly: &Polygon) -> Option<Self> {
+        let rect = Self::around(poly);
+        let area = 4.0 * rect.half[0] * rect.half[1];
+        (poly.signed_area().abs() > 0.9 * area).then_some(rect)
+    }
+
+    /// Plus petit rectangle aligné sur un côté du contour.
+    pub fn around(poly: &Polygon) -> Self {
         let mut best: Option<(f32, Self)> = None;
         for (a, b) in poly.edges() {
             let l = dist2(a, b);
@@ -48,10 +55,10 @@ impl Rect {
                 best = Some((area, rect));
             }
         }
-        best.filter(|(area, _)| poly.signed_area().abs() > 0.9 * area).map(|b| b.1)
+        best.expect("un contour a des côtés").1
     }
 
-    fn at(&self, u: f32, v: f32) -> V2 {
+    pub fn at(&self, u: f32, v: f32) -> V2 {
         let a = self.axis;
         [self.center[0] + a[0] * u - a[1] * v, self.center[1] + a[1] * u + a[0] * v]
     }
