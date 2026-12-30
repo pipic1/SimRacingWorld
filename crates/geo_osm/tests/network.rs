@@ -99,6 +99,7 @@ impl Fixture {
             open_elevation: format!("{url}/lookup"),
             ign_elevation: String::new(),
             ign_ortho: String::new(),
+            ign_features: String::new(),
             world_ortho: String::new(),
         };
         Self(cfg)

@@ -7,6 +7,7 @@ mod cache;
 mod config;
 pub mod elevation;
 mod geom;
+pub mod hedges;
 mod http;
 pub mod imagery;
 pub mod overpass;

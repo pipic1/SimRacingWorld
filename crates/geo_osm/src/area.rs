@@ -1,4 +1,4 @@
-use crate::{Config, GeoError, OSM_ATTRIBUTION, Rect, elevation, imagery, overpass};
+use crate::{Config, GeoError, OSM_ATTRIBUTION, Rect, elevation, hedges, imagery, overpass};
 use track_core::{AerialImagery, MapFeature, Panorama, TerrainGrid, TrackProject};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +36,7 @@ pub struct AreaData {
     pub imagery: Option<AerialImagery>,
     pub imagery_attribution: Option<String>,
     pub features: Option<Vec<MapFeature>>,
+    pub hedges_attribution: Option<String>,
     pub warnings: Vec<String>,
 }
 
@@ -66,6 +67,8 @@ impl AreaData {
                 .attributions
                 .retain(|a| !a.contains("OpenStreetMap contributors") && !a.contains("fictifs"));
             attributions.push(OSM_ATTRIBUTION.to_owned());
+            project.attributions.retain(|a| !a.starts_with("Haies"));
+            attributions.extend(self.hedges_attribution);
         }
         project.attributions.extend(attributions);
     }
@@ -127,7 +130,18 @@ pub fn download_area(
 
     step(Stage::Osm, 0.75);
     match overpass::fetch_features(cfg, project) {
-        Ok(features) => data.features = Some(features),
+        Ok(mut features) => {
+            // Un complément : son absence ne prive pas du reste.
+            match hedges::fetch(cfg, project) {
+                Ok(found) => {
+                    if hedges::merge(project, &mut features, found) > 0 {
+                        data.hedges_attribution = Some(hedges::ATTRIBUTION.to_owned());
+                    }
+                }
+                Err(e) => data.warnings.push(format!("Haies IGN indisponibles : {e}")),
+            }
+            data.features = Some(features);
+        }
         Err(e) if failure.is_some() => return Err(e),
         Err(e) => data.warnings.push(format!("Données OpenStreetMap indisponibles : {e}")),
     }

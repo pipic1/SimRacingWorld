@@ -26,6 +26,8 @@ pub struct Endpoints {
     pub ign_elevation: String,
     /// Tuiles orthophoto IGN BD ORTHO (France). Vide = désactivé.
     pub ign_ortho: String,
+    /// Service WFS de l'IGN (haies de la BD TOPO). Vide = désactivé.
+    pub ign_features: String,
     /// Tuiles satellite mondiales (repli hors France). Vide = désactivé.
     pub world_ortho: String,
 }
@@ -44,6 +46,7 @@ impl Default for Endpoints {
             open_elevation: "https://api.open-elevation.com/api/v1/lookup".into(),
             ign_elevation: "https://data.geopf.fr/wms-r".into(),
             ign_ortho: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}".into(),
+            ign_features: "https://data.geopf.fr/wfs/ows".into(),
             world_ortho: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}".into(),
         }
     }

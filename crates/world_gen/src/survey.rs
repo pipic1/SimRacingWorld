@@ -81,6 +81,7 @@ fn read(colors: &[V3], width: usize, cell: f32) -> Vec<[f32; 4]> {
         })
         .collect();
     let (near, around) = (blur(&stats, width, radius(1.5)), blur(&stats, width, radius(5.0)));
+    let tones = blur(colors, width, radius(5.0));
     let mut sorted: Vec<f32> = near.iter().step_by(5).map(|s| s[0]).collect();
     sorted.sort_by(f32::total_cmp);
     // Clarté du terrain ouvert. Bornée : une photo toute boisée n'en contient pas.
@@ -88,7 +89,8 @@ fn read(colors: &[V3], width: usize, cell: f32) -> Vec<[f32; 4]> {
     let raw: Vec<V3> = near
         .iter()
         .zip(&around)
-        .map(|(n, a)| {
+        .enumerate()
+        .map(|(k, (n, a))| {
             let (l, wide) = (n[0].max(1e-4), a[0].max(1e-4));
             let red = n[2] / l;
             let grain = (a[1] - a[0] * a[0]).max(0.0).sqrt() / wide;
@@ -96,7 +98,11 @@ fn read(colors: &[V3], width: usize, cell: f32) -> Vec<[f32; 4]> {
             // Dans un bois, les cimes éclairées restent entourées d'ombres.
             let mass = smoothstep(0.75, 0.5, wide / open) * smoothstep(0.12, 0.25, grain);
             let wood = (dark.max(mass) - 2.0 * red.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-            let straw = smoothstep(0.0, 0.06, red) * smoothstep(0.5, 0.7, l / open);
+            // Paille et terre sont jaunes ; une carrière ou un toit tire sur le mauve.
+            let yellow = smoothstep(0.07, 0.15, (tones[k][1] - tones[k][2]) / wide);
+            // Moyenne élargie : la compression de la photo mite les teintes par blocs.
+            let warm = 0.3 * red + 0.7 * a[2] / wide;
+            let straw = smoothstep(-0.01, 0.045, warm) * smoothstep(0.5, 0.7, l / open) * yellow;
             [wood, straw * (1.0 - wood), 0.0]
         })
         .collect();
@@ -106,7 +112,6 @@ fn read(colors: &[V3], width: usize, cell: f32) -> Vec<[f32; 4]> {
     let core = blur(&raw, width, radius(11.0));
     // Les résineux tirent sur le bleu : comparés à la moyenne des bois de la même photo.
     let hue = |c: &V3| (c[1] - c[2]) / light(*c).max(1e-4);
-    let tones = blur(colors, width, radius(5.0));
     let mut hues: Vec<f32> = wood
         .iter()
         .zip(&tones)

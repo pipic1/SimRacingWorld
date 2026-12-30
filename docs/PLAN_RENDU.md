@@ -141,6 +141,8 @@ cargo run --release -p game_engine --locked -- --project examples\alpes.rallypro
 - **Lecture de la photo aérienne** (`survey.rs`) : arbres, haies et chaumes repérés sur l'orthophoto
   du projet. Elle prime sur les bois supposés ; les bottes, elles, sont semées dans les chaumes. La
   photo est importée jusqu'à 3072 px : un projet plus ancien gagne à être réimporté.
+- **Haies de l'IGN** (`geo_osm/src/hedges.rs`) : BD TOPO, en France, ajoutées à celles
+  d'OpenStreetMap à l'import.
 - **Forêts** (`flora.rs`) : lisières basses et fournies, fûts élancés au cœur, étage bas d'aubépines,
   de noisetiers, de perches, de blocs et de bois mort à moins de 48 m de la route.
 - **Variété** (`flora::quirks`) : inclinaison et étirement propres à chaque objet posé.

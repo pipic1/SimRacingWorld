@@ -630,6 +630,7 @@ impl Scenery<'_, '_> {
                     self.free(p, 3.0, 0.5)
                         .is_some_and(|(h, s)| s < 0.42 && h < climate.snow_line - 200.0)
                         && self.wooded(cover, &climate, p) < 0.45
+                        && cover.crop(p, 0.0, [0.0; 2]).is_none()
                         && !cover
                             .fields
                             .iter()
