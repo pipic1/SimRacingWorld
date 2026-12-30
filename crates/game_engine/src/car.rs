@@ -294,12 +294,18 @@ fn spawn(
         }
         commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(coat.clone()), ChildOf(body)));
     }
-    commands.spawn((
-        Mesh3d(meshes.add(cabin.1)),
-        MeshMaterial3d(glass),
-        NotShadowCaster,
-        ChildOf(body),
-    ));
+    let panes = meshes.add(cabin.1);
+    let film = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(dust_image())),
+        perceptual_roughness: 1.0,
+        reflectance: 0.0,
+        alpha_mode: AlphaMode::Blend,
+        depth_bias: 2.0,
+        cull_mode: None,
+        ..default()
+    });
+    commands.spawn((Mesh3d(panes.clone()), MeshMaterial3d(film), NotShadowCaster, ChildOf(body)));
+    commands.spawn((Mesh3d(panes), MeshMaterial3d(glass), NotShadowCaster, ChildOf(body)));
     let bytes = include_bytes!("../../world_gen/assets/models/car_cockpit.glb");
     for (id, data) in world_gen::glb::load(bytes).expect("modèle de voiture invalide") {
         let (keep, replaced) = cockpit::split(&data, id == MaterialId::Rubber);
@@ -860,6 +866,65 @@ fn mud_image() -> Image {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     )
+}
+
+/// Poussière des vitres, même dépliage que la livrée ; les balais dégagent deux arcs.
+fn dust_image() -> Image {
+    let n = 1024u32;
+    let hash = |x: i32, y: i32| {
+        let h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
+        let h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
+    };
+    let soft = |x: f32, y: f32| {
+        let (i, j) = (x.floor(), y.floor());
+        let s = |t: f32| t * t * (3.0 - 2.0 * t);
+        let (u, v) = (s(x - i), s(y - j));
+        let at = |a: i32, b: i32| hash(i as i32 + a, j as i32 + b);
+        at(0, 0).lerp(at(1, 0), u).lerp(at(0, 1).lerp(at(1, 1), u), v)
+    };
+    let ramp = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let mut data = Vec::with_capacity((n * n * 4) as usize);
+    for i in 0..n * n {
+        let (px, py) = ((i % n) as f32, (i / n) as f32);
+        let cloud = 0.6 * soft(px / 46.0, py / 46.0) + 0.4 * soft(px / 13.0, py / 13.0);
+        let mut veil = 0.05 + 0.11 * cloud;
+        let z = (px + 0.5) / n as f32 * 4.2 - 2.1;
+        if py >= 512.0 && z < 0.0 {
+            let x = (py + 0.5 - 512.0) / 512.0 * 2.0 - 1.0;
+            let mut clean = 0.0f32;
+            for pivot in [0.0, 0.59] {
+                // Le verre est incliné : sa longueur vaut 1,35 fois sa projection.
+                let p = vec2(x - pivot, (z + 0.97) * 1.35);
+                let (r, a) = (p.length(), p.y.atan2(p.x));
+                let wiped = ramp(0.07, 0.10, r) * ramp(0.575, 0.555, r) * ramp(0.10, 0.16, a);
+                clean = clean.max(wiped * (0.90 - 0.10 * soft(r * 260.0, a * 3.0)));
+            }
+            veil = (veil + 0.03) * (1.0 - clean);
+        }
+        // Éclaboussures sèches et impacts d'insectes.
+        let cell = vec2(px / 17.0, py / 17.0);
+        let (ci, cj) = (cell.x.floor() as i32, cell.y.floor() as i32);
+        if hash(ci + 911, cj + 77) > 0.86 {
+            let centre = vec2(hash(ci, cj + 400), hash(ci + 400, cj)) * 0.6 + 0.2;
+            let size = 0.03 + 0.09 * hash(ci + 5, cj + 9);
+            let d = (cell - cell.floor()).distance(centre);
+            veil = veil.max(0.34 * ramp(size, 0.5 * size, d));
+        }
+        data.extend([164, 146, 120, (veil * 255.0) as u8]);
+    }
+    let mut image = Image::new(
+        Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = bevy::image::ImageSampler::linear();
+    image
 }
 
 const LIVERY_W: u32 = 1024;
