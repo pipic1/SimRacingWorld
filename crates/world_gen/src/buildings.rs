@@ -1,6 +1,6 @@
 //! Bâtiments extrudés : murs, ouvertures, toits et cheminées.
 
-use crate::geom::{MeshBank, Polygon, V2, V3, chunk_of, dist2, lerp, triangulate};
+use crate::geom::{MeshBank, Polygon, V2, V3, Vertex, chunk_of, dist2, lerp, triangulate};
 use crate::map::Building;
 use crate::noise::Rng;
 use crate::relief::Relief;
@@ -340,6 +340,55 @@ impl Facade {
         m.push_facet(&ps, &uvs, c);
     }
 
+    /// Mur vieilli : terre projetée au pied, coulures sous l'égout, plages plus ternes.
+    /// `ground` et `eaves` situent le pied et le haut de la façade entière.
+    #[allow(clippy::too_many_arguments)]
+    fn aged(
+        &self,
+        m: &mut MeshData,
+        tile: f32,
+        s: [f32; 2],
+        h: [f32; 2],
+        [ground, eaves]: [f32; 2],
+        c: V3,
+        seed: u64,
+    ) {
+        let columns = ((s[1] - s[0]) / 0.45).ceil().clamp(1.0, 80.0) as usize;
+        let rows = ((h[1] - h[0]) / 0.6).ceil().clamp(1.0, 24.0) as usize;
+        let draw =
+            |k: u64| (crate::noise::mix(seed ^ k.wrapping_mul(0x9E37)) % 1024) as f32 / 1023.0;
+        let vertex = |i: usize, j: usize| {
+            let x = lerp(s[0], s[1], i as f32 / columns as f32);
+            let y = lerp(h[0], h[1], j as f32 / rows as f32);
+            let speck = draw((i * 131 + j) as u64);
+            // Une coulure sur trois descend loin du toit.
+            let run = 0.35 + 2.4 * draw(7_000 + i as u64).powi(4);
+            let drip =
+                (1.0 - (eaves - y) / run).clamp(0.0, 1.0) * (0.4 + 0.6 * draw(900 + i as u64));
+            let splash =
+                (1.0 - (y - ground) / (0.7 + 0.8 * draw(5_000 + i as u64))).clamp(0.0, 1.0);
+            let shade = 1.0 - 0.10 * speck - 0.34 * drip;
+            let earth = 0.55 * splash;
+            let k = [[1.0, 0.70], [1.0, 0.58], [1.0, 0.44]].map(|[a, b]| lerp(a, b, earth) * shade);
+            Vertex {
+                p: self.point(x, y, 0.0),
+                n: [self.out[0], 0.0, self.out[1]],
+                uv: [-x / tile, -y / tile],
+                c: std::array::from_fn(|q| c[q] * k[q]),
+            }
+        };
+        for j in 0..rows {
+            for i in 0..columns {
+                m.push_fan(&[
+                    vertex(i + 1, j),
+                    vertex(i, j),
+                    vertex(i, j + 1),
+                    vertex(i + 1, j + 1),
+                ]);
+            }
+        }
+    }
+
     /// Relief plaqué au mur, de `o[0]` à `o[1]` : toutes les faces sauf le dos.
     fn block(
         &self,
@@ -517,8 +566,19 @@ fn wall(site: &mut Site, style: &Style, a: V2, b: V2, y: [f32; 3], rng: &mut Rng
         face.quad(site.mesh(material), material.tile_size(), s, h, o, c);
     };
     // Soubassement en pierre puis façade.
-    panel(site, MaterialId::DryStone, [0.0, len], [y[0], y[1] + 0.35], 0.0, [0.8; 3]);
-    panel(site, style.wall, [0.0, len], [y[1] + 0.35, y[2]], 0.0, style.wall_tint);
+    let layers = [
+        (MaterialId::DryStone, [y[0], y[1] + 0.35], [0.8; 3]),
+        (style.wall, [y[1] + 0.35, y[2]], style.wall_tint),
+    ];
+    let seed = (a[0].to_bits() as u64) << 32 | a[1].to_bits() as u64;
+    for (material, h, tint) in layers {
+        if style.detailed {
+            let tile = material.tile_size();
+            face.aged(site.mesh(material), tile, [0.0, len], h, [y[1], y[2]], tint, seed);
+        } else {
+            panel(site, material, [0.0, len], h, 0.0, tint);
+        }
+    }
     let plain = matches!(style.kind, BuildingKind::Garage | BuildingKind::Industrial);
     if style.detailed && !plain {
         // Chaînages d'angle : harpes alternées sur l'enduit, poteaux sur les autres murs.
