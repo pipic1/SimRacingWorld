@@ -228,7 +228,24 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     ground.color *= in.color.rgb * mix(vec3(0.76, 0.98, 0.66), vec3(1.10, 1.18, 0.80), 0.5 + 0.5 * patchy);
     let grey = luminance(ground.color);
     let straw = smoothstep(0.30, 0.88, 0.8 * broad + 0.5 * medium + 0.4 * wide);
-    ground.color = mix(ground.color, vec3(1.16, 1.12, 0.48) * grey, 0.16 * straw);
+    // Vert d'alpage : tirant sur l'olive, jauni par plaques.
+    ground.color = mix(ground.color, vec3(1.14, 1.06, 0.50) * grey, 0.22 + 0.38 * straw);
+    // Touffes et creux d'ombre : gardent du grain là où les brins dessinés s'arrêtent.
+    let slant = 1.0 - normal.y;
+    let clump = 0.6 * noise(q / 0.62 + 2.0) + 0.55 * fine + 0.25 * noise(q / 3.4 + 21.0);
+    let veil = 1.0 - smoothstep(140.0, 420.0, distance);
+    ground.color *= 1.0 + (0.26 * clump - 0.05) * veil;
+    ground.color = mix(ground.color, vec3(1.35, 1.16, 0.62) * grey, 0.30 * smoothstep(0.35, 0.95, clump) * veil);
+    // Sentes de bétail, à flanc de pente, qui suivent les courbes de niveau.
+    let level = spot.p.y / 1.15 + 0.9 * medium + 0.35 * fine;
+    let trod = smoothstep(0.72, 0.98, abs(2.0 * fract(level) - 1.0)) * smoothstep(0.05, 0.16, slant) * smoothstep(-0.2, 0.4, broad + 0.4 * medium);
+    let bald = smoothstep(0.62, 0.95, 0.55 * noise(q / 4.6 + 31.0) + 0.45 * fine + 0.45 * wide);
+    let worn = max(0.55 * trod * veil, 0.8 * bald) * smoothstep(0.35, 0.05, max(rock, field));
+    if worn > 0.02 {
+        var soil = flat_layer(DIRT, 3.0, spot);
+        soil.color *= vec3(1.25, 1.16, 1.02);
+        ground = blend(ground, soil, clamp(worn + 0.4 * (soil.height - ground.height), 0.0, 1.0) * smoothstep(0.02, 0.2, worn));
+    }
     if scree > 0.02 {
         var layer = cliff_layer(SCREE, 3.0, spot, normal);
         layer.color *= 0.55 * stone * (1.0 + 0.16 * patchy);

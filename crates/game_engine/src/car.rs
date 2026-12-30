@@ -187,10 +187,9 @@ fn spawn(
 ) {
     let paint = materials.add(StandardMaterial {
         base_color_texture: Some(images.add(livery())),
-        perceptual_roughness: 0.38,
+        // Pas de couche de vernis (`clearcoat`) : elle délavait toute la livrée.
+        perceptual_roughness: 0.27,
         reflectance: 0.5,
-        clearcoat: if *quality > Quality::Low { 0.8 } else { 0.0 },
-        clearcoat_perceptual_roughness: 0.12,
         ..default()
     });
     let plate = materials.add(StandardMaterial {
@@ -211,6 +210,15 @@ fn spawn(
         paint: tinted(0.4, 0.0, 0.3),
         metal: tinted(0.32, 0.9, 0.5),
         matte: tinted(0.9, 0.0, 0.1),
+    };
+    // Roues poudrées de terre.
+    let mut dusty = |roughness: f32, metallic: f32, tint: Color| {
+        materials.add(StandardMaterial { reflectance: 0.2, ..solid(tint, roughness, metallic) })
+    };
+    let dusty = Finish {
+        paint: dusty(0.7, 0.0, Color::srgb(0.76, 0.70, 0.62)),
+        metal: dusty(0.6, 0.6, Color::srgb(0.72, 0.66, 0.58)),
+        matte: dusty(0.95, 0.0, Color::srgb(1.0, 0.95, 0.88)),
     };
     let rubber = materials.add(solid(Color::srgb(0.06, 0.06, 0.062), 0.92, 0.0));
     // Bleuté et peu réfléchissant : l'herbe ensoleillée ne doit pas le faire virer au brun.
@@ -275,7 +283,8 @@ fn spawn(
     commands.insert_resource(Mud {
         coat: coat.clone(),
         angles: [0.0; 4],
-        levels: Vec4::ZERO,
+        // Une voiture en plein rallye n'arrive pas propre au départ.
+        levels: vec4(0.24, 0.32, 0.30, 0.16),
         shown: Vec4::ZERO,
     });
     for mesh in [hull(false), cabin.0] {
@@ -350,7 +359,7 @@ fn spawn(
     ));
 
     let mut store = |kit: Vec<(MaterialId, Mesh)>| -> Vec<_> {
-        kit.into_iter().map(|(id, mesh)| (meshes.add(mesh), finish.of(id))).collect()
+        kit.into_iter().map(|(id, mesh)| (meshes.add(mesh), dusty.of(id))).collect()
     };
     let turning: Vec<_> = [parts!("car_tyre"), parts!("car_rim"), parts!("car_disc")]
         .into_iter()
