@@ -211,6 +211,13 @@ pub struct Settings {
     pub particles: bool,
     /// Ombres portées du soleil.
     pub shadows: bool,
+    pub fullscreen: bool,
+    /// Synchronisation verticale.
+    pub vsync: bool,
+    /// Correction de luminosité, en diaphragmes, -1 à 1.
+    pub brightness: f32,
+    /// Champ de vision ajouté à celui de chaque caméra, en degrés, -10 à 20.
+    pub fov: f32,
     /// Multiplicateur de braquage, 0,5 à 1,5.
     pub sensitivity: f32,
     /// Zone morte du stick, 0 à 0,4.
@@ -234,6 +241,10 @@ impl Default for Settings {
             aces: true,
             particles: true,
             shadows: true,
+            fullscreen: false,
+            vsync: true,
+            brightness: 0.0,
+            fov: 0.0,
             sensitivity: 1.0,
             deadzone: 0.08,
             keys: Act::ALL.map(|a| a.defaults().0),
@@ -281,6 +292,7 @@ impl Settings {
             Quality::Low => "basse",
             Quality::Medium => "moyenne",
             Quality::High => "haute",
+            Quality::Ultra => "ultra",
         };
         let hud = match self.hud {
             HudLevel::Full => "complet",
@@ -307,6 +319,13 @@ impl Settings {
             if self.aces { "aces" } else { "agx" },
         );
         out += &format!("particules = {}\nombres = {}\n", yes(self.particles), yes(self.shadows),);
+        out += &format!(
+            "plein_ecran = {}\nsynchro_verticale = {}\nluminosite = {:.2}\nchamp_vision = {:.0}\n",
+            yes(self.fullscreen),
+            yes(self.vsync),
+            self.brightness,
+            self.fov,
+        );
         for act in Act::ALL {
             if let Some(k) = KEYS.iter().find(|k| k.0 == self.key(act)) {
                 out += &format!("touche.{} = {}\n", act.slug(), k.1);
@@ -340,10 +359,15 @@ impl Settings {
                 "rendu" => s.aces = value != "agx",
                 "particules" => s.particles = value != "non",
                 "ombres" => s.shadows = value != "non",
+                "plein_ecran" => s.fullscreen = value == "oui",
+                "synchro_verticale" => s.vsync = value != "non",
+                "luminosite" => s.brightness = within(value, -1.0, 1.0).unwrap_or(0.0),
+                "champ_vision" => s.fov = within(value, -10.0, 20.0).unwrap_or(0.0),
                 "qualite" => {
                     s.quality = match value {
                         "basse" => Quality::Low,
                         "moyenne" => Quality::Medium,
+                        "ultra" => Quality::Ultra,
                         _ => Quality::High,
                     }
                 }
@@ -418,7 +442,16 @@ mod tests {
 
     #[test]
     fn settings_round_trip_and_survive_garbage() {
-        let mut s = Settings { hud: HudLevel::Minimal, line: false, master: 0.4, ..default() };
+        let mut s = Settings {
+            hud: HudLevel::Minimal,
+            master: 0.4,
+            quality: Quality::Ultra,
+            fullscreen: true,
+            vsync: false,
+            brightness: -0.3,
+            fov: 15.0,
+            ..default()
+        };
         s.bind_key(Act::Boost, KeyCode::KeyC);
         s.bind_pad(Act::Mute, GamepadButton::South);
         assert_eq!(s.key(Act::Camera), KeyCode::ShiftLeft, "échange attendu");

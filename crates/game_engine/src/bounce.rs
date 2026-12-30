@@ -330,7 +330,7 @@ pub fn bake(world: &World, sky: &Sky, quality: Quality) -> Bounce {
     let floor = map.spots.iter().map(|s| s.ground).fold(f32::MAX, f32::min) - 2.0;
     let top = map.spots.iter().map(|s| s.ground).fold(f32::MIN, f32::max) + TALL + 40.0;
     let extent = vec3(max.x - min.x, top - floor, max.y - min.y);
-    let budget = if quality == Quality::High { 1.5e6 } else { 0.5e6 };
+    let budget = if quality >= Quality::High { 1.5e6 } else { 0.5e6 };
     let mut cell = 2.5f32;
     let size = loop {
         let n = (extent / vec3(cell, cell.min(5.0), cell)).ceil().max(Vec3::splat(2.0));

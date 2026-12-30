@@ -105,6 +105,7 @@ fn cascades(quality: Quality) -> CascadeShadowConfig {
         Quality::Low => (2, 60.0),
         Quality::Medium => (3, 130.0),
         Quality::High => (4, 260.0),
+        Quality::Ultra => (4, 420.0),
     };
     CascadeShadowConfigBuilder {
         num_cascades: cascades,
@@ -117,7 +118,12 @@ fn cascades(quality: Quality) -> CascadeShadowConfig {
 }
 
 fn shadow_map(quality: Quality) -> DirectionalLightShadowMap {
-    DirectionalLightShadowMap { size: if quality == Quality::High { 2048 } else { 1024 } }
+    let size = match quality {
+        Quality::Low | Quality::Medium => 1024,
+        Quality::High => 2048,
+        Quality::Ultra => 4096,
+    };
+    DirectionalLightShadowMap { size }
 }
 
 /// Change la finesse des ombres en cours de jeu.

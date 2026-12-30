@@ -35,6 +35,8 @@ pub enum Page {
     #[value(name = "pause")]
     Main,
     Options,
+    #[value(name = "affichage")]
+    Display,
     #[value(name = "commandes")]
     Controls,
     Photo,
@@ -59,6 +61,10 @@ enum Action {
     Tone,
     Particles,
     Shadows,
+    Fullscreen,
+    Vsync,
+    Brightness,
+    Fov,
     Hud,
     Line,
     Camera,
@@ -161,22 +167,30 @@ fn rows(page: Page) -> Vec<Action> {
             A::Open(Page::Quit),
         ],
         Page::Options => vec![
+            A::Open(Page::Display),
             A::Master,
             A::Engine,
             A::Effects,
             A::Sound,
-            A::Quality,
-            A::Occlusion,
-            A::Volumetrics,
-            A::Blur,
-            A::Tone,
-            A::Particles,
-            A::Shadows,
             A::Hud,
             A::Line,
             A::Camera,
             A::Gearbox,
             A::Autopilot,
+            A::Back,
+        ],
+        Page::Display => vec![
+            A::Fullscreen,
+            A::Vsync,
+            A::Quality,
+            A::Tone,
+            A::Brightness,
+            A::Fov,
+            A::Shadows,
+            A::Occlusion,
+            A::Volumetrics,
+            A::Blur,
+            A::Particles,
             A::Back,
         ],
         Page::Controls => Act::ALL
@@ -195,6 +209,7 @@ fn label(action: Action) -> &'static str {
         Action::Resume => "REPRENDRE",
         Action::Restart => "RECOMMENCER LA SPÉCIALE",
         Action::Open(Page::Options) => "OPTIONS ET AUDIO",
+        Action::Open(Page::Display) => "AFFICHAGE ET GRAPHISMES",
         Action::Open(Page::Controls) => "COMMANDES ET CALIBRATION",
         Action::Open(Page::Photo) => "MODE PHOTO",
         Action::Open(Page::Telemetry) => "TÉLÉMÉTRIE ET CLASSEMENT",
@@ -208,7 +223,11 @@ fn label(action: Action) -> &'static str {
         Action::Occlusion => "Occlusion ambiante",
         Action::Volumetrics => "Brume volumétrique",
         Action::Blur => "Flou de mouvement",
-        Action::Tone => "Rendu des couleurs",
+        Action::Fullscreen => "Plein écran (F11)",
+        Action::Vsync => "Synchro verticale",
+        Action::Brightness => "Luminosité",
+        Action::Fov => "Champ de vision",
+        Action::Tone => "Rendu HDR",
         Action::Particles => "Poussière et gravillons",
         Action::Shadows => "Ombres du soleil",
         Action::Hud => "Affichage",
@@ -254,6 +273,7 @@ impl Deck<'_> {
                 Quality::Low => "Basse",
                 Quality::Medium => "Moyenne",
                 Quality::High => "Haute",
+                Quality::Ultra => "Ultra",
             }
             .into(),
             Action::Occlusion => yes(s.occlusion),
@@ -261,7 +281,11 @@ impl Deck<'_> {
             Action::Blur => yes(s.blur),
             Action::Particles => yes(s.particles),
             Action::Shadows => yes(s.shadows),
-            Action::Tone => if s.aces { "ACES" } else { "AgX" }.into(),
+            Action::Tone => if s.aces { "ACES, contrasté" } else { "AgX, doux" }.into(),
+            Action::Fullscreen => yes(s.fullscreen),
+            Action::Vsync => yes(s.vsync),
+            Action::Brightness => format!("{:+.1}", s.brightness),
+            Action::Fov => format!("{:+.0}°", s.fov),
             Action::Hud => s.hud.label().into(),
             Action::Line => yes(s.line),
             Action::Camera => self.rig.kind().label().into(),
@@ -292,8 +316,9 @@ impl Deck<'_> {
             Action::Sensitivity => slide(&mut self.settings.sensitivity, 0.05, 0.5, 1.5),
             Action::Deadzone => slide(&mut self.settings.deadzone, 0.02, 0.0, 0.4),
             Action::Quality => {
-                const ALL: [Quality; 3] = [Quality::Low, Quality::Medium, Quality::High];
-                self.settings.quality = ALL[cycle(self.settings.quality as usize, 3)];
+                const ALL: [Quality; 4] =
+                    [Quality::Low, Quality::Medium, Quality::High, Quality::Ultra];
+                self.settings.quality = ALL[cycle(self.settings.quality as usize, ALL.len())];
             }
             Action::Hud => {
                 self.settings.hud =
@@ -306,6 +331,10 @@ impl Deck<'_> {
             Action::Tone => self.settings.aces ^= true,
             Action::Particles => self.settings.particles ^= true,
             Action::Shadows => self.settings.shadows ^= true,
+            Action::Fullscreen => self.settings.fullscreen ^= true,
+            Action::Vsync => self.settings.vsync ^= true,
+            Action::Brightness => slide(&mut self.settings.brightness, 0.1, -1.0, 1.0),
+            Action::Fov => slide(&mut self.settings.fov, 5.0, -10.0, 20.0),
             Action::Sound => self.mute.0 ^= true,
             Action::Autopilot => self.auto.0 ^= true,
             Action::Gearbox => {
@@ -359,7 +388,8 @@ impl Deck<'_> {
         } else if self.focus.page == Page::Main {
             self.paused.0 = false;
         } else {
-            self.focus.open(Page::Main);
+            let parent = if self.focus.page == Page::Display { Page::Options } else { Page::Main };
+            self.focus.open(parent);
         }
     }
 }
@@ -642,6 +672,7 @@ fn header(
     let title = match page {
         Page::Main | Page::Photo => "PAUSE",
         Page::Options => "OPTIONS",
+        Page::Display => "AFFICHAGE",
         Page::Controls => "COMMANDES",
         Page::Telemetry => "TÉLÉMÉTRIE",
         Page::Quit => "QUITTER ?",
@@ -693,7 +724,7 @@ fn header(
 fn list(parent: &mut ChildSpawnerCommands, kit: &Kit, glyphs: &mut Assets<Glyph>, page: Page) {
     let rows = rows(page);
     let hint = match page {
-        Page::Options => "Qualité : effet immédiat, sauf les textures (au prochain lancement).",
+        Page::Display => "Qualité : textures et distance des détails au prochain lancement.",
         Page::Controls => "Clavier / manette. Entrée, puis la nouvelle touche ou le bouton.",
         Page::Quit => "La spéciale en cours sera abandonnée.",
         _ => "",
@@ -995,7 +1026,7 @@ mod tests {
             assert!(!app.world().resource::<Photo>().active);
         }
         // Les réglages changent bien de valeur dans un sens puis dans l'autre.
-        for page in [Page::Options, Page::Controls] {
+        for page in [Page::Options, Page::Display, Page::Controls] {
             for (i, action) in rows(page).into_iter().enumerate() {
                 let read = |app: &mut App| {
                     app.world_mut().run_system_cached_with(value_of, action).unwrap()

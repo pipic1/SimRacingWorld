@@ -72,7 +72,7 @@ fn capacity(quality: Quality) -> usize {
     match quality {
         Quality::Low => 60,
         Quality::Medium => 320,
-        Quality::High => 600,
+        Quality::High | Quality::Ultra => 600,
     }
 }
 

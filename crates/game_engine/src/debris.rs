@@ -128,7 +128,7 @@ fn fly(
         _ if !settings.particles => 0,
         Quality::Low => 0,
         Quality::Medium => 120,
-        Quality::High => POOL,
+        Quality::High | Quality::Ultra => POOL,
     };
     let car = &stage.car;
     let speed = car.vel.length();

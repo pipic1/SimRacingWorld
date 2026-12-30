@@ -150,6 +150,11 @@ cargo run --release -p game_engine --locked -- --project examples\alpes.rallypro
 - **Habitacle** (`cabin.wesl`) : lumière gravée dans l'alpha des sommets, réduite sous les arbres. La
   brume volumétrique n'a plus d'ambiance : Bevy en voilait tout ce qui est proche de l'objectif.
 - **Feux** (`car.rs::lights`) : jour, projecteurs automatiques (heure, sous-bois), stop, recul.
+- **Feuilles** (`foliage_light.wesl`) : inclinaison et teinte propres à chaque feuille, contre-jour ;
+  rameaux plus fins et plus nombreux de près (`trees.rs::FINE`).
+- **Affichage** (`display.rs`, page « Affichage ») : plein écran (F11), synchro, luminosité, champ de
+  vision, qualité Ultra (ombres 4096 jusqu'à 420 m, détails 1,6 fois plus loin). Pas de sortie HDR
+  vers l'écran : Bevy 0.20 ne crée que des surfaces sRGB.
 - **Essences** (`flora.rs`) : feuillus ou conifères selon `leaf_type` d'OpenStreetMap ; la photo ne
   tranche que pour les bois sans précision.
 - **Forêts** (`flora.rs`) : lisières basses et fournies, fûts élancés au cœur, étage bas d'aubépines,

@@ -10,6 +10,7 @@ mod clouds;
 mod cockpit;
 mod collision;
 mod condition;
+mod display;
 mod dust;
 mod exposure;
 mod foliage;
@@ -58,6 +59,8 @@ pub enum Quality {
     Low,
     Medium,
     High,
+    /// Cartes graphiques puissantes : ombres et détails portés plus loin.
+    Ultra,
 }
 
 #[derive(Debug, Clone)]
@@ -84,25 +87,27 @@ pub struct Options {
 pub fn run(options: Options) -> AppExit {
     let mobile = cfg!(target_os = "android");
     let shooting = options.shot.is_some();
-    let window = Window {
-        title: "SimRacingWorld".into(),
-        name: Some("simracingworld".into()),
-        resolution: options.size.unwrap_or((1280, 720)).into(),
-        present_mode: if shooting { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync },
-        mode: if mobile {
-            WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
-        } else {
-            WindowMode::Windowed
-        },
-        ..default()
-    };
-
     // Une capture ne dépend pas des préférences de la machine.
     let saved = if shooting { None } else { settings::Settings::load() };
     let mut settings = saved.unwrap_or_default();
     settings.quality = options.quality.unwrap_or(settings.quality);
     settings.hud = options.hud.unwrap_or(settings.hud);
     settings.aces &= !options.agx;
+    // Une taille demandée à la main l'emporte sur le plein écran.
+    settings.fullscreen &= options.size.is_none();
+    let (mode, present) = display::wanted(&settings);
+    let window = Window {
+        title: "SimRacingWorld".into(),
+        name: Some("simracingworld".into()),
+        resolution: options.size.unwrap_or((1280, 720)).into(),
+        present_mode: if shooting { PresentMode::AutoNoVsync } else { present },
+        mode: if mobile {
+            WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+        } else {
+            mode
+        },
+        ..default()
+    };
 
     let mut app = App::new();
     app.add_plugins(
@@ -146,6 +151,9 @@ pub fn run(options: Options) -> AppExit {
         menu::MenuPlugin,
         hud::HudPlugin,
     ));
+    if !mobile && !shooting {
+        app.add_plugins(display::DisplayPlugin);
+    }
     if let Some(shot) = options.shot {
         app.add_plugins(shot::ShotPlugin { shot });
     }
@@ -167,6 +175,8 @@ fn main() {
         autopilot: false,
         quality: None,
         camera: CameraKind::Chase,
+        hud: None,
+        agx: false,
         shot: None,
         size: None,
     });

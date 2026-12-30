@@ -1,5 +1,5 @@
-//! Adaptation de l'exposition : sous une voûte d'arbres, l'image s'éclaircit comme le ferait
-//! l'œil ou une caméra, puis revient à la normale en plein champ.
+//! Adaptation de l'exposition : sous une voûte d'arbres ou dans leur ombre, l'image s'éclaircit
+//! comme le ferait l'œil ou une caméra, puis revient à la normale en plein champ.
 
 use crate::camera::GameCamera;
 use crate::settings::Settings;
@@ -7,6 +7,7 @@ use crate::stage::{Frozen, Stage, Tick};
 use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
 use std::sync::Arc;
+use track_core::SunPreset;
 use world_gen::World;
 
 /// Exposition en plein jour (diaphragmes), et ce que gagne une forêt fermée.
@@ -19,7 +20,7 @@ const REACH: f32 = 26.0;
 /// Temps d'adaptation (s).
 const PACE: f32 = 1.4;
 
-/// Voûte au-dessus de la voiture, adoucie dans le temps : 0 en plein ciel, 1 en forêt fermée.
+/// Ombre des arbres sur la voiture, adoucie dans le temps : 0 en plein ciel, 1 en forêt fermée.
 #[derive(Resource, Default)]
 pub struct Shade(pub f32);
 
@@ -85,6 +86,18 @@ impl Canopy {
     }
 }
 
+/// Ombre portée : couvert rencontré en remontant vers le soleil, à hauteur de houppier.
+fn sheltered(canopy: &Canopy, p: Vec2, sun: SunPreset) -> f32 {
+    if sun == SunPreset::Overcast {
+        return 0.0;
+    }
+    let (azimuth, height) = sun.sun_angles_deg();
+    let azimuth = azimuth.to_radians();
+    let way = vec2(azimuth.sin(), -azimuth.cos()) / height.to_radians().tan().max(0.2);
+    let along = [4.0, 8.0, 13.0].map(|h| canopy.at(p + way * h));
+    (1.6 * along.iter().sum::<f32>() / 3.0).min(1.0)
+}
+
 fn adapt(
     time: Res<Time>,
     frozen: Res<Frozen>,
@@ -103,8 +116,10 @@ fn adapt(
     let p = stage.car.visual_pos();
     let base = if settings.aces { OPEN } else { OPEN_AGX };
     let step = if fresh || frozen.0 { 1.0 } else { 1.0 - (-time.delta_secs() / PACE).exp() };
-    shade.0 += (canopy.at(vec2(p.x, p.z)) - shade.0) * step;
-    let next = base + DEEP * shade.0;
+    let at = vec2(p.x, p.z);
+    let cover = canopy.at(at).max(0.8 * sheltered(&canopy, at, stage.sun));
+    shade.0 += (cover - shade.0) * step;
+    let next = base + settings.brightness + DEEP * shade.0;
     if (next - grading.global.exposure).abs() > 1e-4 {
         grading.global.exposure = next;
     }

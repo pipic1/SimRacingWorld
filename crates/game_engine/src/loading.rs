@@ -196,11 +196,11 @@ fn build(
         backdrop_texture: match quality {
             Quality::Low => [2048, 512],
             Quality::Medium => [4096, 1024],
-            Quality::High => world_gen::Options::default().backdrop_texture,
+            Quality::High | Quality::Ultra => world_gen::Options::default().backdrop_texture,
         },
         aerial_max_size: match quality {
             Quality::Low => 1024,
-            Quality::Medium | Quality::High => 2048,
+            _ => 2048,
         },
         blended_ground: true,
     };
@@ -230,11 +230,13 @@ fn build(
         })
         .collect();
 
-    // Sur mobile, le niveau le plus fin est sauté et les distances sont réduites.
+    // Sur mobile, le niveau le plus fin est sauté et les distances sont réduites ; en ultra,
+    // les arbres et les herbes gardent leur détail bien plus loin.
     let (skip, reach) = match quality {
         Quality::Low => (1, 0.6),
         Quality::Medium => (0, 0.85),
         Quality::High => (0, 1.0),
+        Quality::Ultra => (0, 1.6),
     };
     let lods_of = |i: usize| {
         let lods = &world.archetypes[i].lods;
@@ -291,7 +293,7 @@ fn build(
         let size = match quality {
             Quality::Low => 256,
             Quality::Medium => 512,
-            Quality::High => 1024,
+            Quality::High | Quality::Ultra => 1024,
         };
         let anisotropy = if detailed { 8 } else { 1 };
         *texture_seed = Some(project.seed);

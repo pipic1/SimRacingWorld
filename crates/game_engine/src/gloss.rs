@@ -151,7 +151,7 @@ fn look_around(
         let (sky, ambient, exposure, fog) = main.into_inner();
         commands.entity(entity).insert((sky.clone(), ambient.clone(), *exposure, fog.clone()));
     }
-    let rest = *quality != Quality::High || rig.kind() == CameraKind::Cockpit;
+    let rest = *quality < Quality::High || rig.kind() == CameraKind::Cockpit;
     let ready = *quality != Quality::Low && state.wait == 0;
     state.wait = if ready && rest { 1 } else { 0 };
     camera.is_active = ready;

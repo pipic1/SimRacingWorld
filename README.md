@@ -44,7 +44,7 @@ cargo run --bin game_engine -- [options]
 | `--project <fichier>` | Charge un `.rallyproj` (sans l'option : spéciale de démonstration). |
 | `--watch` | Surveille le fichier projet et régénère le monde à chaque modification. |
 | `--autopilot` | Active le pilote automatique (rend la main dès que le joueur touche aux commandes). |
-| `--quality <low\|medium\|high>` | Finesse du rendu et des textures (défaut : celle du menu, `high` au départ). |
+| `--quality <low\|medium\|high\|ultra>` | Finesse du rendu et des textures (défaut : celle du menu, `high` au départ). |
 | `--hud <complet\|leger\|minimal\|masque>` | Affichage à l'écran (défaut : celui du menu). |
 | `--camera <chase\|cockpit\|hood\|bumper\|aerial>` | Caméra initiale (défaut : `chase`). |
 | `--screenshot <sortie.png>` | Enregistre une capture PNG puis quitte. |
@@ -100,6 +100,7 @@ Les touches clavier sont repérées par leur position physique (ZQSD sur AZERTY 
 | Couper / activer le son | `,` (`M` en QWERTY) | — | — |
 | Affichage : complet, léger (transparent), minimal, masqué | `H` | Croix haut | — |
 | Sources des données | `F1` | — | — |
+| Plein écran | `F11` | — | — |
 | Pause / Menu | `Échap` | `Start` | `II` ou bouton Retour |
 | Recommencer (à l'arrivée) | `Entrée` | — | — |
 

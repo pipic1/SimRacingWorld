@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 pub type Parts = Vec<(MaterialId, MeshData)>;
 
 /// Distances de fin des niveaux détaillé, intermédiaire et lointain.
-pub const RANGES: [f32; 3] = [32.0, 95.0, 900.0];
+pub const RANGES: [f32; 3] = [38.0, 95.0, 900.0];
 /// Cases par côté dans la planche des imposteurs.
 const GRID: usize = 8;
 
@@ -814,6 +814,11 @@ fn limbs(mesh: &mut MeshData, s: &Crown, nodes: &[Node], least: f32, near: bool)
     }
 }
 
+/// Rameaux plus nombreux et plus petits que ne l'annonce l'espèce : le houppier est fait de
+/// feuilles et non de paquets. Au plus `SPRIGS`, pour le budget de triangles.
+const FINE: [f32; 2] = [1.4, 0.86];
+const SPRIGS: usize = 780;
+
 fn crown(s: &Crown, seed: u64, detail: usize) -> Parts {
     let mut rng = Rng::new(seed);
     let near = detail == 0;
@@ -844,9 +849,10 @@ fn crown(s: &Crown, seed: u64, detail: usize) -> Parts {
         draw: [f32; 4],
         tint: V3,
     }
-    let sprigs: Vec<Sprig> = (0..s.cards)
+    let cards = ((s.cards as f32 * FINE[0]) as usize).min(SPRIGS);
+    let sprigs: Vec<Sprig> = (0..cards)
         .map(|k| {
-            let n = &nodes[thin[(k * thin.len() / s.cards).min(thin.len() - 1)]];
+            let n = &nodes[thin[(k * thin.len() / cards).min(thin.len() - 1)]];
             let draw: [f32; 4] = std::array::from_fn(|_| rng.unit());
             let grow = normalize(sub(n.p, nodes[n.parent].p));
             let out = normalize([n.p[0], (n.p[1] - center[1]) * rx / ry, n.p[2]]);
@@ -861,7 +867,7 @@ fn crown(s: &Crown, seed: u64, detail: usize) -> Parts {
             let stray =
                 [rng.range(-0.6, 0.6), rng.range(-0.5, 0.5) - s.droop * 1.3, rng.range(-0.6, 0.6)];
             let up = normalize(add(add(scale(grow, 0.6), scale(lobe, 0.7)), stray));
-            let p = add(n.p, scale(up, -0.25 * s.size));
+            let p = add(n.p, scale(up, -0.25 * FINE[1] * s.size));
             Sprig { p, up, out, lobe, draw, tint: vary(&mut rng, s.tint, 0.12) }
         })
         .collect();
@@ -889,12 +895,12 @@ fn crown(s: &Crown, seed: u64, detail: usize) -> Parts {
     let dark = sorted[sorted.len() * 9 / 10].max(1e-3);
     let (material, tile) = s.leaf;
     for (k, (c, shade)) in sprigs.iter().zip(&shade).enumerate() {
-        if !near && k % 3 != 0 {
+        if !near && k % 5 != 0 {
             continue;
         }
         let open = (1.0 - shade / dark).clamp(0.0, 1.0);
         let light = lerp(0.45, 1.1, open.powf(0.8)) * lerp(0.92, 1.08, c.draw[0]);
-        let size = s.size * lerp(0.78, 1.2, c.draw[1]) * if near { 1.0 } else { 1.62 };
+        let size = s.size * lerp(0.78, 1.2, c.draw[1]) * if near { FINE[1] } else { 1.62 };
         let normal = normalize(add(add(scale(c.out, 0.6), scale(c.lobe, 0.65)), [0.0, 0.32, 0.0]));
         // Le rameau s'étale face à l'extérieur, avec un roulis au hasard.
         let spin = (c.draw[2] - 0.5) * 2.4;

@@ -6,19 +6,32 @@ use bevy::asset::embedded_asset;
 use bevy::ecs::system::EntityCommands;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 use world_gen::MaterialId;
 
 pub type FoliageMaterial = ExtendedMaterial<StandardMaterial, Wind>;
 
-/// Déforme les sommets selon l'heure ; sans réglage, tout est dans le shader.
+#[derive(Debug, Clone, Copy, Default, ShaderType)]
+pub struct LeafParams {
+    /// Feuilles par planche (largeur, hauteur), inclinaison, contre-jour.
+    pub leaf: Vec4,
+}
+
+/// Balance les sommets au vent et éclaire chaque feuille à part.
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
-pub struct Wind {}
+pub struct Wind {
+    #[uniform(100)]
+    pub params: LeafParams,
+}
 
 impl MaterialExtension for Wind {
     fn vertex_shader() -> ShaderRef {
         "embedded://game_engine/foliage.wesl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://game_engine/foliage_light.wesl".into()
     }
 
     fn prepass_vertex_shader() -> ShaderRef {
@@ -31,6 +44,7 @@ pub struct FoliagePlugin;
 impl Plugin for FoliagePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "foliage.wesl");
+        embedded_asset!(app, "foliage_light.wesl");
         embedded_asset!(app, "foliage_prepass.wesl");
         app.add_plugins(MaterialPlugin::<FoliageMaterial>::default());
     }
@@ -79,9 +93,17 @@ pub fn skin(
     }
     let k = if id == MaterialId::TreeFar { 1.12 } else { 1.22 };
     m.base_color = Color::linear_rgb(k, k, k);
+    let leaf = match id {
+        MaterialId::Leaves => vec4(44.0, 44.0, 0.95, 2.2),
+        MaterialId::Needles => vec4(60.0, 30.0, 0.55, 1.4),
+        // Brins : une case par tige, sans coupure dans la hauteur.
+        _ => vec4(70.0, 2.0, 0.35, 1.8),
+    };
     if low || id == MaterialId::TreeFar {
         Skin::Plain(standard.add(m))
     } else {
-        Skin::Windy(windy.add(FoliageMaterial { base: m, extension: Wind {} }))
+        Skin::Windy(
+            windy.add(FoliageMaterial { base: m, extension: Wind { params: LeafParams { leaf } } }),
+        )
     }
 }

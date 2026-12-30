@@ -115,7 +115,7 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
     let face = match quality {
         Quality::Low => 256,
         Quality::Medium => 512,
-        Quality::High => 1024,
+        Quality::High | Quality::Ultra => 1024,
     };
     let background = cubemap(&[render(face, |d| m.radiance(d, true))]);
 

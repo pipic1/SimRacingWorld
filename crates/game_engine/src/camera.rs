@@ -282,16 +282,15 @@ fn spawn(mut commands: Commands, quality: Res<Quality>, settings: Res<Settings>)
 pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings) {
     if settings.aces {
         // ACES assombrit : on rend un demi-diaphragme.
-        let grading = ColorGrading {
-            global: ColorGradingGlobal {
-                exposure: crate::exposure::OPEN,
-                post_saturation: 0.88,
-                ..default()
-            },
-            // Ombres un peu débouchées, comme sur une prise de vue réelle.
-            shadows: ColorGradingSection { gamma: 1.05, ..default() },
+        let global = ColorGradingGlobal {
+            exposure: crate::exposure::OPEN,
+            post_saturation: 0.88,
             ..default()
         };
+        // Ombres débouchées, comme sur une prise de vue réelle. Le même gamma partout : réservé
+        // aux ombres, il découpait les dégradés là où elles commencent.
+        let section = ColorGradingSection { gamma: 1.14, ..default() };
+        let grading = ColorGrading::with_identical_sections(global, section);
         camera.insert((Tonemapping::AcesFitted, grading));
     } else {
         // AgX seul rend les teintes ternes. Pas de `contrast` : il retranche une valeur fixe et
@@ -322,9 +321,12 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
     if settings.blur {
         camera.insert(MotionBlur { shutter_angle: 0.3, samples: 4 });
     }
-    let high = quality == Quality::High;
+    let high = quality >= Quality::High;
+    let ultra = quality == Quality::Ultra;
     if settings.occlusion {
-        let quality_level = if high {
+        let quality_level = if ultra {
+            ScreenSpaceAmbientOcclusionQualityLevel::Ultra
+        } else if high {
             ScreenSpaceAmbientOcclusionQualityLevel::High
         } else {
             ScreenSpaceAmbientOcclusionQualityLevel::Medium
@@ -337,7 +339,11 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
     if high && settings.volumetrics {
         // Pas d'ambiance : Bevy la compte à rebours, la plus forte sur ce qui touche l'objectif,
         // et tout l'habitacle passait au gris.
-        camera.insert(VolumetricFog { step_count: 48, ambient_intensity: 0.0, ..default() });
+        camera.insert(VolumetricFog {
+            step_count: if ultra { 96 } else { 48 },
+            ambient_intensity: 0.0,
+            ..default()
+        });
     }
 }
 
@@ -352,6 +358,7 @@ fn follow(
     time: Res<Time>,
     stage: Res<Stage>,
     photo: Res<crate::menu::Photo>,
+    settings: Res<Settings>,
     mut rig: ResMut<CameraRig>,
     camera: Single<(&mut Transform, &mut Projection), With<GameCamera>>,
 ) {
@@ -363,7 +370,7 @@ fn follow(
     let (mut transform, mut projection) = camera.into_inner();
     *transform = rig.view(&stage);
     if let Projection::Perspective(p) = projection.as_mut() {
-        p.fov = rig.fov;
+        p.fov = rig.fov + settings.fov.to_radians();
     }
 }
 
