@@ -16,6 +16,8 @@ struct GroundParams {
     photo: vec4<f32>,
     // Présence de la photo ; textures détaillées ; largeur du fondu de bordure (m).
     options: vec4<f32>,
+    // Emprise de la carte du ciel visible : coin, puis inverse de l'étendue.
+    open: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: GroundParams;
@@ -24,6 +26,8 @@ struct GroundParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var surfaces: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var photo: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var photo_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var open_sky: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var open_sampler: sampler;
 
 const GRASS: i32 = 0;
 const ROCK: i32 = 1;
@@ -328,7 +332,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.reflectance = vec3(0.08);
     pbr.material.metallic = 0.0;
     // L'occlusion d'écran est déjà dans `pbr` : la matière la complète.
-    pbr.diffuse_occlusion *= vec3(ground.occlusion);
+    let sky = textureSampleLevel(open_sky, open_sampler, (q - params.open.xy) * params.open.zw, 0.0).r;
+    // Le peu qui reste vient des alentours : plus chaud que le bleu du ciel.
+    pbr.diffuse_occlusion *= ground.occlusion * mix(vec3(1.06, 1.0, 0.86), vec3(1.0), sky) * sky;
     if spot.detailed {
         pbr.N = normalize(normal + ground.tilt * (1.0 - 0.5 * spot.far));
     }

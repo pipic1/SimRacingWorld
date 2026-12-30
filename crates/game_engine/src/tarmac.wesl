@@ -10,9 +10,13 @@ import bevy_pbr::render::{
 
 struct TarmacParams {
     road: vec4<f32>,
+    // Emprise de la carte du ciel visible : coin, puis inverse de l'étendue.
+    open: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: TarmacParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var open_sky: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var open_sampler: sampler;
 
 const TILE: f32 = 1.5;
 
@@ -155,6 +159,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     pbr.material.base_color = vec4(color, 1.0);
     pbr.material.perceptual_roughness = clamp(rough, 0.089, 1.0);
+
+    let sky = textureSampleLevel(open_sky, open_sampler, (q - params.open.xy) * params.open.zw, 0.0).r;
+    pbr.diffuse_occlusion *= sky;
+    pbr.specular_occlusion *= sky;
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr);

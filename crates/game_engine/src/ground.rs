@@ -31,6 +31,7 @@ const PHOTO_FADE: f32 = 70.0;
 pub struct GroundParams {
     photo: Vec4,
     options: Vec4,
+    open: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -47,6 +48,10 @@ pub struct GroundLayers {
     #[texture(104)]
     #[sampler(105)]
     photo: Option<Handle<Image>>,
+    /// Part du ciel visible (voir `openness.rs`).
+    #[texture(106)]
+    #[sampler(107)]
+    open_sky: Handle<Image>,
 }
 
 impl MaterialExtension for GroundLayers {
@@ -120,6 +125,7 @@ fn surface(t: &PbrTextures) -> Vec<u8> {
 pub fn material(
     arrays: &Arrays<Handle<Image>>,
     photo: Option<(Handle<Image>, [f32; 2], [f32; 2])>,
+    (open_sky, open): (Handle<Image>, Vec4),
     detailed: bool,
 ) -> GroundMaterial {
     let (min, size) = photo.as_ref().map_or(([0.0; 2], [1.0; 2]), |(_, min, size)| (*min, *size));
@@ -135,7 +141,9 @@ pub fn material(
                     fade,
                     0.0,
                 ),
+                open,
             },
+            open_sky,
             colors: arrays.colors.clone(),
             surfaces: arrays.surfaces.clone(),
             photo: photo.map(|p| p.0),

@@ -18,6 +18,7 @@ mod input;
 mod loading;
 mod marks;
 mod menu;
+mod openness;
 mod pacenotes;
 mod race;
 mod scene;

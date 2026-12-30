@@ -190,16 +190,21 @@ fn receive(
     }
 
     let root = commands.spawn((WorldRoot, Transform::default(), Visibility::default())).id();
-    let Built { project, world, chunks, ground, models, cells, sky, horizon, aerial, .. } = *built;
+    let Built {
+        project, world, chunks, ground, models, cells, sky, openness, horizon, aerial, ..
+    } = *built;
+    let open_sky = (images.add(openness.image), openness.place);
     if let Some(Skin::Tarmac(handle)) = materials.0.get(&MaterialId::Asphalt)
         && let Some(mut road) = roads.get_mut(handle)
     {
         let widths = world.line.samples.iter().map(|s| s.width);
-        road.extension.params = tarmac::params(&project, widths);
+        road.extension.params = tarmac::params(&project, widths, open_sky.1);
+        road.extension.open_sky = Some(open_sky.0.clone());
     }
     if let Some(arrays) = &soil_textures.0 {
         let photo = aerial.map(|a| (images.add(a.albedo), a.min, a.size));
-        let material = soils.add(ground::material(arrays, photo, *quality > Quality::Low));
+        let material =
+            soils.add(ground::material(arrays, photo, open_sky, *quality > Quality::Low));
         for (mesh, aabb, origin) in ground {
             // Le relief est lisse à l'échelle des ombres portées : l'y inscrire doublerait
             // le coût des cascades pour de l'acné sur les pentes rasantes.

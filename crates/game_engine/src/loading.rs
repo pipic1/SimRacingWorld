@@ -7,6 +7,7 @@
 use crate::Quality;
 use crate::assets::{self, TextureSet};
 use crate::ground::{self, Arrays};
+use crate::openness::Openness;
 use crate::sky::{self, Air, Sky};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -61,6 +62,7 @@ pub struct Built {
     /// Sol naturel, accotements herbeux compris.
     pub ground: Vec<(Mesh, Aabb, Vec3)>,
     pub sky: Sky,
+    pub openness: Openness,
     pub horizon: Option<Horizon>,
     pub aerial: Option<Aerial>,
 }
@@ -319,6 +321,7 @@ fn build(
             .into_iter()
             .collect()
     });
+    let openness = crate::openness::bake(&world);
     let sky = sky::bake(&project.biome, project.seed, quality);
     let horizon = world.backdrop.take().map(|b| {
         let n = world.line.samples.len() as f32;
@@ -346,6 +349,7 @@ fn build(
         ground_textures,
         ground,
         sky,
+        openness,
         horizon,
         aerial,
     })

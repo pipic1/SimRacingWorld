@@ -14,17 +14,24 @@ pub type TarmacMaterial = ExtendedMaterial<StandardMaterial, Tarmac>;
 pub struct TarmacParams {
     /// Demi-largeur de la spéciale (m), humidité de 0 à 1 ; le reste est libre.
     pub road: Vec4,
+    /// Emprise de la carte du ciel visible : coin, puis inverse de l'étendue.
+    pub open: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct Tarmac {
     #[uniform(100)]
     pub params: TarmacParams,
+    /// Part du ciel visible (voir `openness.rs`).
+    #[texture(101)]
+    #[sampler(102)]
+    pub open_sky: Option<Handle<Image>>,
 }
 
 impl Default for Tarmac {
     fn default() -> Self {
-        Self { params: TarmacParams { road: vec4(3.0, 0.1, 0.0, 0.0) } }
+        let params = TarmacParams { road: vec4(3.0, 0.1, 0.0, 0.0), open: Vec4::ZERO };
+        Self { params, open_sky: None }
     }
 }
 
@@ -35,13 +42,17 @@ impl MaterialExtension for Tarmac {
 }
 
 /// Réglages tirés du projet : largeur moyenne et temps qu'il fait.
-pub fn params(project: &TrackProject, widths: impl ExactSizeIterator<Item = f32>) -> TarmacParams {
+pub fn params(
+    project: &TrackProject,
+    widths: impl ExactSizeIterator<Item = f32>,
+    open: Vec4,
+) -> TarmacParams {
     let count = widths.len().max(1) as f32;
     let half = 0.5 * widths.sum::<f32>() / count;
     let biome = &project.biome;
     let damp = if biome.sun == SunPreset::Overcast { 0.55 } else { 0.08 };
     let wet = (damp + 0.6 * biome.fog).clamp(0.0, 1.0);
-    TarmacParams { road: vec4(half, wet, 0.0, 0.0) }
+    TarmacParams { road: vec4(half, wet, 0.0, 0.0), open }
 }
 
 pub struct TarmacPlugin;
