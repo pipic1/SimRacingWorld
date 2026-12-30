@@ -7,11 +7,14 @@
 //! Tout est placé dans le repère de la caisse : +X à droite, −Z vers l'avant.
 
 use crate::Quality;
-use crate::camera::{CameraKind, CameraRig};
+use crate::camera::{CameraKind, CameraRig, GameCamera};
 use crate::shape::Shape;
 use crate::stage::{Stage, Tick};
 use crate::vehicle::MAX_RPM;
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::{Exposure, Hdr, RenderTarget};
+use bevy::core_pipeline::Skybox;
+use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::NotShadowCaster;
 use bevy::math::Affine2;
 use bevy::platform::collections::HashMap;
@@ -47,6 +50,13 @@ struct Forearm(f32);
 #[derive(Component)]
 struct Diode(usize);
 
+/// Caméra du rétroviseur, tournée vers l'arrière et rendue dans une image.
+#[derive(Component)]
+struct RearView;
+
+/// Image du rétroviseur, aux proportions de la glace.
+const REAR: [u32; 2] = [512, 128];
+
 #[derive(Resource)]
 struct Panel {
     image: Handle<Image>,
@@ -60,7 +70,7 @@ pub struct CockpitPlugin;
 
 impl Plugin for CockpitPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, animate.in_set(Tick::Show));
+        app.add_systems(Update, (animate, look_back).in_set(Tick::Show));
     }
 }
 
@@ -263,12 +273,46 @@ pub fn spawn(
         reflectance: 0.12,
         ..default()
     });
-    let mirror = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.42, 0.45, 0.48),
-        perceptual_roughness: 0.08,
-        metallic: 1.0,
-        ..default()
-    });
+    let mirror = if fine {
+        // Lumière linéaire, avant développement : la caméra principale s'en charge.
+        let format = TextureFormat::Rgba16Float;
+        let rear = images.add(Image::new_target_texture(REAR[0], REAR[1], format, None));
+        commands.spawn((
+            RearView,
+            Camera3d::default(),
+            Camera { order: -1, is_active: false, ..default() },
+            RenderTarget::Image(rear.clone().into()),
+            Hdr,
+            Msaa::Off,
+            Tonemapping::None,
+            Projection::Perspective(PerspectiveProjection {
+                fov: 0.24,
+                near: 0.1,
+                far: 150_000.0,
+                ..default()
+            }),
+            // Derrière le hayon, pour que la caisse ne bouche pas la vue.
+            Transform::from_xyz(0.0, 0.62, 2.12).looking_to(vec3(0.0, -0.05, 1.0), Vec3::Y),
+            ChildOf(body),
+        ));
+        StandardMaterial {
+            base_color: Color::srgb(0.88, 0.90, 0.92),
+            base_color_texture: Some(rear),
+            // Une glace inverse la gauche et la droite de ce que voit la caméra.
+            uv_transform: Affine2::from_scale_angle_translation(vec2(-1.0, 1.0), 0.0, Vec2::X),
+            unlit: true,
+            fog_enabled: false,
+            ..default()
+        }
+    } else {
+        StandardMaterial {
+            base_color: Color::srgb(0.42, 0.45, 0.48),
+            perceptual_roughness: 0.08,
+            metallic: 1.0,
+            ..default()
+        }
+    };
+    let mirror = materials.add(mirror);
     let mut lamp = |r: f32, g: f32, b: f32| {
         materials.add(StandardMaterial {
             base_color: Color::srgb(0.03 + 0.2 * r.min(1.0), 0.03 + 0.2 * g.min(1.0), 0.03),
@@ -514,6 +558,30 @@ fn animate(
         // La matière relie la nouvelle version de l'image.
         let _ = materials.get_mut(&panel.material);
     }
+}
+
+/// Le rétroviseur reprend le ciel et l'exposition de la vue principale. Il n'est rendu
+/// qu'en vue pilote, une image sur deux : l'œil n'y voit rien et le coût est divisé.
+#[allow(clippy::type_complexity)]
+fn look_back(
+    mut commands: Commands,
+    rig: Res<CameraRig>,
+    rear: Option<Single<(Entity, &mut Camera), With<RearView>>>,
+    main: Single<
+        (&Skybox, &EnvironmentMapLight, &Exposure, &DistanceFog),
+        (With<GameCamera>, Without<RearView>),
+    >,
+    dressed: Query<(), (With<GameCamera>, Changed<Skybox>)>,
+    mut odd: Local<bool>,
+) {
+    let Some(rear) = rear else { return };
+    let (entity, mut camera) = rear.into_inner();
+    if !dressed.is_empty() {
+        let (sky, ambient, exposure, fog) = main.into_inner();
+        commands.entity(entity).insert((sky.clone(), ambient.clone(), *exposure, fog.clone()));
+    }
+    *odd = !*odd;
+    camera.is_active = *odd && rig.kind() == CameraKind::Cockpit;
 }
 
 #[cfg(test)]
