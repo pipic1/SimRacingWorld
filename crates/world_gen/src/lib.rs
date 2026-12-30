@@ -161,7 +161,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     };
     barriers.mapped(&map.hedges, &map.walls);
     barriers.mapped_fences(&map.fences);
-    barriers.roadside(&relief, cover);
+    barriers.roadside(&relief, cover, &towns[0]);
     items.extend(roadside::mapped_furniture(&mut site, &map));
     items.extend(roadside::furniture(&mut site, start_distance(&line), finish_distance(&line)));
     let mut scenery = scenery::Scenery {
@@ -204,7 +204,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
 
     let trees = flora::trees(&site, &map.cover, &map.leaves, &map.trees);
     items.extend(trees);
-    items.extend(flora::verges(&site, &map.cover));
+    items.extend(flora::verges(&site, &map.cover, &towns[0]));
     let mut placed = flora::props(project, &world);
     // Une arche posée à la main au même endroit que celle du chrono ferait doublon.
     let auto = if world.line.closed { 1 } else { 2 };

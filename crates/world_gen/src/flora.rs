@@ -265,7 +265,7 @@ fn scatter(
 }
 
 /// Bas-côtés : touffes d'herbe, rochers, balises de virage et jalons à neige.
-pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
+pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> Vec<Placement> {
     let relief = site.relief;
     let (path, project) = (&relief.main, relief.project);
     let biome = &project.biome;
@@ -287,12 +287,17 @@ pub fn verges(site: &Site, cover: &LandCover) -> Vec<Placement> {
             / (path.nodes[b].dist - path.nodes[a].dist).abs().max(1.0);
         for (which, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let edge = node.half + sec.extra();
+            let paved = town.sides[which][i];
             let mut put = |model: &'static str,
                            l: f32,
                            along: f32,
                            yaw: f32,
                            scale: f32,
                            margin: f32| {
+                // Trottoir net : rien n'y pousse ni n'y traîne.
+                if paved && l < node.half + crate::road::SIDEWALK + 0.9 {
+                    return None;
+                }
                 let q = node.at(sec, side * l);
                 let p = [q[0] + node.forward[0] * along, q[2] + node.forward[1] * along];
                 let hit = path.nearest(p, 40.0)?;

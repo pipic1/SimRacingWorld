@@ -73,7 +73,12 @@ impl Barriers<'_, '_> {
 
     /// Bords de la spéciale : glissières dans les virages exposés, puis tronçons de
     /// murets et de haies tirés au sort (coupés en zone résidentielle / parking).
-    pub fn roadside(&mut self, relief: &Relief, cover: &crate::terrain::LandCover) {
+    pub fn roadside(
+        &mut self,
+        relief: &Relief,
+        cover: &crate::terrain::LandCover,
+        town: &crate::road::Sidewalk,
+    ) {
         let biome = relief.project.biome;
         let path = &relief.main;
         let sec = path.section;
@@ -103,6 +108,10 @@ impl Barriers<'_, '_> {
                 })
                 .collect();
             exposed = spread(&exposed, 4);
+            // En ville, le trottoir remplace la glissière.
+            for (e, paved) in exposed.iter_mut().zip(&town.sides[which as usize]) {
+                *e &= !paved;
+            }
             let mut kinds = vec![Kind::None; n];
             let (mut i, mut block) = (0, 0);
             while i < n {

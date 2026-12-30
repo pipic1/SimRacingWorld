@@ -57,9 +57,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Poussière et gravillons poussés vers les bords.
     let ragged = noise(q / 0.9) - 0.5 + 0.6 * (noise(q / 6.0) - 0.5);
-    let dust = on_road * smoothstep(half - 1.0, half - 0.1, abs(across) + ragged);
+    let dust = on_road * smoothstep(half - 0.55, half + 0.05, abs(across) + ragged);
     let grit = step(0.72, hash(vec2<i32>(floor(q / 0.035)))) * (1.0 - smoothstep(10.0, 40.0, distance));
-    color = mix(color, vec3(0.17, 0.145, 0.115), 0.65 * dust);
+    color = mix(color, vec3(0.12, 0.105, 0.085), 0.45 * dust);
     color *= 1.0 + 0.9 * grit * dust;
     rough = mix(rough, 0.95, dust);
 

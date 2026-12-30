@@ -165,12 +165,24 @@ fn boulder(seed: u64, subdivisions: usize, squash: f32) -> Parts {
             })
             .collect();
     }
+    // Plans de cassure : des méplats et des arêtes, comme un bloc éclaté.
+    let mut rng = Rng::new(seed ^ 0xB10C);
+    let cuts: Vec<(V3, f32)> = (0..7)
+        .map(|_| {
+            let dir = [rng.range(-1.0, 1.0), rng.range(-0.5, 1.0), rng.range(-1.0, 1.0)];
+            (normalize(dir), rng.range(0.34, 0.5))
+        })
+        .collect();
     let mut mesh = MeshData::default();
     let tile = MaterialId::Rock.tile_size() * 0.5;
     for t in tris {
         let ps = t.map(|p| {
             let k = 0.55 + 0.17 * fbm(seed, p[0] * 1.6 + p[1] * 0.7, p[2] * 1.6 - p[1] * 1.3, 0, 3);
-            [p[0] * k, p[1] * k * squash + 0.18, p[2] * k]
+            let k = cuts.iter().fold(k, |k, (n, d)| {
+                let towards = p[0] * n[0] + p[1] * n[1] + p[2] * n[2];
+                if towards > 1e-3 { k.min(d / towards) } else { k }
+            });
+            [p[0] * k * 1.3, p[1] * k * squash + 0.18, p[2] * k * 0.9]
         });
         let n = cross(sub(ps[1], ps[0]), sub(ps[2], ps[0])).map(f32::abs);
         let uvs = ps.map(|p| {
