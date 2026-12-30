@@ -25,6 +25,8 @@ pub struct LandCover {
     pub parkings: Vec<Polygon>,
     /// Lecture de la photo aérienne, qui prime sur les bois supposés.
     pub survey: Option<Survey>,
+    /// Ni carte ni photo ne montre les limites des prés : un parcellaire est supposé.
+    pub plots: bool,
 }
 
 /// Ce qui pousse dans un champ.
@@ -41,7 +43,7 @@ impl Crop {
     fn tint(self) -> V3 {
         match self {
             Crop::Stubble => [2.1, 2.5, 2.3],
-            Crop::Green => [0.62, 1.55, 0.80],
+            Crop::Green => [0.66, 2.05, 0.42],
             Crop::Ploughed => [1.0; 3],
         }
     }
@@ -355,7 +357,7 @@ pub struct Tint<'a> {
     relief: &'a Relief<'a>,
     climate: Climate,
     forests: Vec<&'a Polygon>,
-    meadows: Vec<&'a Polygon>,
+    cover: &'a LandCover,
 }
 
 impl<'a> Tint<'a> {
@@ -364,7 +366,7 @@ impl<'a> Tint<'a> {
             relief,
             climate: Climate::new(relief.project),
             forests: nearby(&cover.forests, min, 10.0),
-            meadows: nearby(&cover.meadows, min, 10.0),
+            cover,
         }
     }
 
@@ -374,14 +376,17 @@ impl<'a> Tint<'a> {
             relief,
             climate: Climate::new(relief.project),
             forests: cover.forests.iter().collect(),
-            meadows: cover.meadows.iter().collect(),
+            cover,
         }
     }
 
     pub fn grass(&self, p: V2) -> V3 {
         let mut c = self.climate.grass_tint(p, self.relief.natural(p[0], p[1]), 1.0);
-        if depth(&self.meadows, p) > 0.0 {
-            c = [c[0] * 1.08, c[1] * 1.1, c[2] * 0.95];
+        // Chaque pré a sa couleur ; en altitude, l'alpage est d'un seul tenant.
+        let high = smoothstep(1100.0, 1600.0, self.relief.natural(p[0], p[1]));
+        if high < 1.0 {
+            let own = crate::parcels::meadow_tint(self.cover, self.climate.seed, p);
+            c = std::array::from_fn(|k| c[k] * lerp(own[k], 1.0, high));
         }
         shaded(c, smoothstep(-6.0, 4.0, depth(&self.forests, p)))
     }

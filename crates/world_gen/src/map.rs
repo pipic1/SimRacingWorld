@@ -106,6 +106,9 @@ impl MapData {
                 _ => m.trees.push(pts[0]),
             }
         }
+        // Limites relevées ou visibles sur la photo : rien à inventer.
+        let surveyed = m.hedges.len() + m.walls.len() >= crate::parcels::SURVEYED;
+        m.cover.plots = !surveyed && project.imagery.is_none();
         m
     }
 

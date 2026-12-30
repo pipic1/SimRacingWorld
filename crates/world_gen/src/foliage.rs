@@ -407,10 +407,10 @@ fn blades(art: &mut Art, rng: &mut Rng, count: usize, tall: bool) {
         let x = 0.5 + rng.range(-0.44, 0.44) * rng.range(0.4, 1.0);
         let lean = -(x - 0.5) * 0.75 + rng.range(-0.22, 0.22);
         let r = rng.unit();
-        let c = if r < if tall { 0.34 } else { 0.2 } {
+        let c = if r < if tall { 0.16 } else { 0.07 } {
             [0.44, 0.41, 0.25]
         } else {
-            blend([0.2, 0.275, 0.115], [0.32, 0.375, 0.165], rng.unit())
+            blend([0.21, 0.31, 0.115], [0.33, 0.43, 0.165], rng.unit())
         };
         let k = lerp(0.7, 1.08, layer) * rng.range(0.86, 1.14);
         let reach = 0.95 * (1.0 - 0.6 * ((x - 0.5) * 2.0).abs());
@@ -426,8 +426,8 @@ fn blades(art: &mut Art, rng: &mut Rng, count: usize, tall: bool) {
             color: [tone(c, k * 0.5), tone(c, k * 1.15)],
         });
         // Épis des graminées hautes.
-        if tall && len > 0.55 && i % 4 == 0 {
-            let straw = tone([0.43, 0.385, 0.26], rng.range(0.8, 1.1));
+        if tall && len > 0.55 && i % 7 == 0 {
+            let straw = tone([0.42, 0.41, 0.25], rng.range(0.8, 1.1));
             for j in 0..26 {
                 let t = 0.72 + 0.28 * j as f32 / 26.0;
                 let (p, a) = path[(t * (path.len() - 1) as f32) as usize];

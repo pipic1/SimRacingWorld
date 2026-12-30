@@ -44,10 +44,12 @@ pub enum MaterialId {
     BirchBark,
     /// Arbres entiers vus de loin, cuits dans une planche (découpe alpha, double face).
     TreeFar,
+    /// Feuillage serré et opaque : le volume des haies.
+    Hedge,
 }
 
 impl MaterialId {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Asphalt,
         Self::Gravel,
         Self::Dirt,
@@ -71,6 +73,7 @@ impl MaterialId {
         Self::Snow,
         Self::BirchBark,
         Self::TreeFar,
+        Self::Hedge,
     ];
 
     /// Identifiant ASCII stable (noms de fichiers et de matériaux exportés).
@@ -99,6 +102,7 @@ impl MaterialId {
             Self::Snow => "snow",
             Self::BirchBark => "birch_bark",
             Self::TreeFar => "tree_far",
+            Self::Hedge => "hedge",
         }
     }
 

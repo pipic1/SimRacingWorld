@@ -284,7 +284,7 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         // ACES assombrit : on rend un demi-diaphragme.
         let global = ColorGradingGlobal {
             exposure: crate::exposure::OPEN,
-            post_saturation: 0.88,
+            post_saturation: 0.98,
             ..default()
         };
         // Ombres débouchées, comme sur une prise de vue réelle. Le même gamma partout : réservé

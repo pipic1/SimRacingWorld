@@ -4,11 +4,12 @@
 
 use crate::barriers::{Barriers, Post};
 use crate::flora::Placement;
-use crate::geom::{Polygon, V2, dist2, lerp, smoothstep};
+use crate::geom::{Polygon, V2, V3, dist2, lerp, smoothstep};
 use crate::landscape::{Climate, noise};
 use crate::map::MapData;
 use crate::noise::{hash2, mix};
 use crate::relief::Relief;
+use crate::terrain::LandCover;
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
@@ -17,25 +18,49 @@ const REACH: f32 = 280.0;
 /// Dimensions moyennes d'une parcelle (m).
 const PLOT: V2 = [104.0, 58.0];
 const STEP: f32 = 2.0;
-/// Nombre de haies et murets à partir duquel la carte est jugée complète.
-const SURVEYED: usize = 25;
+/// Nombre de haies et murets relevés à partir duquel la carte est jugée complète.
+pub const SURVEYED: usize = 25;
 const ASH: [&str; 3] = ["ash_a", "ash_b", "ash_c"];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Edge {
     Wall,
-    Ash,
-    /// Frênes plantés le long d'un muret.
+    /// Haie continue, d'où montent chênes et frênes.
+    Hedge,
+    /// Arbres plantés le long d'un muret.
     Both,
 }
 
 /// Hasard commun à toute une limite, pour qu'un muret se poursuive d'une parcelle à l'autre.
 fn edge(seed: u64, a: i32, b: i32) -> Option<Edge> {
     match hash2(seed ^ 0xB0C, a, b) {
-        r if r < 0.34 => Some(Edge::Wall),
-        r if r < 0.62 => Some(Edge::Ash),
-        r if r < 0.84 => Some(Edge::Both),
+        r if r < 0.62 => Some(Edge::Hedge),
+        r if r < 0.76 => Some(Edge::Wall),
+        r if r < 0.92 => Some(Edge::Both),
         _ => None,
+    }
+}
+
+/// Teinte propre à une parcelle : pâture grasse, pré fauché, foin blond, herbe haute sombre.
+fn shade(draw: f32) -> V3 {
+    match draw {
+        v if v < 0.46 => [0.98, 1.04, 0.95],
+        v if v < 0.62 => [1.18, 1.18, 0.90],
+        v if v < 0.82 => [1.75, 1.18, 1.15],
+        _ => [0.72, 0.88, 0.78],
+    }
+}
+
+/// Teinte du pré qui contient ce point : celui de la carte, sinon celui du parcellaire supposé.
+pub fn meadow_tint(cover: &LandCover, seed: u64, p: V2) -> V3 {
+    let mapped = cover.meadows.iter().position(|m| m.near(p, 0.0) && m.sdf(p) < 0.0);
+    match mapped {
+        Some(k) => shade(hash2(seed ^ 0xB9, k as i32, 1)),
+        None if cover.plots => {
+            let (i, j) = Grid::new(seed).cell(p);
+            shade(hash2(seed ^ 0xBA, i, j))
+        }
+        None => [1.0; 3],
     }
 }
 
@@ -53,8 +78,7 @@ pub fn build(barriers: &mut Barriers, relief: &Relief, map: &MapData) {
     }
     // Une carte qui relève déjà haies et murets, ou une photo aérienne, montre les vraies
     // limites : ne rien inventer par-dessus.
-    let surveyed = map.hedges.len() + map.walls.len() >= SURVEYED;
-    if !surveyed && relief.project.imagery.is_none() {
+    if map.cover.plots {
         lines.extend(plots(seed, &line));
     }
     let climate = Climate::new(relief.project);
@@ -69,12 +93,12 @@ pub fn build(barriers: &mut Barriers, relief: &Relief, map: &MapData) {
         // Sur une photo, les arbres des limites se voient : la lecture les plante elle-même.
         let photographed = points.first().is_some_and(|p| map.cover.seen(*p).is_some());
         let kind = match kind {
-            Edge::Ash if photographed => continue,
+            Edge::Hedge if photographed => continue,
             Edge::Both if photographed => Edge::Wall,
             k => k,
         };
         for run in runs(barriers, relief, map, &climate, &line, &points, kind != Edge::Wall) {
-            if kind != Edge::Ash {
+            if kind != Edge::Hedge {
                 let height = 0.72 + 0.25 * hash2(seed ^ 0xB1, run[0].p[0] as i32, 0);
                 barriers.field_wall(&run, height);
                 cairn(barriers, run[0].p, seed);
@@ -82,25 +106,73 @@ pub fn build(barriers: &mut Barriers, relief: &Relief, map: &MapData) {
             if kind != Edge::Wall {
                 ashes(barriers, &run, seed, kind == Edge::Both);
             }
+            if kind == Edge::Hedge {
+                barriers.hedge(&run);
+            }
         }
     }
 }
 
 /// Parcelles en quinconce : longues limites parallèles, refends décalés d'une bande à l'autre.
-fn plots(seed: u64, line: &[V2]) -> Vec<(Vec<V2>, Edge)> {
-    let turn = hash2(seed ^ 0xB2, 0, 0) * TAU;
-    let (s, c) = turn.sin_cos();
-    let to = |p: V2| [(p[0] * c + p[1] * s) / PLOT[0], (p[1] * c - p[0] * s) / PLOT[1]];
-    let from = |q: V2| {
+struct Grid {
+    seed: u64,
+    turn: V2,
+}
+
+impl Grid {
+    fn new(seed: u64) -> Self {
+        let (s, c) = (hash2(seed ^ 0xB2, 0, 0) * TAU).sin_cos();
+        Self { seed, turn: [s, c] }
+    }
+
+    /// Du monde à la grille, où une parcelle mesure une unité.
+    fn to(&self, p: V2) -> V2 {
+        let [s, c] = self.turn;
+        [(p[0] * c + p[1] * s) / PLOT[0], (p[1] * c - p[0] * s) / PLOT[1]]
+    }
+
+    fn from(&self, q: V2) -> V2 {
+        let [s, c] = self.turn;
         let (x, y) = (q[0] * PLOT[0], q[1] * PLOT[1]);
         [x * c - y * s, x * s + y * c]
-    };
-    // Sommet d'une bande, légèrement déplacé : rien n'est droit à la campagne.
-    let node = |i: i32, j: i32| {
-        let shift = hash2(seed ^ 0xB3, j, 7);
-        let wander = |k: u64| hash2(seed ^ k, i, j) - 0.5;
+    }
+
+    /// Sommet d'une bande, légèrement déplacé : rien n'est droit à la campagne.
+    fn node(&self, i: i32, j: i32) -> V2 {
+        let shift = hash2(self.seed ^ 0xB3, j, 7);
+        let wander = |k: u64| hash2(self.seed ^ k, i, j) - 0.5;
         [i as f32 + shift + 0.30 * wander(0xB4), j as f32 + 0.34 * wander(0xB5)]
-    };
+    }
+
+    /// Point de la limite `j` à l'abscisse `x`, et indice du sommet qui le précède.
+    fn along(&self, j: i32, x: f32) -> (f32, i32) {
+        let near = (x - hash2(self.seed ^ 0xB3, j, 7)).floor() as i32;
+        let i = if self.node(near, j)[0] > x {
+            near - 1
+        } else if self.node(near + 1, j)[0] <= x {
+            near + 1
+        } else {
+            near
+        };
+        let (l, r) = (self.node(i, j), self.node(i + 1, j));
+        let t = ((x - l[0]) / (r[0] - l[0]).max(0.1)).clamp(0.0, 1.0);
+        (lerp(l[1], r[1], t), i)
+    }
+
+    /// Parcelle qui contient un point du monde.
+    fn cell(&self, p: V2) -> (i32, i32) {
+        let q = self.to(p);
+        let base = q[1].floor() as i32;
+        let j = (base - 1..=base + 1).rev().find(|j| self.along(*j, q[0]).0 <= q[1]);
+        let j = j.unwrap_or(base - 1);
+        (self.along(j, q[0]).1, j)
+    }
+}
+
+fn plots(seed: u64, line: &[V2]) -> Vec<(Vec<V2>, Edge)> {
+    let grid = Grid::new(seed);
+    let (to, from) = (|p: V2| grid.to(p), |q: V2| grid.from(q));
+    let node = |i: i32, j: i32| grid.node(i, j);
     let mut cells: BTreeMap<(i32, i32), ()> = BTreeMap::new();
     for p in line {
         let q = to(*p);
@@ -119,11 +191,8 @@ fn plots(seed: u64, line: &[V2]) -> Vec<(Vec<V2>, Edge)> {
         // Refend : de ce sommet jusqu'à la limite suivante, sans la dépasser.
         if let Some(kind) = edge(seed ^ 0x99, i, j) {
             let a = node(i, j);
-            let shift = |j: i32| hash2(seed ^ 0xB3, j, 7);
-            let k = (a[0] - shift(j + 1)).floor() as i32;
-            let (l, r) = (node(k, j + 1), node(k + 1, j + 1));
-            let t = ((a[0] - l[0]) / (r[0] - l[0]).max(0.1)).clamp(0.0, 1.0);
-            out.push((vec![from(a), from([a[0], lerp(l[1], r[1], t)])], kind));
+            let end = grid.along(j + 1, a[0]).0;
+            out.push((vec![from(a), from([a[0], end])], kind));
         }
     }
     out
@@ -225,35 +294,56 @@ pub fn ashes(barriers: &mut Barriers, run: &[Post], seed: u64, along_wall: bool)
         wait -= len;
         if wait <= 0.0 {
             // Un têtard sur deux ; les bouts de haie sont plus bas.
-            let model = ASH[match r(2) {
-                v if v < 0.48 => 2,
-                v if v < 0.76 => 1,
-                _ => 0,
-            }];
+            let model = match r(2) {
+                v if v < 0.42 => ASH[(v * 7.0) as usize % 3],
+                v if v < 0.60 => "oak_a",
+                v if v < 0.76 => "oak_b",
+                v if v < 0.86 => "maple_a",
+                v if v < 0.94 => "hazel",
+                _ => "hawthorn",
+            };
             let end = smoothstep(0.0, 6.0, i.min(n - 1 - i) as f32);
             put(model, side, lerp(0.72, 1.0, end) * (0.82 + 0.34 * r(3)), r(4));
-            wait = 4.5 + 5.5 * r(5);
+            // Par bouquets, puis de longs bouts de haie nue.
+            let grove = noise(seed ^ 0xBB, w[0].p, 70.0, 2, 1.0);
+            wait = lerp(24.0, 4.5, smoothstep(-0.35, 0.35, grove)) * (0.6 + 0.8 * r(5));
         }
-        let dense = if along_wall { 0.22 } else { 0.62 };
-        if r(6) < dense {
+        if along_wall && r(6) < 0.22 {
             let model = ["bush_a", "bush_b", "bush_c"][(r(7) * 3.0) as usize % 3];
             put(model, side + 0.5 * (r(8) - 0.5), 0.7 + 0.5 * r(9), r(10));
         }
     }
-    if !along_wall {
-        for w in run.windows(2) {
-            barriers.site.block(w[0].p, w[1].p, 0.6);
-        }
+}
+
+/// Haie qui borde un jardin plutôt qu'un champ.
+pub fn by_a_garden(barriers: &Barriers, run: &[Post], residential: &[Polygon]) -> bool {
+    let middle = run[run.len() / 2].p;
+    residential.iter().any(|r| r.near(middle, 10.0) && r.sdf(middle) < 10.0)
+        || barriers.site.building(middle) < 8.0
+}
+
+/// Arbres d'une haie de la carte, en pleine campagne.
+pub fn shade_hedge(barriers: &mut Barriers, run: &[Post], seed: u64) {
+    if run.len() as f32 * STEP > 24.0 {
+        ashes(barriers, run, mix(seed ^ 0xA5), false);
     }
 }
 
-/// Frênes d'une haie de la carte : seulement en pleine campagne, pas autour des jardins.
-pub fn shade_hedge(barriers: &mut Barriers, run: &[Post], residential: &[Polygon], seed: u64) {
-    let middle = run[run.len() / 2].p;
-    let garden = residential.iter().any(|r| r.near(middle, 10.0) && r.sdf(middle) < 10.0)
-        || barriers.site.building(middle) < 25.0;
-    let long = run.len() as f32 * STEP > 24.0;
-    if long && !garden {
-        ashes(barriers, run, mix(seed ^ 0xA5), false);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plots_and_their_tints_share_the_same_limits() {
+        let grid = Grid::new(7);
+        for (i, j) in [(0, 0), (3, -2), (-5, 4)] {
+            // De part et d'autre d'un refend, puis d'une longue limite.
+            let a = grid.node(i, j);
+            let top = grid.along(j + 1, a[0]).0;
+            let middle = 0.5 * (a[1] + top);
+            assert_eq!(grid.cell(grid.from([a[0] + 0.02, middle])), (i, j));
+            assert_eq!(grid.cell(grid.from([a[0] - 0.02, middle])), (i - 1, j));
+            assert_eq!(grid.cell(grid.from([a[0] + 0.02, top + 0.03])).1, j + 1);
+        }
     }
 }

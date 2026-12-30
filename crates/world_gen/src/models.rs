@@ -50,91 +50,6 @@ pub fn card(mesh: &mut MeshData, base: V3, right: V3, up: V3, n: V3, c: [V3; 2])
     mesh.push_fan(&[v(-0.5, 0.0), v(0.5, 0.0), v(0.5, 1.0), v(-0.5, 1.0)]);
 }
 
-/// Haie vive : volume bosselé d'une tranche à l'autre, hérissé de rameaux. Les deux bouts
-/// ont la même coupe, pour que les modules s'enchaînent.
-fn hedge(seed: u64, cards: usize) -> Parts {
-    let mut rng = Rng::new(seed);
-    let mut leaf = MeshData::default();
-    let slices: usize = if cards > 0 { 7 } else { 3 };
-    // Demi-largeur, hauteur et éclairement de chaque tranche.
-    let mut shapes: Vec<[f32; 3]> = (0..slices)
-        .map(|_| [rng.range(0.32, 0.52), rng.range(1.05, 1.6), rng.range(0.42, 0.66)])
-        .collect();
-    shapes.push(shapes[0]);
-    let ring = |[w, h, _]: [f32; 3]| -> [V2; 7] {
-        [
-            [w * 0.85, -0.25],
-            [w * 1.12, h * 0.42],
-            [w * 0.8, h * 0.85],
-            [w * 0.1, h],
-            [-w * 0.75, h * 0.88],
-            [-w * 1.1, h * 0.46],
-            [-w * 0.85, -0.25],
-        ]
-    };
-    for k in 0..slices {
-        let x = |k: usize| -1.05 + 2.1 * k as f32 / slices as f32;
-        let (near, far) = (ring(shapes[k]), ring(shapes[k + 1]));
-        // Un morceau de feuillage différent, dans un sens ou l'autre, à chaque tranche.
-        let from = rng.range(0.30, 0.44);
-        let (u0, u1) = if rng.unit() < 0.5 { (from, from + 0.26) } else { (from + 0.26, from) };
-        for i in 0..6 {
-            let n = |r: &[V2; 7]| {
-                let (a, b) = (r[i], r[i + 1]);
-                normalize([0.0, 0.3 + (b[0] - a[0]).abs(), (a[0] + b[0]) * 0.9])
-            };
-            let v = |end: usize, r: &[V2; 7], j: usize, u: f32| Vertex {
-                p: [x(end), r[j][1], r[j][0]],
-                n: n(r),
-                uv: SHRUB.uv(u, 0.62 - 0.12 * r[j][1]),
-                // Le pied reste dans l'ombre.
-                c: {
-                    let low = 0.6 + 0.4 * (r[j][1] / 0.8).clamp(0.0, 1.0);
-                    [shapes[end % slices][2] * low; 3]
-                },
-            };
-            leaf.push_fan(&[
-                v(k, &near, i, u0),
-                v(k + 1, &far, i, u1),
-                v(k + 1, &far, i + 1, u1),
-                v(k, &near, i + 1, u0),
-            ]);
-        }
-    }
-    for k in 0..cards {
-        let x = lerp(-0.98, 0.98, (k as f32 + 0.5) / cards as f32) + rng.range(-0.12, 0.12);
-        let [w, h, _] = shapes[((x + 1.05) / 2.1 * slices as f32) as usize % slices];
-        // Flancs, dessus, puis quelques pousses qui dépassent de la silhouette.
-        let place = k % 4;
-        let size = if place == 3 { rng.range(0.45, 0.75) } else { rng.range(0.7, 1.15) };
-        let spin = rng.range(-1.2, 1.2);
-        let (p, n) = match place {
-            0 => ([x, rng.range(0.3, h * 0.85), w], [0.0, 0.35, 1.0]),
-            1 => ([x, rng.range(0.3, h * 0.85), -w], [0.0, 0.35, -1.0]),
-            2 => ([x, h - 0.1, rng.range(-0.2, 0.2)], [0.0, 1.0, 0.0]),
-            _ => ([x, h + rng.range(0.0, 0.22), rng.range(-0.25, 0.25)], [0.0, 0.8, 0.6]),
-        };
-        let n = normalize(n);
-        let right = [spin.cos(), spin.sin(), 0.35 * spin];
-        let up = if place >= 2 {
-            [spin * 0.5, 0.9, rng.range(-0.6, 0.6)]
-        } else {
-            [-spin.sin(), spin.cos(), n[2] * rng.range(0.1, 0.45)]
-        };
-        let base = sub(p, scale(up, size * 0.5));
-        let k = rng.range(0.75, 1.2);
-        card(
-            &mut leaf,
-            base,
-            scale(right, size),
-            scale(up, size),
-            n,
-            [[0.55 * k; 3], [1.08 * k; 3]],
-        );
-    }
-    vec![(MaterialId::Leaves, leaf)]
-}
-
 /// Bloc de basalte : icosaèdre subdivisé, déformé et facetté.
 fn boulder(seed: u64, subdivisions: usize, squash: f32, blocky: bool) -> Parts {
     let g = (1.0 + 5.0f32.sqrt()) * 0.5;
@@ -390,11 +305,11 @@ pub fn library(span: f32) -> Vec<Model> {
         out.push(model(name, lods, Some((0.45, 0.8)), 1.0));
     }
     // Teintes proches du sol de prairie : la touffe en sort sans s'y découper.
-    let dry = [1.2, 1.08, 1.3];
+    let dry = [1.08, 1.12, 1.05];
     for (name, seed, cards, size, tile, tint) in [
-        ("grass_a", 310, 4, [0.70, 0.21], foliage::MEADOW, [1.2, 1.08, 1.35]),
+        ("grass_a", 310, 4, [0.70, 0.21], foliage::MEADOW, [1.0, 1.15, 0.95]),
         ("grass_b", 311, 4, [0.70, 0.30], foliage::TALL, dry),
-        ("grass_c", 312, 5, [0.78, 0.44], foliage::TALL, [1.12, 1.04, 1.25]),
+        ("grass_c", 312, 5, [0.78, 0.44], foliage::TALL, [1.05, 1.1, 1.05]),
         ("grass_d", 313, 4, [0.46, 0.32], foliage::WEEDS, [0.95, 0.95, 0.9]),
     ] {
         let tuft = |n| trees::tuft(seed, n, size, tile, tint);
@@ -403,7 +318,7 @@ pub fn library(span: f32) -> Vec<Model> {
     // Larges nappes d'herbe des prés, au-delà des bas-côtés : peu de triangles, vues de loin.
     for (name, seed, size, tile, tint) in [
         ("grass_e", 314, [1.5, 0.36], foliage::TALL, dry),
-        ("grass_f", 315, [1.7, 0.24], foliage::MEADOW, [1.2, 1.08, 1.35]),
+        ("grass_f", 315, [1.7, 0.24], foliage::MEADOW, [1.0, 1.15, 0.95]),
     ] {
         let clump = |n| trees::tuft(seed, n, size, tile, tint);
         out.push(model(name, vec![(40.0, clump(4)), (110.0, clump(2))], None, 1.0));
@@ -411,7 +326,15 @@ pub fn library(span: f32) -> Vec<Model> {
     let lods = vec![(30.0, trees::fern(320, 7, 0.85)), (75.0, trees::fern(320, 4, 0.9))];
     out.push(model("fern", lods, None, 1.0));
     for (name, seed) in [("hedge_a", 320), ("hedge_b", 321), ("hedge_c", 322), ("hedge_d", 323)] {
-        let lods = vec![(45.0, hedge(seed, 28)), (130.0, hedge(seed, 10)), (450.0, hedge(seed, 0))];
+        let wild = crate::hedges::wild;
+        let lods =
+            vec![(40.0, wild(seed, 6, 210)), (120.0, wild(seed, 4, 46)), (600.0, wild(seed, 2, 0))];
+        out.push(model(name, lods, None, 0.75));
+    }
+    for (name, seed) in [("trim_a", 326), ("trim_b", 327), ("trim_c", 328)] {
+        let trimmed = crate::hedges::trimmed;
+        let lods =
+            vec![(32.0, trimmed(seed, 130)), (90.0, trimmed(seed, 34)), (450.0, trimmed(seed, 0))];
         out.push(model(name, lods, None, 0.75));
     }
     for (name, seed, squash) in [("rock_a", 330, 0.8), ("rock_b", 331, 1.05)] {

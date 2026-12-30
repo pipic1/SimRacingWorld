@@ -144,7 +144,11 @@ impl Climate {
         let alpine = 0.3 * smoothstep(1400.0, 2300.0, h);
         let dry = (self.dryness + alpine + 0.35 * broad + 0.1 * fine).clamp(0.0, 1.0);
         let light = 0.95 + 0.12 * fine + 0.12 * broad;
-        [lerp(0.76, 1.40, dry), lerp(1.06, 1.24, dry), lerp(0.66, 0.82, dry)].map(|v| v * light)
+        // Vert vif des prés de plaine, olive des alpages.
+        let lush = smoothstep(1700.0, 1000.0, h);
+        let green = [lerp(0.76, 1.12, lush), lerp(1.06, 1.38, lush), lerp(0.66, 1.0, lush)];
+        let blond = [lerp(1.40, 1.80, lush), lerp(1.24, 1.62, lush), lerp(0.82, 0.90, lush)];
+        std::array::from_fn(|k| lerp(green[k], blond[k], dry) * light)
     }
 
     pub fn tones(&self, p: V2, h: f32, grain: f32) -> Tones {

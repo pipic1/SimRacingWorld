@@ -189,6 +189,7 @@ pub fn synthesize(material: MaterialId, size: u32, seed: u64) -> PbrTextures {
         MaterialId::Straw => (straw(size, seed), 0.4),
         MaterialId::Rubber => (rubber(size, seed), 1.0),
         MaterialId::Snow => (snow(size, seed), 0.6),
+        MaterialId::Hedge => (hedge(size, seed), 1.0),
     };
     canvas.finish(size, material.tile_size(), strength)
 }
@@ -315,6 +316,41 @@ fn grass(size: u32, seed: u64) -> Canvas {
     }
     // Les brins couvrent plus ou moins selon la taille : la moyenne est ramenée à la même.
     canvas.level(crate::landscape::GRASS);
+    canvas
+}
+
+/// Feuillage de haie vu de face : petites feuilles en couches, trous sombres entre elles.
+fn hedge(size: u32, seed: u64) -> Canvas {
+    let mut canvas = Canvas::fill(size, |u, v| {
+        let k = 1.0 + 0.3 * cloud(seed ^ 1, u, v, 24, 3);
+        Texel::new(shade([0.085, 0.11, 0.055], k), 0.0, 0.95)
+    });
+    let mut rng = Rng::new(seed);
+    let total = 5_200;
+    for i in 0..total {
+        let layer = i as f32 / total as f32;
+        let at = [rng.unit(), rng.unit()];
+        let clump = cloud(seed ^ 2, at[0], at[1], 6, 3);
+        let fresh = smoothstep(0.35, 1.0, rng.unit() + 0.3 * clump);
+        let green = blend([0.20, 0.285, 0.115], [0.34, 0.42, 0.165], fresh);
+        // Les feuilles du dessous, dans l'ombre, sont plus sombres.
+        let k = lerp(0.42, 1.12, layer) * rng.range(0.82, 1.18);
+        let lift = 0.022 * layer;
+        canvas.blade(
+            &Blade {
+                at,
+                angle: rng.range(0.0, TAU),
+                bend: rng.range(-0.5, 0.5),
+                length: rng.range(0.024, 0.042),
+                width: rng.range(0.018, 0.027),
+                root: shade(green, k * 0.86),
+                tip: shade(green, k * 1.12),
+                height: [lift, lift + 0.006],
+            },
+            true,
+        );
+    }
+    canvas.level([0.041, 0.078, 0.015]);
     canvas
 }
 

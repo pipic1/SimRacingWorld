@@ -265,24 +265,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let softness = mix(0.13, 0.3, spot.far);
 
     var ground = flat_layer(GRASS, 3.0, spot);
+    // Le creux entre les brins compte autant que leur couleur : sans lui, un vert vif fait plastique.
+    let nap = clamp(luminance(ground.color) / 0.071, 0.25, 2.4);
+    ground.color *= mix(1.0, nap, 0.75);
     // Prairie : plaques plus sèches, plus rases ou plus grasses, en gardant une herbe verte.
     let patchy = 0.5 * broad + 0.3 * medium + 0.35 * wide;
     ground.color *= in.color.rgb * mix(vec3(0.76, 0.98, 0.66), vec3(1.10, 1.18, 0.80), 0.5 + 0.5 * patchy);
     let grey = luminance(ground.color);
+    // Vert vif en plaine, olive en altitude.
+    let lush = smoothstep(1700.0, 1000.0, spot.p.y);
     let straw = smoothstep(0.30, 0.88, 0.8 * broad + 0.5 * medium + 0.4 * wide);
     // Vert d'alpage : tirant sur l'olive, jauni par plaques.
-    ground.color = mix(ground.color, vec3(1.14, 1.06, 0.50) * grey, 0.22 + 0.38 * straw);
+    ground.color = mix(ground.color, vec3(1.14, 1.06, 0.50) * grey, (0.22 + 0.38 * straw) * mix(1.0, 0.28, lush));
     // Touffes et creux d'ombre : gardent du grain là où les brins dessinés s'arrêtent.
     let slant = 1.0 - normal.y;
     let clump = 0.6 * noise(q / 0.62 + 2.0) + 0.55 * fine + 0.25 * noise(q / 3.4 + 21.0);
     let veil = 1.0 - smoothstep(140.0, 420.0, distance);
     ground.color *= 1.0 + (0.26 * clump - 0.05) * veil;
-    ground.color = mix(ground.color, vec3(1.35, 1.16, 0.62) * grey, 0.30 * smoothstep(0.35, 0.95, clump) * veil);
+    ground.color = mix(ground.color, vec3(1.35, 1.16, 0.62) * grey, 0.30 * smoothstep(0.35, 0.95, clump) * veil * mix(1.0, 0.45, lush));
     // Sentes de bétail, à flanc de pente, qui suivent les courbes de niveau.
     let level = spot.p.y / 1.15 + 0.9 * medium + 0.35 * fine;
     let trod = smoothstep(0.72, 0.98, abs(2.0 * fract(level) - 1.0)) * smoothstep(0.05, 0.16, slant) * smoothstep(-0.2, 0.4, broad + 0.4 * medium);
     let bald = smoothstep(0.62, 0.95, 0.55 * noise(q / 4.6 + 31.0) + 0.45 * fine + 0.45 * wide);
-    let worn = max(0.55 * trod * veil, 0.8 * bald) * smoothstep(0.35, 0.05, max(rock, field));
+    let worn = max(0.55 * trod * veil, 0.8 * bald) * mix(1.0, 0.55, lush) * smoothstep(0.35, 0.05, max(rock, field));
     if worn > 0.02 {
         var soil = flat_layer(DIRT, 3.0, spot);
         soil.color *= vec3(1.25, 1.16, 1.02);
@@ -369,6 +374,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         cover *= 1.0 - 0.85 * smoothstep(0.4, 0.7, snow);
         // Une photo aérienne est voilée : assombrie et ravivée, elle cesse de paraître blanche.
         painted = max(mix(vec3(luminance(painted)), painted, 1.18) * 0.78, vec3(0.0));
+        // Les prés y sont ternis par la brume : ils retrouvent leur vert.
+        painted = mix(painted, max(mix(vec3(luminance(painted)), painted, 1.45), vec3(0.0)) * vec3(0.98, 1.16, 0.72), green * lush * (1.0 - blond));
         var shown = grain;
         shown.color = painted;
         ground = blend(ground, shown, cover);

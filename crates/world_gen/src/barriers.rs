@@ -45,8 +45,13 @@ impl Barriers<'_, '_> {
         let seed = self.site.relief.project.seed;
         for line in hedges {
             for run in self.clear_runs(line) {
-                crate::parcels::shade_hedge(self, &run, residential, seed);
-                self.hedge(&run);
+                // Taillée autour des maisons, libre dans la campagne.
+                if crate::parcels::by_a_garden(self, &run, residential) {
+                    self.clipped(&run);
+                } else {
+                    crate::parcels::shade_hedge(self, &run, seed);
+                    self.hedge(&run);
+                }
             }
         }
         for (line, height) in walls {
@@ -335,7 +340,7 @@ impl Barriers<'_, '_> {
     }
 
     /// Haie : modules feuillus répétés le long de la ligne.
-    fn hedge(&mut self, run: &[Post]) {
+    pub fn hedge(&mut self, run: &[Post]) {
         for w in run.windows(2) {
             let (a, b) = (w[0], w[1]);
             let len = dist2(a.p, b.p);
@@ -345,28 +350,26 @@ impl Barriers<'_, '_> {
             let flip = if v(82) > 0.5 { std::f32::consts::PI } else { 0.0 };
             let across = [-(b.p[1] - a.p[1]) / len.max(0.1), (b.p[0] - a.p[0]) / len.max(0.1)];
             let aside = |d: f32| [mid[0] + across[0] * d, mid[1] + across[1] * d];
-            let (p, y) = (aside(0.24 * (v(83) - 0.5)), (a.y + b.y) * 0.5 - 0.08);
+            let (p, y) = (aside(0.16 * (v(83) - 0.5)), (a.y + b.y) * 0.5 - 0.08);
             self.plants.push(Placement {
                 model: ["hedge_a", "hedge_b", "hedge_c", "hedge_d"][(r * 4.0) as usize % 4],
                 pos: [p[0], y, p[1]],
                 // Module étendu selon X, jamais tout à fait dans l'alignement.
-                yaw: (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]) + flip + 0.22 * (v(84) - 0.5),
-                scale: (len / 2.0).max(0.9) * lerp(0.86, 1.14, v(85)),
+                yaw: (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]) + flip + 0.10 * (v(84) - 0.5),
+                scale: (len / 2.0).max(0.9) * lerp(0.98, 1.12, v(85)),
             });
             // Arbustes mêlés à la haie, tournés au hasard : ils en cassent la silhouette.
             let (model, scale) = match v(86) {
-                k if k < 0.20 => ("bush_a", 0.75 + 0.45 * v(87)),
-                k if k < 0.42 => ("bush_c", 0.60 + 0.35 * v(87)),
-                k if k < 0.54 => ("hawthorn", 0.40 + 0.25 * v(87)),
-                k if k < 0.64 => ("hazel", 0.36 + 0.22 * v(87)),
-                k if k < 0.72 => ("beech_young", 0.45 + 0.4 * v(87)),
+                k if k < 0.09 => ("hawthorn", 0.55 + 0.35 * v(87)),
+                k if k < 0.17 => ("hazel", 0.50 + 0.30 * v(87)),
+                k if k < 0.21 => ("beech_young", 0.7 + 0.5 * v(87)),
                 _ => continue,
             };
             let p = aside(0.5 * (v(88) - 0.5));
             let yaw = v(89) * std::f32::consts::TAU;
             self.plants.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
         }
-        self.collide(run, 1.5, 0.45, 0.75);
+        self.collide(run, 1.9, 0.75, 0.75);
     }
 
     /// Haie de jardin, taillée : plus basse et sans arbuste échappé.
@@ -377,10 +380,10 @@ impl Barriers<'_, '_> {
             let v = |k: u64| hash2(k, (p[0] * 8.0) as i32, (p[1] * 8.0) as i32);
             let flip = if v(92) > 0.5 { std::f32::consts::PI } else { 0.0 };
             self.plants.push(Placement {
-                model: ["hedge_a", "hedge_b", "hedge_c", "hedge_d"][(v(91) * 4.0) as usize % 4],
+                model: ["trim_a", "trim_b", "trim_c"][(v(91) * 3.0) as usize % 3],
                 pos: [p[0], (a.y + b.y) * 0.5 - 0.08, p[1]],
                 yaw: (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]) + flip,
-                scale: (dist2(a.p, b.p) / 2.0).max(0.88) * lerp(0.98, 1.06, v(93)),
+                scale: (dist2(a.p, b.p) / 2.0).max(0.88) * lerp(1.0, 1.02, v(93)),
             });
         }
         self.collide(run, 1.4, 0.45, 0.75);

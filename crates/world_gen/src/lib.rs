@@ -18,6 +18,7 @@ mod gardens;
 mod geom;
 pub mod glb;
 mod ground;
+mod hedges;
 mod landscape;
 mod map;
 mod models;
