@@ -30,7 +30,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // La texture `mud_image` porte les gerbes organiques ; le niveau étend puis épaissit la croûte.
     let splash = pbr.material.base_color.a;
-    let cover = clamp(splash * (0.35 + 1.25 * level) + 0.65 * max(level - 0.55, 0.0), 0.0, 0.96);
+    // Loin du bas de caisse, un simple voile : la livrée reste lisible en fin de spéciale.
+    let crust = clamp(splash * (0.35 + 1.25 * level) + 0.65 * max(level - 0.55, 0.0), 0.0, 0.96);
+    let cover = min(crust, mix(0.16, 0.90, low * low) + 0.45 * smoothstep(0.45, 0.80, splash));
     let alpha = cover * smoothstep(0.0, 0.22, level);
 
     // Teinte terreuse naturelle (plus sombre en bas de caisse, plus sèche en montant).

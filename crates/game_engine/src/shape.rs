@@ -31,6 +31,16 @@ impl Shape {
         uv: impl Fn(Vec3) -> Vec2,
         keep: impl Fn(usize, usize) -> bool,
     ) {
+        self.sheet(points, |i, j| uv(points[i][j]), keep);
+    }
+
+    /// Comme [`Self::grid`], la texture étant donnée par les indices du point.
+    pub fn sheet(
+        &mut self,
+        points: &[Vec<Vec3>],
+        uv: impl Fn(usize, usize) -> Vec2,
+        keep: impl Fn(usize, usize) -> bool,
+    ) {
         let (nu, nv) = (points.len(), points[0].len());
         let mut normals = vec![vec![Vec3::ZERO; nv]; nu];
         for i in 0..nu - 1 {
@@ -48,7 +58,7 @@ impl Shape {
             for j in 0..nv {
                 self.positions.push(points[i][j]);
                 self.normals.push(normals[i][j].normalize_or(Vec3::Y));
-                self.uvs.push(uv(points[i][j]));
+                self.uvs.push(uv(i, j));
             }
         }
         let at = |i: usize, j: usize| base + (i * nv + j) as u32;
@@ -65,6 +75,12 @@ impl Shape {
 
     /// Copie symétrique par rapport au plan x = 0.
     pub fn mirror(&mut self) {
+        // Sur l'axe, les deux moitiés se rejoignent sans pli.
+        for (p, n) in self.positions.iter().zip(&mut self.normals) {
+            if p.x.abs() < 1e-4 {
+                *n = Vec3::new(0.0, n.y, n.z).normalize_or(Vec3::Y);
+            }
+        }
         let n = self.positions.len() as u32;
         let flip = |v: &Vec3| Vec3::new(-v.x, v.y, v.z);
         self.positions.extend(self.positions.iter().map(flip).collect::<Vec<_>>());

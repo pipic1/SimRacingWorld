@@ -1,48 +1,50 @@
-# Appendices : prise d'air de toit, rampe de phares, aileron, bavettes, antenne, retroviseurs.
+# Appendices : prise d'air de toit, aileron, lame avant, bas de caisse, diffuseur, retroviseurs.
 # Repere voiture : X a droite, Y vers l'avant, Z en haut, origine au centre de gravite.
+# red_paint = pieces laquees comme la caisse ; white_paint = carbone satine.
 
 # Prise d'air de toit
-_sc = loft([
-  (-0.30, [(-0.17, 0.92), (0.17, 0.92), (0.15, 1.035), (-0.15, 1.035)]),
-  (-0.10, [(-0.18, 0.92), (0.18, 0.92), (0.15, 1.045), (-0.15, 1.045)]),
-  (0.38, [(-0.12, 0.92), (0.12, 0.92), (0.10, 0.955), (-0.10, 0.955)]),
-]) | rot(90, 0, 0)
-scoop = _sc | mat("white_paint+scoop", color=(0.055, 0.058, 0.066))
-scoop_in = box(0.27, 0.012, 0.070, at=(0, 0.302, 0.985)) | mat("rubber+hole", color=(0.05, 0.05, 0.055))
+scoop = loft([
+  (-0.30, [(-0.15, 0.92), (0.15, 0.92), (0.125, 1.010), (-0.125, 1.010)]),
+  (-0.10, [(-0.16, 0.92), (0.16, 0.92), (0.125, 1.018), (-0.125, 1.018)]),
+  (0.38, [(-0.10, 0.92), (0.10, 0.92), (0.08, 0.952), (-0.08, 0.952)]),
+]) | rot(90, 0, 0) | mat("white_paint+scoop", color=(0.070, 0.071, 0.078))
+scoop_in = box(0.225, 0.012, 0.052, at=(0, 0.302, 0.972)) | mat("rubber+hole", color=(0.012, 0.012, 0.014))
 
-# Rampe de quatre phares sur le capot
-_px = [-0.33, -0.115, 0.115, 0.33]
-_pod = [cone(0.055, 0.103, 0.15, segs=18) | rot(-90, 0, 0) | move(x, 1.80 - 0.10*abs(x), 0.375) for x in _px]
-pod = union(_pod + [box(0.78, 0.10, 0.10, at=(0, 1.72, 0.36)) , box(0.60, 0.10, 0.12, at=(0, 1.70, 0.29))]) | mat("white_paint+pod", color=(0.055, 0.058, 0.066))
-rings = union([torus(0.098, 0.011, segs=18, rings=6) | rot(90, 0, 0) | move(x, 1.876 - 0.10*abs(x), 0.375) for x in _px]) | mat("metal+ring", color=(0.75, 0.75, 0.77))
-lens = union([ellipsoid(0.094, 0.022, 0.094, segs=16) | move(x, 1.872 - 0.10*abs(x), 0.375) for x in _px]) | mat("water+lens", color=(0.92, 0.94, 0.97))
+# Aileron : deux plans profiles, joues decoupees, cols de cygne et bequet Gurney
+def blade(z, y, c, t, a) = extrude2d([(0.5*c, 0), (0.42*c, 0.34*t), (0.25*c, 0.52*t), (0, 0.50*t), (-0.28*c, 0.26*t), (-0.5*c, 0.03), (-0.5*c, 0), (-0.1*c, -0.30*t), (0.30*c, -0.40*t), (0.45*c, -0.22*t)], -0.725, 0.725, plane="yz") | rot(a, 0, 0) | move(0, y, z)
+wing = blade(1.105, -1.85, 0.36, 0.055, -13) | mat("red_paint+wing", color=(0.68, 0.006, 0.010))
+flap = blade(0.945, -1.69, 0.26, 0.040, -7) | mat("white_paint+flap", color=(0.070, 0.071, 0.078))
+gurney = box(1.45, 0.014, 0.082, at=(0, -2.030, 1.150)) | mat("white_paint+gurney", color=(0.070, 0.071, 0.078))
+_plate = fillet2d([(-1.56, 0.90, 0.04), (-1.62, 1.10, 0.06), (-1.74, 1.205, 0.04), (-2.05, 1.225, 0.03), (-2.07, 1.03, 0.05), (-1.93, 0.90, 0.05)], segs=4)
+plates = union([extrude2d(_plate, s*0.732 - 0.009, s*0.732 + 0.009, plane="yz") for s in [-1, 1]]) | mat("red_paint+plate", color=(0.68, 0.006, 0.010))
+_edge = fillet2d([(-1.72, 1.205, 0.004), (-1.72, 1.222, 0.004), (-2.062, 1.244, 0.004), (-2.062, 1.226, 0.004)], segs=2)
+tips = union([extrude2d(_edge, s*0.732 - 0.013, s*0.732 + 0.013, plane="yz") for s in [-1, 1]]) | mat("red_paint+tip", color=(1.0, 0.72, 0.03))
+necks = union([extrude2d(fillet2d([(-1.44, 0.72, 0.02), (-1.60, 0.62, 0.02), (-1.76, 0.94, 0.02), (-1.86, 1.09, 0.02), (-1.76, 1.10, 0.02), (-1.62, 0.95, 0.04)], segs=3), s*0.36 - 0.009, s*0.36 + 0.009, plane="yz") for s in [-1, 1]]) | mat("white_paint+neck", color=(0.070, 0.071, 0.078))
 
-# Aileron : deux plans profiles, joues et cols
-def blade(z, y, c, t, a) = extrude2d([(0.5*c, 0), (0.30*c, 0.5*t), (-0.1*c, 0.42*t), (-0.5*c, 0.02), (-0.5*c, 0), (-0.1*c, -0.35*t), (0.30*c, -0.42*t)], -0.75, 0.75, plane="yz") | rot(a, 0, 0) | move(0, y, z)
-wing = union([blade(0.905, -1.70, 0.34, 0.045, -8), blade(1.120, -1.86, 0.36, 0.055, -14), box(1.50, 0.016, 0.045, at=(0, -2.035, 1.175))]) | mat("white_paint+wing", color=(0.055, 0.058, 0.066))
-_plate = fillet2d([(-1.44, 0.80, 0.05), (-1.62, 1.16, 0.10), (-1.80, 1.215, 0.04), (-2.06, 1.225, 0.05), (-2.07, 1.02, 0.05), (-1.90, 0.80, 0.08)], segs=3)
-plates = union([extrude2d(_plate, s*0.755 - 0.014, s*0.755 + 0.014, plane="yz") for s in [-1, 1]]) | mat("white_paint+plate", color=(0.055, 0.058, 0.066))
-tips = union([box(0.034, 0.30, 0.022, at=(s*0.755, -1.92, 1.222)) for s in [-1, 1]]) | mat("white_paint+tip", color=(0.93, 0.40, 0.07))
-struts = union([box(0.014, 0.17, 0.20, at=(x, -1.80, 1.01)) for x in [-0.30, 0.30]]) | mat("rubber+neck", color=(0.12, 0.12, 0.13))
-necks = union([extrude2d([(-1.44, 0.72), (-1.60, 0.60), (-1.74, 0.95), (-1.60, 0.96)], s*0.42 - 0.011, s*0.42 + 0.011, plane="yz") for s in [-1, 1]]) | mat("rubber+neck", color=(0.12, 0.12, 0.13))
+# Lame avant et ailettes de bouclier
+_lip = [(-0.80, 1.60), (0.80, 1.60), (0.822, 1.74), (0.765, 1.90), (0.655, 1.995), (0.48, 2.058), (0.25, 2.092), (0, 2.102), (-0.25, 2.092), (-0.48, 2.058), (-0.655, 1.995), (-0.765, 1.90), (-0.822, 1.74)]
+splitter = extrude2d(_lip, -0.272, -0.254, plane="xy") | mat("white_paint+splitter", color=(0.070, 0.071, 0.078))
+fences = union([box(0.012, 0.22, 0.055, at=(s*0.795, 1.76, -0.232)) | rot(0, 0, 0) for s in [-1, 1]]) | mat("red_paint+fence", color=(1.0, 0.72, 0.03))
+
+# Bas de caisse : lame horizontale et rebord releve
+skirts = union([box(0.125, 1.62, 0.018, at=(s*0.862, 0, -0.268)) for s in [-1, 1]] + [box(0.012, 1.50, 0.050, at=(s*0.920, 0, -0.246)) for s in [-1, 1]]) | mat("white_paint+skirt", color=(0.070, 0.071, 0.078))
+
+# Diffuseur
+fins = union([box(0.012, 0.30, 0.105, at=(0.165*(i-2.5), -1.90, -0.215)) for i in range(6)] + [box(0.98, 0.30, 0.014, at=(0, -1.88, -0.170)) | rot(0, 0, 0)]) | mat("white_paint+fin", color=(0.070, 0.071, 0.078))
 
 # Bavettes souples derriere les quatre roues
-flaps = union([box(0.25, 0.012, 0.24, at=(s*0.81, y, -0.265)) | rot(0, 0, 0) for s in [-1, 1] for y in [0.80, -1.72]]) | mat("rubber+flap", color=(0.11, 0.11, 0.12))
-aerial = tube([(0, -0.72, 0.93), (0, -0.80, 1.20), (0, -0.92, 1.42)], r=0.004, segs=6) | mat("rubber+aerial", color=(0.1, 0.1, 0.1))
+flaps = union([box(0.235, 0.010, 0.23, at=(s*0.80, y, -0.275)) for s in [-1, 1] for y in [0.80, -1.72]]) | mat("rubber+mudflap", color=(0.52, 0.010, 0.012))
+aerial = tube([(0, -0.72, 0.93), (0, -0.80, 1.18), (0, -0.90, 1.34)], r=0.004, segs=6) | mat("rubber+aerial", color=(0.03, 0.03, 0.03))
 
-# Retroviseurs profiles et bequets
+# Retroviseurs profiles
 _m = [loft([
-  (-0.45, [(s*0.950-0.055, 0.445), (s*0.950+0.055, 0.445), (s*0.950+0.055, 0.510), (s*0.950-0.055, 0.510)]),
-  (-0.33, [(s*0.955-0.080, 0.425), (s*0.955+0.080, 0.425), (s*0.955+0.080, 0.525), (s*0.955-0.080, 0.525)]),
+  (-0.47, [(s*0.965-0.045, 0.462), (s*0.965+0.045, 0.462), (s*0.965+0.045, 0.508), (s*0.965-0.045, 0.508)]),
+  (-0.43, [(s*0.970-0.085, 0.440), (s*0.970+0.085, 0.440), (s*0.970+0.080, 0.532), (s*0.970-0.085, 0.526)]),
+  (-0.34, [(s*0.970-0.092, 0.434), (s*0.970+0.092, 0.434), (s*0.970+0.084, 0.540), (s*0.970-0.092, 0.532)]),
 ]) | rot(90, 0, 0) for s in [-1, 1]]
-mirrors = union(_m) | mat("white_paint+mirror", color=(0.055, 0.058, 0.066))
-stalks = union([box(0.10, 0.035, 0.022, at=(s*0.86, 0.38, 0.445)) for s in [-1, 1]]) | mat("rubber+stalk", color=(0.2, 0.2, 0.21))
-glass_m = union([box(0.135, 0.004, 0.078, at=(s*0.955, 0.328, 0.475)) for s in [-1, 1]]) | mat("metal+mirror", color=(0.8, 0.85, 0.9))
+mirrors = union(_m) | mat("red_paint+mirror", color=(0.68, 0.006, 0.010))
+stalks = union([box(0.15, 0.040, 0.020, at=(s*0.86, 0.385, 0.442)) for s in [-1, 1]]) | mat("rubber+stalk", color=(0.03, 0.03, 0.033))
+glass_m = union([box(0.150, 0.004, 0.076, at=(s*0.968, 0.338, 0.485)) for s in [-1, 1]]) | mat("metal+mirror", color=(0.8, 0.85, 0.9))
 
-# Ouies de capot et d'ailes, bouclier arriere ajoure et diffuseur
-vents = union([box(0.20, 0.018, 0.020, at=(s*0.34, 1.32 - 0.055*i, 0.342 + 0.012*i)) | rot(0, 0, 0) for s in [-1, 1] for i in range(4)]) | mat("rubber+vent", color=(0.10, 0.10, 0.11))
-bumper = extrude2d(fillet2d([(-1.90, -0.20, 0.03), (-2.05, -0.12, 0.04), (-2.06, 0.05, 0.03), (-1.94, 0.07, 0.02)], segs=2), -0.66, 0.66, plane="yz") | mat("white_paint+bumper", color=(0.055, 0.058, 0.066))
-mesh_r = union([box(0.34, 0.012, 0.10, at=(s*0.36, -2.062, -0.045)) for s in [-1, 1]]) | mat("rubber+mesh", color=(0.05, 0.05, 0.055))
-fins = union([box(0.012, 0.26, 0.09, at=(0.17*(i-2), -1.92, -0.235)) for i in range(5)] + [box(0.92, 0.26, 0.012, at=(0, -1.92, -0.195))]) | mat("rubber+fin", color=(0.09, 0.09, 0.10))
-skirts = union([box(0.05, 1.62, 0.075, at=(s*0.885, 0, -0.245)) for s in [-1, 1]]) | mat("white_paint+skirt", color=(0.055, 0.058, 0.066))
-hook = torus(0.030, 0.008, segs=12, rings=6) | rot(0, 90, 0) | move(-0.45, -2.09, -0.09) | mat("red_paint+hook", color=(0.85, 0.05, 0.04))
+# Crochets de remorquage
+hooks = union([torus(0.028, 0.009, segs=14, rings=6) | rot(0, 90, 0) | move(x, y, -0.105) for (x, y) in [(0.40, 2.035), (-0.40, -2.020)]]) | mat("rubber+hook", color=(1.0, 0.72, 0.03))

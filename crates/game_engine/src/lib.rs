@@ -3,6 +3,7 @@
 mod assets;
 mod audio;
 mod autopilot;
+mod bodywork;
 mod bounce;
 mod camera;
 mod car;
@@ -22,6 +23,7 @@ mod hud;
 mod input;
 mod intro;
 mod leaf;
+mod livery;
 mod loading;
 mod marks;
 mod menu;

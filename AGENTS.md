@@ -17,6 +17,8 @@
 2. **Vernis voiture (`car.rs`, `gloss.rs`, `gloss.wesl`)** :
    - **Ne pas activer `StandardMaterial::clearcoat` de Bevy sur la voiture ni sur `car_aero`** : le clearcoat natif échantillonne uniquement le ciel nu de l'`EnvironmentMapLight` même en forêt, ce qui blanchit les pièces sombres/carbone (aileron et diffuseur deviennent tout blancs !).
    - Les reflets réalistes du décor (arbres, ciel, route) sont gérés par `GlossMaterial` (`gloss.wesl` + caméra 5 faces `Watcher`), avec `max_share` borné sur les pièces sombres.
+   - **La voiture ne doit jamais redevenir grise** (demande explicite de l'utilisateur) : livrée rouge vif, blanc et noir (`livery.rs`, testée par `livery_is_vivid`). Garder le reflet de face du vernis bas (`coat(paint, 0.045, …)` : au-delà, le ciel voile la couleur) et la boue de `mud.wesl` en simple voile hors du bas de caisse.
+   - Caisse : `bodywork.rs` (contour vu de dessus + profils en hauteur) et `livery.rs` partagent les mêmes coordonnées `(s, hauteur)` ; prises d'air et optiques y sont creusées et peintes par les mêmes fonctions. La boue garde l'ancien dépliage (`side_uv`/`top_uv` de `car.rs`), que lit `mud.wesl`. Après une retouche de la caisse, relancer `bake_light`.
 3. **Brouillard & premier plan** (`crates/game_engine/src/scene.rs`) :
    - Par temps clair (`sky.fog_density < 0.0015`), utiliser `FogFalloff::ExponentialSquared` pour garder l'asphalte du premier plan net (`< 0,05 %` à 30 m) et n'installer la brume bleutée que sur les reliefs lointains. Réserver `Exponential` au brouillard météo dense.
 4. **Espaces colorimétriques** (`crates/game_engine/src/assets.rs`) :

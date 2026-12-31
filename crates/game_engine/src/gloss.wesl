@@ -64,9 +64,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         image *= mix(0.28, 0.85, smoothstep(-0.7, 0.15, way.y));
         let base = params.coat.x;
         // Fresnel vernis borné : les pièces sombres (aileron, carbone) ne virent pas au blanc.
+        // La laque reflète peu de face, pour garder sa couleur, et franchement en rasant.
         let fresnel = base + (1.0 - base) * pow(1.0 - facing, 5.0);
-        let max_share = select(min(0.24, base * 4.5), 0.45, params.coat.w > 0.5);
-        let share = clamp(force * fresnel, 0.0, max_share);
+        let max_share = select(min(0.34, base * 7.0), 0.45, params.coat.w > 0.5);
+        // Ni les grilles mates ni les recoins ne sont vernis.
+        let bare = smoothstep(0.35, 0.70, pbr.material.perceptual_roughness);
+        let polish = (1.0 - bare) * min(pbr.diffuse_occlusion.r, 1.0);
+        let share = clamp(force * fresnel, 0.0, max_share) * polish;
         if (params.coat.w > 0.5) {
             let alpha = out.color.a + share * (1.0 - out.color.a);
             let mixed = out.color.rgb * out.color.a * (1.0 - share) + image * share;

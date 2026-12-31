@@ -71,7 +71,7 @@ impl Dent {
     }
 }
 
-/// Bosses d'usage : portes, ailes et pare-chocs d'une voiture qui a déjà couru.
+/// Bosses d'usage, à peine visibles : portes, ailes et pare-chocs d'une voiture bien entretenue.
 fn worn() -> impl Iterator<Item = Dent> {
     const SPOTS: [[f32; 5]; 14] = [
         // côté, hauteur, longueur, rayon, creux
@@ -98,7 +98,7 @@ fn worn() -> impl Iterator<Item = Dent> {
         } else {
             vec3(-x.signum(), 0.0, 0.0)
         };
-        Dent { at: vec3(*x, *y, *z), push, radius: *radius, depth: 1.7 * depth }
+        Dent { at: vec3(*x, *y, *z), push, radius: *radius, depth: 0.35 * depth }
     })
 }
 
