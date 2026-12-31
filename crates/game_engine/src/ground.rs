@@ -14,7 +14,8 @@ use world_gen::{GroundPatch, MaterialId};
 
 pub type GroundMaterial = ExtendedMaterial<StandardMaterial, GroundLayers>;
 
-/// Couches des tableaux de textures, dans l'ordre attendu par le shader.
+/// Couches des tableaux de textures, dans l'ordre attendu par le shader. S'y ajoute en dernier la
+/// terre des talus, qui n'est pas une matière du monde.
 pub const LAYERS: [MaterialId; 6] = [
     MaterialId::Grass,
     MaterialId::Rock,

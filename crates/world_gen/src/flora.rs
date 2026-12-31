@@ -1,5 +1,6 @@
 //! Répartition de la végétation et des accessoires, puis regroupement par case.
 
+use crate::banks::Set;
 use crate::geom::{Polygon, V2, chunk_of, smoothstep};
 use crate::landscape::Climate;
 use crate::models::Model;
@@ -82,7 +83,7 @@ fn species(
 
 /// Échelle d'une plante, de 0,8 à 1,25 : tirée de sa seule position, elle ne dépend ni de
 /// l'ordre de pose ni du reste du décor.
-fn growth(seed: u64, p: V2) -> f32 {
+pub fn growth(seed: u64, p: V2) -> f32 {
     0.8 + 0.45 * hash2(seed ^ 0x6120, (p[0] * 32.0) as i32, (p[1] * 32.0) as i32)
 }
 
@@ -424,6 +425,7 @@ fn understory(
         // Beaucoup de petits blocs, quelques gros.
         let block = 0.35 + 1.5 * size.powi(3);
         let low = g.height < 1500.0;
+        let rubble = fbm(seed ^ 0x3B0C, p[0] / 13.0, p[1] / 13.0, 0, 2);
         let (model, scale) = if wood > 0.5 {
             if what > 0.62 * biome.undergrowth_density + 0.06 {
                 continue;
@@ -436,6 +438,8 @@ fn understory(
                 v if v < 0.56 => ("beech_young", 0.4 + 0.8 * size),
                 v if v < 0.66 => ("bush_a", 0.5 + 0.6 * size),
                 v if v < 0.76 => ("bush_c", 0.5 + 0.6 * size),
+                // Blocs moussus : par amas aussi, jamais isolés.
+                v if v < 0.93 && rubble < 0.12 => continue,
                 v if v < 0.93 && block < 0.75 => {
                     (if v < 0.85 { "mossy_a" } else { "mossy_b" }, 1.25 * block)
                 }
@@ -445,10 +449,10 @@ fn understory(
                 _ => ("log_b", 0.8 + 0.5 * size),
             }
         } else {
-            // Pierres affleurantes et buissons, groupés par taches dans les prés.
+            // Buissons, groupés par taches ; la pierre n'affleure qu'en amas, sur la lande.
             let patch = fbm(seed ^ 0x57E, p[0] / 26.0, p[1] / 26.0, 0, 2);
             let scrub = fbm(seed ^ 0x5C2B, p[0] / 34.0, p[1] / 34.0, 0, 2);
-            let stones = 0.10 * smoothstep(0.05, 0.35, patch) + 0.004;
+            let stones = 0.16 * smoothstep(0.30, 0.42, patch);
             let bushes = biome.undergrowth_density
                 * (0.30 * smoothstep(0.02, 0.34, scrub) + 0.022)
                 * smoothstep(climate.timber_line() + 250.0, climate.timber_line(), g.height);
@@ -591,7 +595,16 @@ fn keep_share(draw: f32, limit: f32) -> f32 {
     (draw / limit.max(1e-3)).min(1.0)
 }
 
-/// Bas-côtés : touffes d'herbe, rochers, balises de virage et jalons à neige.
+/// Densité d'herbe des bas-côtés. Même une campagne rase les garde fournis : c'est ce que voit
+/// le pilote.
+pub fn lushness(biome: &track_core::BiomeSettings) -> f32 {
+    match biome.undergrowth_density {
+        d if d > 0.0 => 0.42 + 0.58 * d,
+        _ => 0.0,
+    }
+}
+
+/// Bas-côtés : touffes d'herbe, cailloux de l'accotement, balises de virage et jalons à neige.
 pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> Vec<Placement> {
     let relief = site.relief;
     let (path, project) = (&relief.main, relief.project);
@@ -600,11 +613,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
     let mut rng = Rng::new(project.seed ^ 0x7E);
     let mut out = Vec::new();
     let nodes = path.nodes.len();
-    // Même une campagne rase garde des bas-côtés fournis : c'est ce que voit le pilote.
-    let lush = match biome.undergrowth_density {
-        d if d > 0.0 => 0.42 + 0.58 * d,
-        _ => 0.0,
-    };
+    let lush = lushness(biome);
     let tufts = (lush * 32.0).min(MAX_TUFTS / (2.0 * nodes as f32));
     let mountain = path.nodes.iter().map(|n| n.pos[1]).fold(f32::MIN, f32::max) > 850.0;
     let climate = Climate::new(project);
@@ -668,9 +677,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 {
                     return None;
                 }
-                // Un affleurement s'enfonce dans la pente.
-                let sunk = if model.starts_with("crag") { 0.02 * scale } else { 0.0 };
-                let y = ground.height - sunk;
+                let y = ground.height;
                 let plant =
                     model == "fern" || model.starts_with("bush") || model.ends_with("_young");
                 let scale = if plant { growth(project.seed, p) } else { scale };
@@ -720,11 +727,6 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 let (l, yaw) = (node.half + rng.range(3.2, 9.0), rng.range(0.0, TAU));
                 let model = ["bush_b", "bush_a", "bush_c"][(rng.unit() * 3.0) as usize];
                 put(model, l, 0.0, yaw, rng.range(0.55, 1.15), 0.7);
-            }
-            if rng.unit() < 0.012 {
-                let model = if rng.unit() < 0.5 { "rock_a" } else { "rock_b" };
-                let (l, yaw) = (edge + rng.range(1.2, 6.0), rng.range(0.0, TAU));
-                put(model, l, 0.0, yaw, rng.range(0.5, 1.5), 0.6);
             }
             // Étagement des bas-côtés (0–20 cm, 20 cm–1 m, pied des murets/haies, cailloux 3D).
             // 1) 0 à 20 cm du bord du bitume : touffes rares, courtes et jaunâtres sur le gravier.
@@ -788,88 +790,6 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     put(model, l, along, yaw, scale, -0.1);
                 }
             }
-            // Pierres et blocs sur les pentes et à leur pied, d'autant plus que c'est raide.
-            for _ in 0..7 {
-                let away = 0.6 + 14.0 * rng.unit().powf(2.2);
-                let (l, along) = (edge + away, rng.range(0.0, 2.0));
-                let q = node.at(sec, side * l);
-                let at = [q[0] + node.forward[0] * along, q[2] + node.forward[1] * along];
-                let steep = site.ground.terrain(at[0], at[1]).map_or(0.0, |g| 1.0 - g.normal[1]);
-                let chance =
-                    smoothstep(0.06, 0.25, steep) * (1.0 - 0.8 * smoothstep(6.0, 15.0, away));
-                if rng.unit() < chance * thin {
-                    let model = if rng.unit() < 0.5 { "stone_a" } else { "stone_b" };
-                    let (yaw, big) = (rng.range(0.0, TAU), rng.unit().powi(3));
-                    put(model, l, along, yaw, 0.14 + 0.55 * big, 0.2);
-                }
-            }
-            // Talus entaillé : affleurements au pied et à mi-pente, touffes dans les fentes,
-            // crête herbue et buissonneuse.
-            let slope_at = |away: f32| {
-                let q = node.at(sec, side * (edge + away));
-                site.ground
-                    .terrain(q[0], q[2])
-                    .filter(|g| g.height > node.pos[1] + 0.2)
-                    .map_or(0.0, |g| 1.0 - g.normal[1])
-            };
-            let steep: Vec<bool> = (0..24).map(|k| slope_at(0.8 + 0.5 * k as f32) > 0.13).collect();
-            if let Some(foot) = steep.iter().position(|s| *s) {
-                let run = steep[foot..].iter().take_while(|s| **s).count();
-                let (foot, tall) = (0.8 + 0.5 * foot as f32, 0.5 * run as f32);
-                let along_road = (-node.forward[1]).atan2(node.forward[0]);
-                // Tantôt la roche, tantôt la terre.
-                let rocky = 0.5 + 0.9 * fbm(project.seed ^ 0xC4A6, node.dist / 21.0, side, 0, 2);
-                if tall >= 1.0 {
-                    let mut up = foot + 0.35;
-                    while up < foot + tall.min(8.0) {
-                        let size = rng.range(1.0, 2.1) * if up > foot + 2.5 { 0.75 } else { 1.0 };
-                        let chance = 1.1 * rocky - 0.06 * (up - foot);
-                        if rng.unit() < chance * thin {
-                            let model = ["crag_a", "crag_b", "crag_c"][(rng.unit() * 3.0) as usize];
-                            let turn = if rng.unit() < 0.5 { 0.0 } else { std::f32::consts::PI };
-                            let yaw = along_road + turn + rng.range(-0.35, 0.35);
-                            put(model, edge + up, rng.range(0.0, 2.0), yaw, size, 0.4);
-                        }
-                        up += rng.range(1.1, 1.8);
-                    }
-                    for _ in 0..(2.0 * tall.min(6.0)) as usize {
-                        if rng.unit() < 0.45 * lush * thin {
-                            let l = edge + foot + rng.unit() * tall;
-                            let model = if rng.unit() < 0.6 { "grass_c" } else { "grass_b" };
-                            let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
-                            put(model, l, along, yaw, rng.range(0.45, 0.95), -0.01);
-                        }
-                    }
-                    // Pied du talus : herbes hautes et gravats éboulés.
-                    for _ in 0..5 {
-                        let (l, along) = (edge + foot + rng.range(-1.3, 0.5), rng.range(0.0, 2.0));
-                        let yaw = rng.range(0.0, TAU);
-                        if rng.unit() < 0.55 * lush * thin {
-                            let model = match rng.unit() {
-                                v if v < 0.28 => "fern",
-                                v if v < 0.7 => "grass_b",
-                                _ => "grass_c",
-                            };
-                            put(model, l, along, yaw, rng.range(0.5, 1.0), -0.01);
-                        } else if rng.unit() < 0.7 * thin {
-                            let model = if rng.unit() < 0.5 { "stone_a" } else { "stone_b" };
-                            put(model, l, along, yaw, rng.range(0.08, 0.32), 0.0);
-                        }
-                    }
-                    let crest = edge + foot + tall;
-                    for _ in 0..3 {
-                        if rng.unit() < lush * thin {
-                            let (l, along) = (crest + rng.range(-0.3, 1.6), rng.range(0.0, 2.0));
-                            put("grass_c", l, along, rng.range(0.0, TAU), rng.range(0.8, 1.4), 0.0);
-                        }
-                    }
-                    if rng.unit() < 0.3 * lush {
-                        let model = ["bush_a", "bush_b", "bush_b"][(rng.unit() * 3.0) as usize];
-                        let l = crest + rng.range(0.2, 2.0);
-                        put(model, l, 0.0, rng.range(0.0, TAU), rng.range(0.6, 1.1), 0.7);
-                    }
-                }
-            }
             let heading = -node.forward[0].atan2(-node.forward[1]);
             let outer = -turn * side > 1.0 / 90.0;
             let spacing = if outer { 9.0 } else { 50.0 };
@@ -918,11 +838,13 @@ pub fn props(project: &TrackProject, world: &World) -> Vec<Placement> {
     out
 }
 
-pub fn batches(models: &[Model], items: &[Placement]) -> Vec<InstanceBatch> {
+pub fn batches(models: &[Model], items: &[Placement], banks: &[Set]) -> Vec<InstanceBatch> {
     let mut map: BTreeMap<(usize, (i32, i32)), Vec<Instance>> = BTreeMap::new();
-    for p in items {
+    let free = items.iter().map(|p| (p, [0.0; 2]));
+    for (p, tilt) in free.chain(banks.iter().map(|s| (&s.item, s.tilt))) {
         let Some(k) = models.iter().position(|m| m.archetype.name == p.model) else { continue };
         let (lean, stretch) = quirks(p);
+        let lean = [lean[0] + tilt[0], lean[1] + tilt[1]];
         map.entry((k, chunk_of(p.pos[0], p.pos[2]))).or_default().push(Instance {
             pos: p.pos,
             yaw: p.yaw,
@@ -968,10 +890,10 @@ fn quirks(p: &Placement) -> (V2, [f32; 3]) {
 }
 
 /// Collisions des objets proches de la spéciale.
-pub fn colliders(
+pub fn colliders<'a>(
     site: &Site,
     models: &[Model],
-    items: &[Placement],
+    items: impl Iterator<Item = &'a Placement>,
     span: f32,
     out: &mut Vec<Collider>,
 ) {

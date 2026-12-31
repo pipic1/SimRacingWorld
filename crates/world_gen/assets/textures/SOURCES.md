@@ -7,6 +7,7 @@ Poly Haven (https://polyhaven.com), licence CC0, version 1K.
 | `rock_*` | `rock_face_03` |
 | `gravel_*` | `rock_ground_02` |
 | `dirt_*` | `brown_mud_dry` |
+| `earth_*` | `rocks_ground_08` |
 | `asphalt_*` | `asphalt_04` |
 | `dry_stone_*` | `broken_wall` |
 | `roof_tile_*` | `clay_roof_tiles_03` |

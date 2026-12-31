@@ -27,6 +27,8 @@
    - Sur le maillage asphalte (`road.rs` → `tarmac.wesl`), `VertexOutput.color.a` encode `1.0 - apex_cut` (débordement terre/gravier à l'intérieur des virages serrés ; `1.0` par défaut = aucun débordement).
    - Feuillages `.glb` : `leaf.rs` + `leaf*.wesl`. `plant_tint` existe en Rust et en WESL et les deux calculs doivent rester identiques, sinon la teinte saute quand une plante passe de l'instance à la case fusionnée.
    - Textures glTF : Bevy n'en fait pas les mipmaps, `vegetation.rs` les ajoute (`assets::with_mips`) puis retouche les matériaux pour qu'ils les relient.
+   - Talus (`world_gen/src/banks.rs`) : la roche se pose en masses jointives prises dans la terre, jamais en pierres isolées semées au hasard (demande explicite de l'utilisateur). Les modèles `crag_*` / `rock_*` / `stone_*` y sont remplacés à emprise égale par les scans de `assets/models/{rocks,stones}`.
+   - `ground.wesl` : la couche `BANK` (terre des talus) est ajoutée après `ground::LAYERS` dans `loading.rs` ; garder l'ordre des deux côtés.
 6. **Build & Sandbox Windows** :
    - `cargo check -p game_engine -p world_gen -p exporters --tests` fonctionne dans le sandbox (rapide, ~3 s).
    - Le linkage (`cargo run`, `cargo test`) utilise Visual Studio Build Tools (`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`) et les opérations `.git` / `git push` nécessitent d'exécuter hors sandbox (`BypassSandbox: true`).

@@ -44,7 +44,40 @@ fn source(material: MaterialId) -> Option<([&'static [u8]; 3], f32)> {
 
 /// Matière scannée en `size × size`, ou `None` s'il n'y en a pas pour `material`.
 pub fn scanned(material: MaterialId, size: u32, seed: u64) -> Option<PbrTextures> {
-    let ([color, normal, arm], saturation) = source(material)?;
+    let (files, saturation) = source(material)?;
+    let mut out = read(files, size)?;
+    recolor(&mut out.albedo, mean(&synthesize(material, 64, seed).albedo), saturation);
+    if material != MaterialId::Asphalt {
+        dull(&mut out.orm);
+    }
+    Some(out)
+}
+
+/// Terre à nu des talus, mêlée de pierres. Sans équivalent parmi les matières du monde.
+pub fn bank_soil(size: u32) -> Option<PbrTextures> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = size;
+        None
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut out = read(scan!("earth"), size)?;
+        recolor(&mut out.albedo, [0.150, 0.108, 0.070], 0.9);
+        dull(&mut out.orm);
+        Some(out)
+    }
+}
+
+/// Pierre, terre et gravier secs : mats, sans aucun reflet.
+fn dull(orm: &mut [u8]) {
+    for p in orm.as_chunks_mut::<4>().0 {
+        p[1] = 218 + (p[1] as u32 * 37 / 255) as u8;
+        p[2] = 0;
+    }
+}
+
+fn read([color, normal, arm]: [&[u8]; 3], size: u32) -> Option<PbrTextures> {
     let read = |bytes: &[u8]| {
         let full = image::load_from_memory(bytes).ok()?.into_rgba8();
         Some(if full.width() == size && full.height() == size {
@@ -53,17 +86,7 @@ pub fn scanned(material: MaterialId, size: u32, seed: u64) -> Option<PbrTextures
             resize(&full, size, size, FilterType::Triangle).into_raw()
         })
     };
-    let mut albedo = read(color)?;
-    recolor(&mut albedo, mean(&synthesize(material, 64, seed).albedo), saturation);
-    let mut orm = read(arm)?;
-    if material != MaterialId::Asphalt {
-        // Pierre, terre et gravier secs : mats, sans aucun reflet.
-        for p in orm.as_chunks_mut::<4>().0 {
-            p[1] = 218 + (p[1] as u32 * 37 / 255) as u8;
-            p[2] = 0;
-        }
-    }
-    Some(PbrTextures { size, albedo, normal: read(normal)?, orm })
+    Some(PbrTextures { size, albedo: read(color)?, normal: read(normal)?, orm: read(arm)? })
 }
 
 fn linear(v: u8) -> f32 {

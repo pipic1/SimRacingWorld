@@ -7,7 +7,7 @@ use crate::landscape::Climate;
 use crate::map::MapData;
 use crate::noise::{Rng, hash2, mix};
 use crate::path::Node;
-use crate::props::{CARS, CRAGS, FANS, FLOWERS, WIRE_HOOKS};
+use crate::props::{CARS, FANS, FLOWERS, WIRE_HOOKS};
 use crate::roadside::{bends, heading};
 use crate::site::Site;
 use crate::terrain::{Crop, LandCover};
@@ -439,7 +439,6 @@ impl Scenery<'_, '_> {
         self.bales(&map.cover);
         self.pastures(&map.cover);
         self.landmarks(&map.cover);
-        self.outcrops();
         self.wildflowers(&map.cover);
     }
 
@@ -825,74 +824,15 @@ impl Scenery<'_, '_> {
                 self.set("log_pile", near, toward, [2.0, 1.1], 1.0)
             } else {
                 let p = self.beside(node, side * (edge + 3.0));
-                match turn % 4 {
+                match turn % 3 {
                     0 => self.set("bench", p, toward, [0.9, 0.35], 0.35),
                     1 => self.set("wayside_cross", p, toward, [0.7, 0.7], 0.4),
-                    2 => self.set("water_trough", p, toward, [1.4, 0.5], 0.4),
-                    _ => self.boulders(node, side, &mut rng),
+                    _ => self.set("water_trough", p, toward, [1.4, 0.5], 0.4),
                 }
             };
             if done {
                 turn += 1;
                 next = node.dist + rng.range(130.0, 260.0);
-            }
-        }
-    }
-
-    fn boulders(&mut self, node: &Node, side: f32, rng: &mut Rng) -> bool {
-        let center = self.beside(node, side * (self.edge(node) + rng.range(6.0, 13.0)));
-        let mut any = false;
-        for k in 0..6 {
-            let scale = if k == 0 { rng.range(2.4, 3.6) } else { rng.range(0.7, 1.8) };
-            let (a, r) = (rng.range(0.0, TAU), if k == 0 { 0.0 } else { rng.range(1.8, 4.5) });
-            let p = [center[0] + a.cos() * r, center[1] + a.sin() * r];
-            if let Some((y, _)) = self.free(p, 0.6 * scale + 1.5, 0.3) {
-                let model = if rng.unit() < 0.5 { "rock_a" } else { "rock_b" };
-                self.push(model, p, y - 0.06 * scale, rng.range(0.0, TAU), scale);
-                self.site.block(p, p, 0.5 * scale);
-                any = true;
-            } else if k == 0 {
-                return false;
-            }
-        }
-        any
-    }
-
-    /// Barres rocheuses fracturées, à demi enfouies dans les talus amont.
-    fn outcrops(&mut self) {
-        let relief = self.site.relief;
-        let nodes = &relief.main.nodes;
-        let mut rng = Rng::new(mix(relief.project.seed ^ 0x0C7A));
-        for side in [-1.0f32, 1.0] {
-            let mut next = 40.0 * rng.unit();
-            for node in nodes {
-                if node.dist < next {
-                    continue;
-                }
-                next = node.dist + 4.0;
-                let edge = self.edge(node);
-                let bank = self.beside(node, side * (edge + 5.0));
-                let rise = self.site.ground.terrain(bank[0], bank[1]).map_or(0.0, |g| g.height)
-                    - node.pos[1];
-                if rise < 1.3 {
-                    continue;
-                }
-                let count = 1 + (rng.unit() * 3.4) as usize;
-                let mut any = false;
-                for k in 0..count {
-                    let scale = rng.range(0.65, 1.25) * if rise > 2.5 { 1.2 } else { 0.9 };
-                    let p = self.beside(node, side * (edge + 1.7 * scale + rng.range(1.0, 4.5)));
-                    let p = plus(p, node.forward, (k as f32 - 0.5 * count as f32) * 3.1 * scale);
-                    let Some((y, _)) = self.free(p, 1.6 * scale + 0.6, 0.35) else { continue };
-                    let model = CRAGS[(rng.unit() * 3.0) as usize % 3];
-                    let yaw = heading(inward(node, side)) + rng.range(-0.4, 0.4);
-                    self.push(model, p, y - 0.25 * scale, yaw, scale);
-                    self.site.block(p, p, 1.35 * scale);
-                    any = true;
-                }
-                if any {
-                    next = node.dist + 20.0 + 100.0 * rng.unit().powi(2);
-                }
             }
         }
     }

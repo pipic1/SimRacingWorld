@@ -10,7 +10,7 @@ use crate::bounce::{self, Bounce};
 use crate::ground::{self, Arrays};
 use crate::openness::Openness;
 use crate::sky::{self, Air, Sky};
-use crate::vegetation::{Pack, Plant};
+use crate::vegetation::{Category, Pack, Plant};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
@@ -239,8 +239,9 @@ impl Greenhouse {
 /// Un modèle répété, procédural ou lu d'un `.glb`.
 struct Shape<'a> {
     lods: Vec<Tier<'a>>,
-    /// Arbre à trois niveaux : tous ont les mêmes portées et partagent leurs cases.
-    tree: bool,
+    /// Famille aux mêmes portées et aux mêmes matières lointaines, dont les sujets partagent
+    /// leurs cases : arbres à trois niveaux, blocs, pierres.
+    club: Option<u8>,
 }
 
 struct Tier<'a> {
@@ -257,7 +258,9 @@ impl<'a> Shape<'a> {
         let far = a.lods.last();
         Self {
             lods: a.lods.iter().map(stage).collect(),
-            tree: far.is_some_and(|l| l.parts.iter().all(|p| p.0 == MaterialId::TreeFar)),
+            club: far
+                .is_some_and(|l| l.parts.iter().all(|p| p.0 == MaterialId::TreeFar))
+                .then_some(0),
         }
     }
 
@@ -271,7 +274,12 @@ impl<'a> Shape<'a> {
         Self {
             lods: lods.collect(),
             // Un fichier aux niveaux incomplets fait case à part.
-            tree: p.category == crate::vegetation::Category::Trees && count == 3,
+            club: match p.category {
+                Category::Trees if count == 3 => Some(0),
+                Category::Rocks if count == 3 => Some(1),
+                Category::Stones if count == 2 => Some(2),
+                _ => None,
+            },
         }
     }
 
@@ -421,15 +429,16 @@ fn build(
         })
         .collect();
 
-    // Mêmes portées pour tous les arbres : une case fusionne toutes les essences.
+    // Mêmes portées pour tous les arbres : une case fusionne toutes les essences. De même pour
+    // les blocs et les pierres modelés.
     let mut groups: Vec<Vec<(usize, Instance)>> = Vec::new();
     let mut grass: Vec<(usize, Instance)> = Vec::new();
-    let mut woods: HashMap<[i32; 2], usize> = HashMap::default();
+    let mut clubs: HashMap<(u8, [i32; 2]), usize> = HashMap::default();
     for batch in &batches {
         let list = batch.instances.iter().map(|i| (batch.archetype, *i));
-        if shapes[batch.archetype].tree {
+        if let Some(club) = shapes[batch.archetype].club {
             let at = [batch.center[0] as i32, batch.center[2] as i32];
-            let slot = *woods.entry(at).or_insert_with(|| {
+            let slot = *clubs.entry((club, at)).or_insert_with(|| {
                 groups.push(Vec::new());
                 groups.len() - 1
             });
@@ -460,7 +469,10 @@ fn build(
             let scan = detailed.then(|| world_gen::scanned(*id, size, project.seed)).flatten();
             scan.unwrap_or_else(|| world_gen::textures::synthesize(*id, size, project.seed))
         };
-        let soils: Vec<_> = ground::LAYERS.par_iter().map(synthesize).collect();
+        let mut soils: Vec<_> = ground::LAYERS.par_iter().map(synthesize).collect();
+        // Dernière couche, propre au sol : la terre des talus, à défaut la terre ordinaire.
+        let bank = detailed.then(|| world_gen::bank_soil(size)).flatten();
+        soils.extend(bank.or_else(|| soils.last().cloned()));
         ground_textures = Some(Arrays::new(&soils, detailed));
         MaterialId::ALL
             .par_iter()

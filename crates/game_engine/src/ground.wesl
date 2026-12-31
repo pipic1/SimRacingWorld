@@ -1,4 +1,4 @@
-// Sol naturel : six textures mélangées au pixel selon les parts portées par les sommets,
+// Sol naturel : sept textures mélangées au pixel selon les parts portées par les sommets,
 // recouvertes par l'orthophoto quand le projet en contient une.
 //
 // Les UV se déduisent de la position monde ; `uv` et `uv_b` transportent les parts de
@@ -35,6 +35,8 @@ const SCREE: i32 = 2;
 const FIELD: i32 = 3;
 const SNOW: i32 = 4;
 const DIRT: i32 = 5;
+// Terre des talus, mêlée de pierres.
+const BANK: i32 = 6;
 
 struct Layer {
     color: vec3<f32>,
@@ -281,7 +283,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let lush = smoothstep(1700.0, 1000.0, spot.p.y);
     let straw = smoothstep(0.30, 0.88, 0.8 * broad + 0.5 * medium + 0.4 * wide);
     // Vert d'alpage : tirant sur l'olive, jauni par plaques.
-    ground.color = mix(ground.color, vec3(1.14, 1.06, 0.50) * grey, (0.22 + 0.38 * straw) * mix(1.0, 0.28, lush));
+    ground.color = mix(ground.color, vec3(1.06, 1.08, 0.52) * grey, (0.30 + 0.38 * straw) * mix(1.0, 0.85, lush));
+    // En plaine, une herbe de bord de route : terne et mûre, jamais fluorescente.
+    ground.color *= mix(vec3(1.0), vec3(0.86, 0.78, 0.92), lush);
     // Touffes et creux d'ombre : gardent du grain là où les brins dessinés s'arrêtent.
     let slant = 1.0 - normal.y;
     let clump = 0.6 * noise(q / 0.62 + 2.0) + 0.55 * fine + 0.25 * noise(q / 3.4 + 21.0);
@@ -308,12 +312,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         layer.color *= stone * (1.0 + 0.2 * patchy);
         // Talus de basse altitude : terre à nu entre les blocs.
         // Les blocs eux-mêmes sont des modèles posés dessus.
-        let earthy = smoothstep(1.7, 1.1, stone) * smoothstep(-0.75, -0.1, medium + 0.5 * fine - 0.8 * (layer.height - 0.5));
+        let earthy = smoothstep(1.7, 1.1, stone) * smoothstep(-1.25, -0.8, medium + 0.5 * fine - 0.6 * (layer.height - 0.5));
         if earthy > 0.01 {
-            var earth = cliff_layer(DIRT, 2.0, spot, normal);
-            earth.color = mix(vec3(luminance(earth.color)), earth.color, 0.72) * vec3(1.3, 1.2, 1.08);
-            let rubble = cliff_layer(SCREE, 2.0, spot, normal);
-            earth = blend(earth, rubble, 0.75 * smoothstep(0.1, 0.5, 0.6 * broad + 0.7 * fine + 0.8 * (rubble.height - 0.4)));
+            var earth = cliff_layer(BANK, 2.4, spot, normal);
+            // Ravines : la terre fraîche, plus sombre, alterne avec la terre sèche.
+            earth.color *= 1.0 + 0.22 * fine + 0.16 * medium;
             layer = blend(layer, earth, 0.92 * earthy);
         }
         ground = blend(ground, layer, presence(rock, ragged, layer.height, softness));

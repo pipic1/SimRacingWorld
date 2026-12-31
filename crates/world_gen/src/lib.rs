@@ -8,6 +8,7 @@
 //! [`MaterialId::tile_size`] mètres. Sur la chaussée, `u` est l'écart à l'axe et `v`
 //! l'abscisse ; au sol, `u` et `v` suivent `x` et `z`.
 
+mod banks;
 mod aerial;
 mod backdrop;
 mod barriers;
@@ -42,7 +43,7 @@ mod types;
 mod water;
 
 pub use ground::GroundIndex;
-pub use scanned::scanned;
+pub use scanned::{bank_soil, scanned};
 pub use types::*;
 
 use barriers::Barriers;
@@ -225,10 +226,13 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         left < auto || p.model != "start_arch" || !arches.iter().any(near)
     });
     items.append(&mut placed);
+    let banks = banks::dress(&site, flora::lushness(biome));
+    banks::uncover(&mut items, &banks);
     let span = span(&world.line.sample_at(world.start_distance()));
     let models = models::library(span);
-    flora::colliders(&site, &models, &items, span, &mut world.colliders);
-    world.batches = flora::batches(&models, &items);
+    let solid = items.iter().chain(banks.iter().map(|s| &s.item));
+    flora::colliders(&site, &models, solid, span, &mut world.colliders);
+    world.batches = flora::batches(&models, &items, &banks);
     world.archetypes = models.into_iter().map(|m| m.archetype).collect();
     Ok(world)
 }

@@ -201,6 +201,8 @@ pub enum Mips {
     Color,
     Leaves,
     Normal,
+    /// Occlusion, rugosité et métal.
+    Matter,
 }
 
 /// Ajoute ses mipmaps à une texture RGBA8 carrée ; toute autre est rendue telle quelle. `half`
@@ -221,6 +223,7 @@ pub fn with_mips(source: Image, kind: Mips, half: bool) -> Image {
         // Couverture corrigée rameau par rameau.
         Mips::Leaves => Mip::Twigs(8),
         Mips::Normal => Mip::Normal,
+        Mips::Matter => Mip::Linear,
     };
     let mut chain = mip_chain(data.clone(), [w, h], kind);
     let mut side = w;
