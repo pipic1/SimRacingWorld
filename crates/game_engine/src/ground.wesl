@@ -193,16 +193,21 @@ fn roadside(meadow: Layer, spot: Spot, l: f32, half: f32, kind: f32, gravel: f32
     let q = spot.p.xz;
     let jitter = 0.3 * ragged + 0.16 * noise(q / 0.45);
     let edge = abs(l) - half + jitter;
-    let bare = max(gravel, 0.1);
+    // L'herbe a tout repris au rebord de l'accotement : le raccord au terrain ne se voit pas.
+    let bare = max(gravel - 0.95, 0.1);
     var earth = flat_layer(DIRT, 3.0, spot);
     earth.color *= vec3(1.35, 1.25, 1.15);
+    // Terre poussiéreuse de bas-côté, sans orange ; `tarmac.wesl` finit sur la même teinte.
+    earth.color = mix(vec3(luminance(earth.color)) * vec3(1.14, 0.99, 0.80), earth.color, 0.35);
     var stones = flat_layer(SCREE, 3.0, spot);
     stones.color *= vec3(1.08, 0.96, 0.78);
 
     // Lisière de terre et gravier en height-blending serré : l'herbe mord par touffes irrégulières.
     let soil_mask = smoothstep(0.28, -0.10, edge - bare);
+    // Le long du bitume, le gravillon arraché par les roues recouvre la terre par plaques.
+    let spill = step(kind, 0.5) * smoothstep(0.34, -0.02, abs(l) - half + 0.32 * ragged);
     let soil_h = clamp((stones.height - earth.height + 2.0 * soil_mask - 1.0) / 0.22 + 0.5, 0.0, 1.0);
-    let soil = blend(earth, stones, soil_h * step(0.01, soil_mask));
+    let soil = blend(earth, stones, max(soil_h * step(0.01, soil_mask), 0.75 * spill));
     let verge_mask = smoothstep(1.05, 0.12, edge - bare);
     let verge_h = clamp((soil.height - meadow.height + 2.0 * verge_mask - 1.0) / 0.20 + 0.5, 0.0, 1.0);
     var out = blend(meadow, soil, verge_h * step(0.01, verge_mask));

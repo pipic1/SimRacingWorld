@@ -299,11 +299,15 @@ fn shape(path: &Path, reach: f32, margin: f32, p: V2, natural: f32, buf: &mut Bu
         sum += y * w;
         weight += w;
         outside = outside.min(hit.outside);
-        if hit.outside <= 0.0 {
-            for k in -2..=2 {
-                let at = (l + k as f32 * 0.5 * margin).clamp(-edge, edge);
-                sunk = sunk.min(n.pos[1] + n.drop(sec, at) - 0.06);
-            }
+        // Au ras d'un accotement creusé, le terrain reste dessous : sa maille passerait sinon
+        // par-dessus le creux, dont seul le rebord dépasserait.
+        let beside = if sec.swale() { smoothstep(1.1, 0.6, hit.outside) } else { 0.0 };
+        if hit.outside <= 0.0 || beside > 0.0 {
+            let low = (-2..=2)
+                .map(|k| (l + k as f32 * 0.5 * margin).clamp(-edge, edge))
+                .map(|at| n.pos[1] + n.drop(sec, at) - 0.06)
+                .fold(f32::MAX, f32::min);
+            sunk = sunk.min(if hit.outside <= 0.0 { low } else { lerp(y, low.min(y), beside) });
         }
     }
     let smooth = if weight > 0.0 { sum / weight } else { natural };

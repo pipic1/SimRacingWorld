@@ -179,8 +179,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let apex_pull = apex_cut * params.edge.w * (0.55 + 0.45 * macro_n);
     let z2_start = 1.0 - shoulder_w - apex_pull;
     let gravel_raw = on_road * smoothstep(z2_start - 0.06, 0.96 - 0.25 * apex_pull, d_norm + jitter);
-    let pebbles = aggregate(q / 0.052 + vec2(4.0, 9.0));
-    let see_pebbles = 1.0 - smoothstep(0.35, 1.4, footprint / 0.052);
+    // Gravillon épars : seule une partie des cases porte une pierre, sinon l'œil lit des pavés.
+    var pebbles = aggregate(q / 0.034 + 0.35 * vec2(detail_n, macro_n) + vec2(4.0, 9.0));
+    pebbles.z *= smoothstep(0.42, 0.58, pebbles.w + 0.5 * (detail_n - 0.5));
+    let see_pebbles = 1.0 - smoothstep(0.35, 1.4, footprint / 0.034);
     // Pseudo-heights : granulats bitume vs terre/cailloux pour découpe crénelée (`height_lerp`).
     let h_asphalt = 0.52 * chips.z + 0.28 * (1.0 - crack) + 0.20 * (1.0 - detail_n);
     let h_gravel = 0.48 * detail_n + 0.37 * pebbles.z + 0.15 * macro_n;
@@ -193,12 +195,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     color = mix(color, gravel_col, 0.92 * dust);
     rough = mix(rough, params.edge.y, 0.92 * dust);
 
-    // Zone 3 (0.88 → 1.0+) : transition crénelée vers l'herbe/mousse sur l'extrême bord.
-    let grass_raw = on_road * smoothstep(0.88, 1.03, d_norm + 0.85 * jitter);
-    let h_grass = 0.62 * detail_n + 0.38 * noise(q / 0.22);
-    let verge = height_lerp(h_gravel, h_grass, grass_raw, params.edge.z * 0.9) * step(0.01, grass_raw);
-    let grass_col = mix(vec3(0.062, 0.088, 0.028), vec3(0.125, 0.115, 0.048), macro_n);
-    color = mix(color, grass_col, 0.78 * verge);
+    // Zone 3 (0.80 → 1.0) : l'extrême bord finit sur la terre du bas-côté, à la teinte moyenne
+    // de `roadside` dans `ground.wesl`. La limite ondule par plaques au lieu de suivre le bord.
+    let nibble = 0.30 * (macro_n - 0.5) + 0.22 * (detail_n - 0.5);
+    let earth_raw = on_road * smoothstep(0.80, 0.985, d_norm + nibble * smoothstep(1.06, 0.92, d_norm));
+    let h_earth = 0.62 * detail_n + 0.38 * noise(q / 0.22);
+    let verge = height_lerp(h_gravel, h_earth, earth_raw, params.edge.z * 1.6) * step(0.01, earth_raw);
+    let grain = noise(q / 0.085 + 5.0) + 0.6 * noise(q / 0.031 + 9.0) * see_pebbles;
+    var earth_col = vec3(0.172, 0.137, 0.100) * (0.62 + 0.42 * detail_n + 0.34 * grain);
+    earth_col *= mix(1.0, 0.72 + 0.62 * pebbles.w, 0.7 * pebbles.z * see_pebbles);
+    color = mix(color, earth_col, 0.94 * verge);
     rough = mix(rough, 0.96, verge);
 
     // Humidité : d'abord les traces creusées, puis des flaques.
@@ -215,7 +221,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var tilt = 0.95 * closeup * vec2(back.x, -back.y);
     tilt += 0.65 * see_chips * chips.xy + 0.45 * see_sand * sand.xy;
     // Relief accentué des graviers/terre sur la zone 2 pour accrocher la lumière rasante.
-    let gravel_tilt = 0.95 * see_pebbles * pebbles.xy + 0.35 * vec2(noise(q / 0.18) - 0.5, noise(q / 0.18 + vec2(37.0, 13.0)) - 0.5);
+    let gravel_tilt = 0.8 * see_pebbles * pebbles.z * pebbles.xy + 0.35 * vec2(noise(q / 0.18) - 0.5, noise(q / 0.18 + vec2(37.0, 13.0)) - 0.5);
     tilt = mix(tilt, gravel_tilt, 0.85 * dust);
     var n = pbr.N + dry * vec3(tilt.x, 0.0, tilt.y);
     n = mix(n, normalize(in.world_normal), 0.85 * wet);

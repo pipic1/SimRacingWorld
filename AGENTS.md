@@ -28,6 +28,7 @@
    - Feuillages `.glb` : `leaf.rs` + `leaf*.wesl`. `plant_tint` existe en Rust et en WESL et les deux calculs doivent rester identiques, sinon la teinte saute quand une plante passe de l'instance à la case fusionnée.
    - Textures glTF : Bevy n'en fait pas les mipmaps, `vegetation.rs` les ajoute (`assets::with_mips`) puis retouche les matériaux pour qu'ils les relient.
    - Talus (`world_gen/src/banks.rs`) : la roche se pose en masses jointives prises dans la terre, jamais en pierres isolées semées au hasard (demande explicite de l'utilisateur). Toute la pierre du décor est **un seul modèle** (`world_gen/src/rocks.rs`, `rock_0..3.glb`, 35 Ko) instancié, tourné et étiré : ne pas ajouter d'autres modèles de roche (demande explicite). Sa matière est triplanaire en espace monde (`rock.wesl`). Là où la roche domine, `cliffs.rs` redresse le déblai (`relief.rs`) et monte une paroi continue de grands blocs imbriqués plutôt qu'un amas.
+   - Jonction route/herbe : l'extrême bord du bitume (`tarmac.wesl`, zone 3) finit sur la teinte moyenne de la terre de `roadside` (`ground.wesl`) ; retoucher les deux ensemble. Le terrain reste sous l'accotement creusé jusqu'à 1 m au-delà (`relief.rs::shape`, `beside`), sinon seul le rebord dépasse et dessine une bande de terre dans l'herbe.
    - `ground.wesl` : la couche `BANK` (terre des talus) est ajoutée après `ground::LAYERS` dans `loading.rs` ; garder l'ordre des deux côtés.
 6. **Build & Sandbox Windows** :
    - `cargo check -p game_engine -p world_gen -p exporters --tests` fonctionne dans le sandbox (rapide, ~3 s).

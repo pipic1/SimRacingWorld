@@ -65,12 +65,17 @@ impl Section {
         self.shoulder + if self.ditch { DITCH[4][0] } else { 0.0 }
     }
 
+    /// Accotement creusé d'un léger fossé (voir `SWALE`).
+    pub fn swale(&self) -> bool {
+        !self.ditch && self.shoulder >= 0.35
+    }
+
     fn ditch_depth(&self, o: f32) -> f32 {
         if o <= 0.0 {
             return 0.0;
         }
         if !self.ditch {
-            if self.shoulder < 0.35 || o >= self.shoulder {
+            if !self.swale() || o >= self.shoulder {
                 return 0.0;
             }
             let t = (o / self.shoulder).clamp(0.0, 1.0);
