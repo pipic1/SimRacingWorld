@@ -363,6 +363,7 @@ fn road(pts: &[[f32; 2]]) -> MapFeature {
         osm_id: 1,
         kind: FeatureKind::Road { width: 5.0, surface: SurfaceType::Asphalt },
         geometry: pts.iter().map(|p| proj.to_latlon(*p)).collect(),
+        name: None,
     }
 }
 

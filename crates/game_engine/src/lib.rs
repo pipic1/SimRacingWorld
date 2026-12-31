@@ -39,8 +39,10 @@ mod sky;
 mod splits;
 mod stage;
 mod telemetry;
+mod town_sign;
 mod vegetation;
 mod vehicle;
+mod water;
 
 mod debris;
 mod dents;
@@ -159,6 +161,7 @@ pub fn run(options: Options) -> AppExit {
             rock::RockPlugin,
             tarmac::TarmacPlugin,
             tape::TapePlugin,
+            water::WaterPlugin,
             mud::MudPlugin,
             gloss::GlossPlugin,
             clouds::CloudsPlugin,

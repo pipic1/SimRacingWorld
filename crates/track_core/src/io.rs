@@ -94,6 +94,7 @@ impl From<TrackProjectV1> for TrackProject {
                         FeatureKindV1::Tree => FeatureKind::Tree,
                     },
                     geometry: f.geometry,
+                    name: None,
                 })
                 .collect(),
             terrain: v.terrain,
@@ -266,11 +267,13 @@ mod tests {
                 roof_color: Some([90, 95, 100]),
             },
             geometry: vec![o, LatLon::new(o.lat + 0.001, o.lon), LatLon::new(o.lat, o.lon + 0.001)],
+            name: None,
         });
         p.features.push(MapFeature {
             osm_id: 43,
             kind: FeatureKind::StreetLamp,
             geometry: vec![o],
+            name: None,
         });
         for f in [ProjectFormat::Json, ProjectFormat::Binary] {
             let decoded = TrackProject::from_bytes(&p.to_bytes(f).unwrap()).unwrap();

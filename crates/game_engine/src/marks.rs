@@ -91,14 +91,17 @@ fn update(
     }
     let car = &stage.car;
     let right = car.rot * Vec3::X;
+    let speed = car.vel.length();
     for (i, w) in car.wheels.iter().enumerate() {
         let (threshold, rgb, max_alpha) = match w.surface {
             SurfaceType::Asphalt => (3.0, [0.05, 0.05, 0.055], 0.58),
-            SurfaceType::Gravel => (1.8, [0.34, 0.31, 0.27], 0.42),
-            SurfaceType::Dirt => (1.6, [0.24, 0.17, 0.11], 0.48),
-            SurfaceType::Grass => (1.8, [0.16, 0.17, 0.09], 0.38),
+            // Gravier et terre retournés : sillons plus sombres dès que la roue creuse le sol meuble.
+            SurfaceType::Gravel => (0.55, [0.15, 0.135, 0.115], 0.54),
+            SurfaceType::Dirt => (0.60, [0.17, 0.12, 0.08], 0.52),
+            SurfaceType::Grass => (1.6, [0.14, 0.15, 0.08], 0.40),
         };
-        if !w.grounded || w.slip_speed < threshold {
+        let loose_roll = matches!(w.surface, SurfaceType::Gravel | SurfaceType::Dirt) && speed > 1.5;
+        if !w.grounded || (w.slip_speed < threshold && !loose_roll) {
             marks.prev[i] = None;
             continue;
         }

@@ -284,6 +284,7 @@ impl Canvas {
                 (tint.building, Some(2.5), 1.4)
             }
             Tree => (tint.broadleaf, Some(5.0), 1.5),
+            Place => return,
         };
         // Détails illisibles de loin.
         if matches!(
@@ -383,6 +384,7 @@ mod tests {
             osm_id: 1,
             kind: FeatureKind::Water,
             geometry: ring.map(|p| proj.to_latlon(p)).to_vec(),
+            name: None,
         };
         let s = scene(None, vec![lake]);
         let (x, y) = tile_of(o, 16);

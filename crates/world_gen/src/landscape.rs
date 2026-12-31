@@ -97,9 +97,10 @@ impl Climate {
             return 0.0;
         }
         let slope = gradient[0].hypot(gradient[1]);
-        // En montagne, les versants sont boisés et les replats défrichés.
+        // En moyenne et haute montagne (ex. Chaîne des Puys dès ~650 m), les versants
+        // pentus sont boisés tandis que les replats restent défrichés.
         let hillside = smoothstep(0.24, 0.55, slope)
-            * smoothstep(1000.0, 1500.0, h)
+            * smoothstep(580.0, 1050.0, h)
             * (2.5 * self.forest_density).min(1.0);
         let broad = noise(self.seed ^ 0x63, p, 1100.0, 4, grain);
         let grove = noise(self.seed ^ 0x61, p, 95.0, 4, grain);

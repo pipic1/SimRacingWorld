@@ -514,14 +514,14 @@ fn soil(stage: Res<Stage>, mut mud: ResMut<Mud>, mut materials: ResMut<Assets<Mu
         let run = (wheel.angle - mud.angles[i]).abs() * WHEEL_RADIUS;
         mud.angles[i] = wheel.angle;
         let rate = match wheel.surface {
-            SurfaceType::Dirt => 1.5,
-            SurfaceType::Gravel => 1.2,
-            SurfaceType::Grass => 0.45,
+            SurfaceType::Dirt => 1.35,
+            SurfaceType::Gravel => 0.45,
+            SurfaceType::Grass => 0.40,
             SurfaceType::Asphalt => 0.08,
         };
         // Une remise à zéro des roues n'est pas une distance parcourue.
         if run < 50.0 {
-            gain[i] = run * rate * (1.0 + 0.18 * wheel.slip_speed.min(12.0)) / MUD_DISTANCE;
+            gain[i] = run * rate * (1.0 + 0.08 * wheel.slip_speed.min(10.0)) / MUD_DISTANCE;
         }
     }
     let fast = (car.vel.length() / 30.0).min(1.0);

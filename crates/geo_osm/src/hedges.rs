@@ -84,7 +84,7 @@ pub fn fetch(cfg: &Config, project: &TrackProject) -> Result<Vec<MapFeature>, Ge
             if geometry.len() >= 2 {
                 // Négatif : ce n'est pas un identifiant d'OpenStreetMap.
                 let osm_id = -1 - out.len() as i64;
-                out.push(MapFeature { osm_id, kind: FeatureKind::Hedge, geometry });
+                out.push(MapFeature { osm_id, kind: FeatureKind::Hedge, geometry, name: None });
             }
         }
     }
@@ -119,6 +119,7 @@ mod tests {
             osm_id: 1,
             kind: FeatureKind::Hedge,
             geometry: [0.0, 20.0, 40.0].map(|x| proj.to_latlon([x, z])).to_vec(),
+            name: None,
         };
         let mut known = vec![hedge(0.0)];
         assert_eq!(merge(&project, &mut known, vec![hedge(3.0), hedge(30.0)]), 1);

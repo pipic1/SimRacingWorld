@@ -59,6 +59,7 @@ fn track(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
     if wide_button(ui, &snap, ready && !busy).clicked() {
         out.push(Command::SnapTrack);
     }
+    satellite_width_option(ui, ed, ready, out);
     let find_circuit = format!("{}  Importer un circuit OSM ici", icon::FLAG_CHECKERED);
     if wide_button(ui, &find_circuit, !busy).clicked() {
         out.push(Command::FindOsmCircuits);
@@ -99,6 +100,36 @@ fn track(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
         });
     } else {
         hint(ui, "Bleu : descente · clair : plat · orange : montée (12 % et plus)");
+    }
+}
+
+/// Option globale d'ajustement des largeurs sur l'ensemble du tracé / circuit depuis le satellite.
+fn satellite_width_option(ui: &mut Ui, ed: &Editor, ready: bool, out: &mut Vec<Command>) {
+    let has_satellite = ed.project().imagery.is_some();
+    let mut match_all = ed.settings.match_width_from_satellite;
+    if toggle(ui, &mut match_all, "Adapter toute la route / circuit au satellite").changed() {
+        out.push(Command::SetMatchRoadWidthFromSatellite(match_all));
+    }
+    let widths: Vec<f32> = ed.project().points.iter().filter_map(|p| p.width).collect();
+    if match_all && !widths.is_empty() {
+        let lo = widths.iter().copied().fold(f32::MAX, f32::min);
+        let hi = widths.iter().copied().fold(f32::MIN, f32::max);
+        hint(
+            ui,
+            &format!(
+                "Actif sur l'ensemble du tracé ({}/{} pts : {lo:.1} – {hi:.1} m).",
+                widths.len(),
+                ed.project().points.len()
+            ),
+        );
+    } else if !has_satellite {
+        hint(ui, "S'applique à tous les points dès que la photo satellite de la zone est téléchargée.");
+    }
+    if has_satellite && ready {
+        let label = format!("{}  Recalculer tout le tracé (satellite)", icon::RULER);
+        if wide_button(ui, &label, true).clicked() {
+            out.push(Command::MatchRoadWidthFromSatellite);
+        }
     }
 }
 
@@ -236,6 +267,7 @@ fn biome(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
     let surfaces = SurfaceType::ALL.map(|s| (s, s.label()));
     segmented(ui, &mut b.road_surface, &surfaces);
     slider(ui, "Largeur", &mut b.road_width, 2.5..=12.0, " m", 1);
+    satellite_width_option(ui, ed, ed.project().points.len() >= 2, out);
     percent(ui, "Usure", &mut b.road_wear);
     ui.label(RichText::new("Accotement").color(Palette::current(ui).dim));
     let shoulders = ShoulderKind::ALL.map(|s| (s, s.label()));

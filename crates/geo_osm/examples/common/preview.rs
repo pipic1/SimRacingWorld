@@ -44,6 +44,7 @@ pub fn map(p: &TrackProject, line: &Centerline) -> RgbImage {
             | FeatureKind::BusStop
             | FeatureKind::Crossing
             | FeatureKind::UtilityPole => [230, 190, 40],
+            FeatureKind::Place => continue,
         };
         let pts: Vec<_> = f.geometry.iter().map(|g| pixel(proj.to_local(*g))).collect();
         if f.kind.is_area() {

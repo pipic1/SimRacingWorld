@@ -31,6 +31,7 @@ enum Kind {
     None,
     Wall,
     Hedge,
+    BarbedFence,
     Rail,
 }
 
@@ -61,11 +62,23 @@ impl Barriers<'_, '_> {
         }
     }
 
-    /// Clôtures légères cartographiées (poteaux métalliques + deux lisses fines).
-    pub fn mapped_fences(&mut self, fences: &[(Vec<V2>, f32)]) {
+    /// Clôtures cartographiées : piquets bois + barbelés en campagne ouverte, métal en ville.
+    pub fn mapped_fences(
+        &mut self,
+        fences: &[(Vec<V2>, f32)],
+        residential: &[Polygon],
+        closed: bool,
+    ) {
         for (line, height) in fences {
             for run in self.clear_runs(line) {
-                self.fence(&run, *height);
+                let mid = run[run.len() / 2].p;
+                let urban = residential.iter().any(|r| r.near(mid, 12.0) && r.sdf(mid) < 12.0)
+                    || self.site.building(mid) < 10.0;
+                if !closed && !urban && *height <= 1.55 {
+                    self.barbed_fence(&run, *height);
+                } else {
+                    self.fence(&run, *height);
+                }
             }
         }
     }
@@ -99,7 +112,12 @@ impl Barriers<'_, '_> {
         let n = path.nodes.len();
         let seed = relief.project.seed;
         // Pas de haies dans les alpages.
-        let hedge_top = Climate::new(relief.project).timber_line() - 450.0;
+        let climate = Climate::new(relief.project);
+        let hedge_top = climate.timber_line() - 450.0;
+        let fence_top = climate.timber_line() - 100.0;
+        let in_area = |areas: &[Polygon], p: V2, pad: f32| {
+            areas.iter().any(|a| a.near(p, pad) && a.sdf(p) < pad)
+        };
         for side in [-1.0f32, 1.0] {
             let which = (side > 0.0) as i32;
             let height = |l: f32, i: usize| {
@@ -135,16 +153,61 @@ impl Barriers<'_, '_> {
             let (mut i, mut block) = (0, 0);
             while i < n {
                 let r = hash2(seed ^ 61, block, which);
+                let r_fence = hash2(seed ^ 64, block, which);
                 let len = 12 + (hash2(seed ^ 62, block, which) * 24.0) as usize;
                 let cliff = path.nodes[i].cliff[which as usize] > crate::cliffs::LEAST;
+                let node = &path.nodes[i];
+                let q = node.at(&sec, side * (node.half + sec.extra() + 2.0));
+                let p = [q[0], q[2]];
+                let far = node.at(&sec, side * (node.half + sec.extra() + 8.0));
+                let is_meadow = in_area(&cover.meadows, p, 4.0);
+                // Forêt = polygone OSM, ou couvert dense VU AU LOIN : la bande de ronces d'une
+                // clôture, collée à la route, ne doit pas compter comme un bois.
+                let is_forest = in_area(&cover.forests, p, 3.0)
+                    || cover.seen([far[0], far[2]]).is_some_and(|s| s.wood > 0.40);
+                let is_field = in_area(&cover.fields, p, 3.0);
+                let fence_chance = if is_meadow {
+                    0.62
+                } else if !is_field {
+                    0.24
+                } else {
+                    0.0
+                };
+                // Si photo satellite présente : mesure la bande non fauchée/roncière au bord de
+                // route par rapport au champ derrière (évite de clôturer un côté ras et ouvert).
+                let sat_fence = cover.survey.as_ref().and_then(|survey| {
+                    let end = (i + len).min(n);
+                    let (mut sum, mut cnt) = (0.0f32, 0u32);
+                    for k in (i..end).step_by(2) {
+                        let kn = &path.nodes[k];
+                        let pe = kn.at(&sec, side * (kn.half + sec.shoulder + 1.9));
+                        let pf = kn.at(&sec, side * (kn.half + sec.shoulder + 7.5));
+                        if let Some(sig) = survey.verge_fence_signal([pe[0], pe[2]], [pf[0], pf[2]])
+                        {
+                            sum += sig;
+                            cnt += 1;
+                        }
+                    }
+                    (cnt > 0).then_some(sum / cnt as f32)
+                });
+                // Signal net -> décide ; zone grise -> on garde la clôture (la plupart des
+                // prés bordant une D-route en ont une) avec forte probabilité.
+                let want_fence = match sat_fence {
+                    Some(sig) if sig >= 0.18 => true,
+                    Some(sig) if sig < 0.06 => false,
+                    Some(_) => r_fence < 0.55,
+                    None => r_fence < fence_chance,
+                };
                 let kind = if cliff || path.closed {
                     Kind::None
                 } else if r < biome.wall_density {
                     Kind::Wall
                 } else if r < biome.wall_density + biome.hedge_density
-                    && path.nodes[i].pos[1] < hedge_top
+                    && node.pos[1] < hedge_top
                 {
                     Kind::Hedge
+                } else if !is_forest && node.pos[1] < fence_top && want_fence {
+                    Kind::BarbedFence
                 } else {
                     Kind::None
                 };
@@ -161,22 +224,41 @@ impl Barriers<'_, '_> {
                     let gap = match kind {
                         Kind::Rail => 0.45,
                         Kind::Wall => 1.0,
+                        Kind::BarbedFence => 1.25,
                         _ => 1.4,
                     };
                     let l = side * (node.half + sec.extra() + gap);
                     let q = node.at(&sec, l);
                     let p = [q[0], q[2]];
                     let urban = kind != Kind::Rail
-                        && (cover.residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0)
-                            || cover.parkings.iter().any(|r| r.near(p, 4.0) && r.sdf(p) < 4.0));
+                        && (town.sides[which as usize][i]
+                            || in_area(&cover.residential, p, 14.0)
+                            || in_area(&cover.parkings, p, 4.0)
+                            || self.site.building(p) < 16.0);
+                    let open_pasture = kind != Kind::BarbedFence || {
+                        let pf = node.at(&sec, side * (node.half + sec.extra() + 6.5));
+                        !in_area(&cover.forests, p, 2.0)
+                            && cover.seen([pf[0], pf[2]]).is_none_or(|s| s.wood < 0.32)
+                            && self.site.building(p) > 2.5
+                    };
                     let fits = kind != Kind::None
                         && !urban
+                        && open_pasture
                         && self.site.main_outside(p) > gap - 0.2
                         && self.site.road_outside(p) > 2.5
                         && self.site.building(p) > 1.2
                         && self.site.barrier(p) > 0.2
                         && self.site.stream(p) > 0.5;
-                    let y = self.site.ground.terrain(p[0], p[1]).map(|g| g.height);
+                    let y = self.site.ground.terrain(p[0], p[1]).filter(|g| {
+                        if kind != Kind::BarbedFence {
+                            return true;
+                        }
+                        let up = g.normal[1].max(0.05);
+                        let slope = [-g.normal[0] / up, -g.normal[2] / up];
+                        slope[0].hypot(slope[1]) < 0.50
+                            && (cover.seen(p).is_some()
+                                || cover.woods(&climate, p, g.height, slope, 4.0) < 0.28)
+                    }).map(|g| g.height);
                     next = y.filter(|_| fits).map(|y| (kind, Post { p, y }));
                 }
                 let kind = next.map_or(Kind::None, |k| k.0);
@@ -188,6 +270,10 @@ impl Barriers<'_, '_> {
                                 self.field_wall(&run, h);
                             }
                             Kind::Hedge => self.hedge(&run),
+                            Kind::BarbedFence => {
+                                let h = 1.04 + 0.14 * hash2(seed ^ 65, i as i32, which);
+                                self.barbed_fence(&run, h);
+                            }
                             Kind::Rail => self.rail(&run, side),
                             Kind::None => {}
                         }
@@ -269,6 +355,66 @@ impl Barriers<'_, '_> {
                     }
                 }
             }
+        }
+    }
+
+    /// Muret de cour / clôture de village : pierre propre couronnée de piliers aux extrémités,
+    /// parfois surmontée d'un grillage vert fin comme dans les bourgs d'Auvergne.
+    pub fn village_wall(&mut self, run: &[Post], height: f32, topped_with_wire: bool) {
+        let h = height.clamp(0.65, 1.35);
+        self.stone(run, h, 0.05, 0.03);
+        if topped_with_wire {
+            let green_metal = [0.10, 0.22, 0.14];
+            let wire_h = 0.72;
+            for w in run.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let mid = [(a.p[0] + b.p[0]) * 0.5, (a.p[1] + b.p[1]) * 0.5];
+                let mesh = self.bank.mesh(
+                    "fence",
+                    MaterialId::Metal,
+                    PhysicsClass::Visual,
+                    chunk_of(mid[0], mid[1]),
+                );
+                mesh.push_box(
+                    [a.p[0] - 0.022, a.y + h - 0.05, a.p[1] - 0.022],
+                    [a.p[0] + 0.022, a.y + h + wire_h, a.p[1] + 0.022],
+                    1.0,
+                    green_metal,
+                );
+                let len = dist2(a.p, b.p).max(1e-3);
+                for frac in [0.35, 0.68, 0.96] {
+                    let ya = a.y + h + wire_h * frac;
+                    let yb = b.y + h + wire_h * frac;
+                    let ps = [
+                        [a.p[0], ya - 0.012, a.p[1]],
+                        [b.p[0], yb - 0.012, b.p[1]],
+                        [b.p[0], yb + 0.012, b.p[1]],
+                        [a.p[0], ya + 0.012, a.p[1]],
+                    ];
+                    let uvs = [[0.0, 0.0], [len, 0.0], [len, 0.03], [0.0, 0.03]];
+                    mesh.push_facet(&ps, &uvs, green_metal);
+                    mesh.push_facet(&[ps[1], ps[0], ps[3], ps[2]], &uvs, green_metal);
+                }
+            }
+        }
+        for &end in [run.first(), run.last()].into_iter().flatten() {
+            let chunk = chunk_of(end.p[0], end.p[1]);
+            let pillar = self.bank.mesh("wall", MaterialId::DryStone, PhysicsClass::Wall, chunk);
+            let r = 0.21;
+            pillar.push_box(
+                [end.p[0] - r, end.y - 0.3, end.p[1] - r],
+                [end.p[0] + r, end.y + h + 0.14, end.p[1] + r],
+                1.2,
+                [0.72, 0.71, 0.68],
+            );
+            let cap = self.bank.mesh("wall", MaterialId::Plaster, PhysicsClass::Visual, chunk);
+            let cr = 0.25;
+            cap.push_box(
+                [end.p[0] - cr, end.y + h + 0.14, end.p[1] - cr],
+                [end.p[0] + cr, end.y + h + 0.22, end.p[1] + cr],
+                1.0,
+                [0.76, 0.75, 0.72],
+            );
         }
     }
 
@@ -407,6 +553,235 @@ impl Barriers<'_, '_> {
             }
         }
         self.collide(run, 1.25, 0.38, 0.75);
+    }
+
+    /// Clôture de pâture rustique : piquets en bois brut irréguliers (légèrement penchés,
+    /// espacement variable) reliés par trois fils de fer barbelés.
+    pub fn barbed_fence(&mut self, run: &[Post], height: f32) {
+        if run.len() < 2 {
+            return;
+        }
+        let base_h = height.clamp(0.95, 1.30);
+        // Rééchantillonnage à pas rustique (~3,1 m ± 0,45 m) avec léger déport latéral.
+        let mut stakes: Vec<(V3, V3, f32)> = Vec::new();
+        let mut along = 0.0f32;
+        let mut next_at = 0.0f32;
+        let mut idx = 0i32;
+        let make_stake = |p: V2, y: f32, across: V2, id: i32| {
+            let r = |salt: u64| hash2(salt, (p[0] * 4.0) as i32 + id, (p[1] * 4.0) as i32);
+            let wobble = (r(0xF10) - 0.5) * 0.14;
+            let sx = p[0] + across[0] * wobble;
+            let sz = p[1] + across[1] * wobble;
+            let sy = self.site.ground.terrain(sx, sz).map_or(y, |g| g.height);
+            let h = base_h + (r(0xF11) - 0.5) * 0.16;
+            // Inclinaison aléatoire douce (±4,5°) : donne le vécu d'une vieille clôture de pré.
+            let lean_x = (r(0xF12) - 0.5) * 0.15;
+            let lean_z = (r(0xF13) - 0.5) * 0.15;
+            let foot = [sx, sy, sz];
+            let top = [sx + lean_x * h, sy + h, sz + lean_z * h];
+            (foot, top, h)
+        };
+        for w in run.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let seg = dist2(a.p, b.p);
+            if seg < 1e-3 {
+                continue;
+            }
+            let across = [-(b.p[1] - a.p[1]) / seg, (b.p[0] - a.p[0]) / seg];
+            while next_at <= along + seg {
+                let t = ((next_at - along) / seg).clamp(0.0, 1.0);
+                let p = [lerp(a.p[0], b.p[0], t), lerp(a.p[1], b.p[1], t)];
+                let y = lerp(a.y, b.y, t);
+                stakes.push(make_stake(p, y, across, idx));
+                let jitter = (hash2(0xF14, idx, (p[0] * 2.0) as i32) - 0.5) * 0.90;
+                next_at += (3.1 + jitter).clamp(2.3, 4.0);
+                idx += 1;
+            }
+            along += seg;
+        }
+        // Piquet terminal si le dernier tronçon dépasse 1,4 m.
+        if let (Some(prev), Some(last)) = (run.get(run.len() - 2), run.last()) {
+            let end_dist = stakes.last().map_or(f32::MAX, |(f, _, _)| dist2([f[0], f[2]], last.p));
+            if end_dist > 1.4 {
+                let seg = dist2(prev.p, last.p).max(1e-3);
+                let across = [-(last.p[1] - prev.p[1]) / seg, (last.p[0] - prev.p[0]) / seg];
+                stakes.push(make_stake(last.p, last.y, across, idx));
+            }
+        }
+        if stakes.len() < 2 {
+            return;
+        }
+
+        // Piquets en châtaignier / acacia grisé (prisme rustique à 5 faces, effilé vers la tête).
+        const SIDES: usize = 5;
+        for (k, &(foot, top, h)) in stakes.iter().enumerate() {
+            let r = |salt: u64| hash2(salt, (foot[0] * 8.0) as i32 + k as i32, (foot[2] * 8.0) as i32);
+            let r_bot = 0.040 + 0.014 * r(0xF20);
+            let r_top = r_bot * (0.72 + 0.14 * r(0xF21));
+            let spin = r(0xF22) * std::f32::consts::TAU;
+            // Bois grisé / brun délavé, varié d'un piquet à l'autre.
+            let tone = 0.58 + 0.24 * r(0xF23);
+            let wood = [tone * 1.04, tone * 0.94, tone * 0.80];
+            let buried = [
+                foot[0] - (top[0] - foot[0]) * (0.18 / h.max(0.5)),
+                foot[1] - 0.18,
+                foot[2] - (top[2] - foot[2]) * (0.18 / h.max(0.5)),
+            ];
+            let ring = |center: V3, rad: f32, i: usize| -> V3 {
+                let ang = spin + (i as f32 / SIDES as f32) * std::f32::consts::TAU;
+                let (s, c) = ang.sin_cos();
+                [center[0] + c * rad, center[1], center[2] + s * rad]
+            };
+            let mesh = self.bank.mesh(
+                "barbed_post",
+                MaterialId::Bark,
+                PhysicsClass::Visual,
+                chunk_of(foot[0], foot[2]),
+            );
+            let tile = MaterialId::Bark.tile_size();
+            for i in 0..SIDES {
+                let j = (i + 1) % SIDES;
+                let ps = [ring(buried, r_bot, j), ring(buried, r_bot, i), ring(top, r_top, i), ring(top, r_top, j)];
+                let u0 = i as f32 * 0.08 / tile;
+                let u1 = (i + 1) as f32 * 0.08 / tile;
+                let vh = (h + 0.18) / tile;
+                mesh.push_facet(&ps, &[[u0, 0.0], [u1, 0.0], [u1, vh], [u0, vh]], wood);
+            }
+            let cap: [V3; SIDES] = std::array::from_fn(|i| ring(top, r_top, SIDES - 1 - i));
+            let cap_uv: [V2; SIDES] = std::array::from_fn(|i| {
+                let ang = (i as f32 / SIDES as f32) * std::f32::consts::TAU;
+                [0.5 + 0.05 * ang.cos(), 0.5 + 0.05 * ang.sin()]
+            });
+            mesh.push_facet(&cap, &cap_uv, wood.map(|c| c * 1.12));
+            // Végétation de bocage au pied des piquets : fougères, herbes hautes/orties, ronces.
+            if self.site.relief.main.nearest([foot[0], foot[2]], 85.0).is_some() {
+                for j in 0..3 {
+                    let s = r(0xF40 + j * 3);
+                    if s > 0.86 {
+                        continue;
+                    }
+                    let ang = r(0xF41 + j * 3) * std::f32::consts::TAU;
+                    let dist = 0.15 + 0.60 * r(0xF42 + j * 3);
+                    let px = foot[0] + ang.cos() * dist;
+                    let pz = foot[2] + ang.sin() * dist;
+                    if self.site.main_outside([px, pz]) < 0.55 {
+                        continue;
+                    }
+                    let py = self.site.ground.terrain(px, pz).map_or(foot[1], |g| g.height);
+                    let sz = r(0xF45 + j);
+                    let (model, scale) = match s {
+                        v if v < 0.24 => ("fern_a", 0.65 + 0.55 * sz),
+                        v if v < 0.42 => ("fern_b", 0.65 + 0.55 * sz),
+                        v if v < 0.56 => ("grass_b", 0.72 + 0.50 * sz),
+                        v if v < 0.68 => ("grass_c", 0.72 + 0.50 * sz),
+                        v if v < 0.76 => ("bush_a", 0.42 + 0.36 * sz),
+                        v if v < 0.82 => ("bush_b", 0.38 + 0.34 * sz),
+                        _ => ("bush_c", 0.36 + 0.32 * sz),
+                    };
+                    self.plants.push(Placement {
+                        model,
+                        pos: [px, py - 0.04, pz],
+                        yaw: r(0xF46 + j) * std::f32::consts::TAU,
+                        scale,
+                    });
+                }
+            }
+        }
+
+        // Trois rangs de fil de fer barbelé légèrement détendu + petits picots croisés.
+        let wire_col = [0.22, 0.20, 0.19];
+        for (k, w) in stakes.windows(2).enumerate() {
+            let ((fa, ta, _), (fb, tb, _)) = (w[0], w[1]);
+            let mid_xz = [(fa[0] + fb[0]) * 0.5, (fa[2] + fb[2]) * 0.5];
+            let len = dist2([fa[0], fa[2]], [fb[0], fb[2]]).max(0.1);
+            let across = [-(fb[2] - fa[2]) / len, (fb[0] - fa[0]) / len];
+            // Touffes de fougères, orties, herbes folles et ronces poussant dans les fils.
+            if self.site.relief.main.nearest(mid_xz, 85.0).is_some() {
+                let cluster = value(0xF60, mid_xz[0] / 14.0, mid_xz[1] / 14.0, 0);
+                for m in 0..2 {
+                    let r = |salt: u64| {
+                        hash2(salt, k as i32 * 5 + m, (mid_xz[0] * 4.0) as i32)
+                    };
+                    let frac = 0.28 + 0.44 * m as f32 + (r(0xF61) - 0.5) * 0.18;
+                    let lat = (r(0xF62) - 0.5) * 0.72;
+                    let px = lerp(fa[0], fb[0], frac) + across[0] * lat;
+                    let pz = lerp(fa[2], fb[2], frac) + across[1] * lat;
+                    if self.site.main_outside([px, pz]) < 0.60 {
+                        continue;
+                    }
+                    let roll = r(0xF63);
+                    let thresh = 0.48 + 0.36 * cluster;
+                    if roll > thresh {
+                        continue;
+                    }
+                    let py = self.site.ground.terrain(px, pz).map_or(lerp(fa[1], fb[1], frac), |g| g.height);
+                    let sz = r(0xF64);
+                    let (model, scale) = match roll / thresh {
+                        v if v < 0.26 => ("fern_a", 0.65 + 0.55 * sz),
+                        v if v < 0.44 => ("fern_b", 0.60 + 0.50 * sz),
+                        v if v < 0.60 => ("grass_b", 0.75 + 0.55 * sz),
+                        v if v < 0.74 => ("grass_c", 0.70 + 0.50 * sz),
+                        v if v < 0.86 => ("bush_a", 0.40 + 0.40 * sz),
+                        v if v < 0.95 => ("bush_b", 0.38 + 0.38 * sz),
+                        _ => ("hawthorn", 0.36 + 0.24 * sz),
+                    };
+                    self.plants.push(Placement {
+                        model,
+                        pos: [px, py - 0.04, pz],
+                        yaw: r(0xF65) * std::f32::consts::TAU,
+                        scale,
+                    });
+                }
+            }
+            let mesh = self.bank.mesh(
+                "barbed_wire",
+                MaterialId::Metal,
+                PhysicsClass::Visual,
+                chunk_of(mid_xz[0], mid_xz[1]),
+            );
+            for (rank, frac) in [0.34f32, 0.61, 0.87].into_iter().enumerate() {
+                let pa = [lerp(fa[0], ta[0], frac), lerp(fa[1], ta[1], frac), lerp(fa[2], ta[2], frac)];
+                let pb = [lerp(fb[0], tb[0], frac), lerp(fb[1], tb[1], frac), lerp(fb[2], tb[2], frac)];
+                let sag = 0.018 + 0.022 * hash2(0xF30 + rank as u64, k as i32, (mid_xz[0] * 4.0) as i32);
+                let pm = [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5 - sag, (pa[2] + pb[2]) * 0.5];
+                for (p0, p1) in [(pa, pm), (pm, pb)] {
+                    // Ruban fin vertical visible des deux faces.
+                    let hw = 0.0075;
+                    let ps = [
+                        [p0[0], p0[1] - hw, p0[2]],
+                        [p1[0], p1[1] - hw, p1[2]],
+                        [p1[0], p1[1] + hw, p1[2]],
+                        [p0[0], p0[1] + hw, p0[2]],
+                    ];
+                    let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 0.02], [0.0, 0.02]];
+                    mesh.push_facet(&ps, &uvs, wire_col);
+                    mesh.push_facet(&[ps[1], ps[0], ps[3], ps[2]], &uvs, wire_col);
+                }
+                // Petits picots de barbelé sur les deux fils supérieurs.
+                if rank >= 1 {
+                    let barbs = (len / 0.85).floor().clamp(1.0, 4.0) as usize;
+                    for b in 1..=barbs {
+                        let t = b as f32 / (barbs + 1) as f32;
+                        let sag_t = 4.0 * t * (1.0 - t) * sag;
+                        let cx = lerp(pa[0], pb[0], t);
+                        let cy = lerp(pa[1], pb[1], t) - sag_t;
+                        let cz = lerp(pa[2], pb[2], t);
+                        let d = 0.018;
+                        let ps = [
+                            [cx - across[0] * d, cy - d, cz - across[1] * d],
+                            [cx + across[0] * d, cy - d * 0.4, cz + across[1] * d],
+                            [cx + across[0] * d, cy + d, cz + across[1] * d],
+                            [cx - across[0] * d, cy + d * 0.4, cz - across[1] * d],
+                        ];
+                        let uvs = [[0.0, 0.0], [0.05, 0.0], [0.05, 0.05], [0.0, 0.05]];
+                        mesh.push_facet(&ps, &uvs, wire_col);
+                        mesh.push_facet(&[ps[1], ps[0], ps[3], ps[2]], &uvs, wire_col);
+                    }
+                }
+            }
+        }
+        // Clôture souple : freine en cas de sortie de route sans bloquer comme un mur en béton.
+        self.collide(run, base_h, 0.08, 0.85);
     }
 
     /// Clôture métallique légère (poteaux + deux lisses horizontales).

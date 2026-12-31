@@ -19,6 +19,8 @@ struct LeafParams {
     wind: vec4<f32>,
     // Teinte et force de la lumière transmise.
     glow: vec4<f32>,
+    // Teinte saisonnière issue de la photo satellite.
+    season: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: LeafParams;
@@ -49,6 +51,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let root = mesh_functions::get_world_from_local(in.instance_index)[3].xz;
     color = vec4(color.rgb * mix(vec3(1.0), plant_tint(root), params.wind.z), color.a);
 }
+    color = vec4(color.rgb * params.season.rgb, color.a);
     // Volume naturel du houppier même par ciel couvert : dessous plus frais/ombreux, cime ouverte.
     let crown_depth = mix(0.70, 1.04, smoothstep(-0.65, 0.75, pbr.world_normal.y));
     pbr.diffuse_occlusion *= crown_depth;

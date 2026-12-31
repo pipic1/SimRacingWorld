@@ -397,7 +397,7 @@ fn hostile_features_are_ignored() {
         FeatureKind::Tree,
     ] {
         for geometry in [vec![], vec![o], vec![o; 5], vec![bad, o, bad, o]] {
-            p.features.push(MapFeature { osm_id: -1, kind, geometry });
+            p.features.push(MapFeature { osm_id: -1, kind, geometry, name: None });
         }
     }
     p.props.push(PlacedProp { kind: PropKind::Rock, pos: bad, yaw_deg: 0.0, scale: 1.0 });
@@ -416,6 +416,7 @@ fn streams_and_cliffs_build_bridges_and_retaining_walls() {
         osm_id: 42,
         kind: FeatureKind::Stream { width: 4.0 },
         geometry: vec![proj.to_latlon([0.0, -60.0]), proj.to_latlon([0.0, 60.0])],
+        name: None,
     });
     let w = generate(&p).unwrap();
     let parapets: Vec<_> =
@@ -452,26 +453,31 @@ fn aerial_imagery_and_urban_features_are_generated() {
         osm_id: 1,
         kind: FeatureKind::Parking,
         geometry: ll(&[[20.0, 12.0], [45.0, 12.0], [45.0, 28.0], [20.0, 28.0]]),
+        name: None,
     });
     p.features.push(MapFeature {
         osm_id: 2,
         kind: FeatureKind::Railway,
         geometry: ll(&[[-80.0, -35.0], [80.0, -35.0]]),
+        name: None,
     });
     p.features.push(MapFeature {
         osm_id: 3,
         kind: FeatureKind::Crossing,
         geometry: ll(&[[0.0, 0.0]]),
+        name: None,
     });
     p.features.push(MapFeature {
         osm_id: 4,
         kind: FeatureKind::Fence { height: 1.4 },
         geometry: ll(&[[-40.0, 12.0], [-10.0, 12.0]]),
+        name: None,
     });
     p.features.push(MapFeature {
         osm_id: 5,
         kind: FeatureKind::StreetLamp,
         geometry: ll(&[[10.0, 6.0]]),
+        name: None,
     });
     p.features.push(MapFeature {
         osm_id: 6,
@@ -483,6 +489,7 @@ fn aerial_imagery_and_urban_features_are_generated() {
             roof_color: Some([90, 95, 102]),
         },
         geometry: ll(&[[-50.0, -25.0], [-30.0, -25.0], [-30.0, -10.0], [-50.0, -10.0]]),
+        name: None,
     });
 
     let w = generate(&p).unwrap();
@@ -570,6 +577,7 @@ fn mapped_leaf_type_decides_the_species() {
             osm_id: 1,
             kind: FeatureKind::Forest { leaf },
             geometry: ring.map(|p| proj.to_latlon(p)).to_vec(),
+            name: None,
         });
         let w = generate(&project).unwrap();
         let count = |names: &[&str]| -> usize {
@@ -602,6 +610,7 @@ fn satellite_clearing_overrides_osm_forest_polygon() {
         osm_id: 2,
         kind: FeatureKind::Forest { leaf: LeafKind::Broadleaved },
         geometry: ring.map(|p| proj.to_latlon(p)).to_vec(),
+        name: None,
     });
     let w = generate(&project).unwrap();
     let tall_in = |inside: &dyn Fn(f32, f32) -> bool| -> usize {

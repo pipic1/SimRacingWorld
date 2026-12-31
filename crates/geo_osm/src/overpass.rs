@@ -15,7 +15,7 @@ use track_core::{
 /// Marge autour du tracé, en mètres.
 pub const MARGIN_M: f32 = 500.0;
 pub const MAX_AREA_KM2: f32 = 400.0;
-const TREE_ROW_SPACING_M: f32 = 8.0;
+const TREE_ROW_SPACING_M: f32 = 6.0;
 
 /// Classes `highway` importées : routes, circuits (`raceway`), pistes (`track`)
 /// et chemins de randonnée (`path`, `bridleway`, `footway`).
@@ -37,12 +37,13 @@ way[\"landuse\"~\"^(forest|farmland|orchard|vineyard|meadow|grass|reservoir|resi
 relation[\"type\"=\"multipolygon\"][\"landuse\"~\"^(forest|farmland|orchard|vineyard|meadow|grass|reservoir|residential|commercial|industrial|retail)$\"];\
 way[\"amenity\"=\"parking\"];\
 relation[\"type\"=\"multipolygon\"][\"amenity\"=\"parking\"];\
-way[\"natural\"~\"^(wood|water|grassland|tree_row)$\"];\
-relation[\"type\"=\"multipolygon\"][\"natural\"~\"^(wood|water|grassland)$\"];\
+way[\"natural\"~\"^(wood|scrub|water|grassland|tree_row)$\"];\
+relation[\"type\"=\"multipolygon\"][\"natural\"~\"^(wood|scrub|water|grassland)$\"];\
 way[\"railway\"~\"^(rail|light_rail|tram)$\"];\
 node[\"natural\"=\"tree\"];\
 node[\"highway\"~\"^(street_lamp|traffic_signals|stop|give_way|bus_stop|crossing)$\"];\
 node[\"power\"=\"pole\"];\
+node[\"place\"~\"^(village|hamlet|town|suburb|city)$\"][\"name\"];\
 way[\"waterway\"~\"^(river|stream|canal|ditch|drain|riverbank)$\"];\
 );out geom qt;",
         se.lat, nw.lon, nw.lat, se.lon
@@ -415,10 +416,15 @@ pub fn parse(
             if let (Some(lat), Some(lon)) = (e.lat, e.lon) {
                 let v = Vertex::new(&proj, LatLon::new(lat, lon));
                 let hw = e.tags.get("highway").map(String::as_str);
+                let place = e.tags.get("place").map(String::as_str);
                 let kind = if e.tags.get("natural").is_some_and(|t| t == "tree") {
                     Some(FeatureKind::Tree)
                 } else if e.tags.get("power").is_some_and(|t| t == "pole") {
                     Some(FeatureKind::UtilityPole)
+                } else if matches!(place, Some("village" | "hamlet" | "town" | "suburb" | "city"))
+                    && e.tags.get("name").is_some_and(|n| !n.trim().is_empty())
+                {
+                    Some(FeatureKind::Place)
                 } else {
                     match hw {
                         Some("street_lamp") => Some(FeatureKind::StreetLamp),
@@ -430,13 +436,20 @@ pub fn parse(
                     }
                 };
                 if let Some(kind) = kind {
-                    out.point(e.id, kind, v);
+                    let name = if kind == FeatureKind::Place {
+                        e.tags.get("name").map(|s| s.trim().to_owned())
+                    } else {
+                        None
+                    };
+                    out.point_named(e.id, kind, v, name);
                 }
             }
             continue;
         }
         if e.kind == "way" && e.tags.get("natural").is_some_and(|v| v == "tree_row") {
             let line = verts(&e.geometry);
+            // Alignement d'arbres + socle de haie bocagère continue au pied.
+            out.line(e.id, FeatureKind::Hedge, &line, |_| false);
             for v in space_out(&proj, &line, TREE_ROW_SPACING_M) {
                 out.tree(e.id, v);
             }
@@ -488,15 +501,29 @@ struct Collector<'a> {
 
 impl Collector<'_> {
     fn push(&mut self, osm_id: i64, kind: FeatureKind, pts: &[Vertex]) {
+        self.push_named(osm_id, kind, pts, None);
+    }
+
+    fn push_named(
+        &mut self,
+        osm_id: i64,
+        kind: FeatureKind,
+        pts: &[Vertex],
+        name: Option<String>,
+    ) {
         if pts.len() >= kind.min_points() {
             let geometry = pts.iter().map(|v| v.geo).collect();
-            self.features.push(MapFeature { osm_id, kind, geometry });
+            self.features.push(MapFeature { osm_id, kind, geometry, name });
         }
     }
 
     fn point(&mut self, id: i64, kind: FeatureKind, v: Vertex) {
+        self.point_named(id, kind, v, None);
+    }
+
+    fn point_named(&mut self, id: i64, kind: FeatureKind, v: Vertex, name: Option<String>) {
         if v.geo.is_valid() && self.area.contains(v.xz) {
-            self.push(id, kind, &[v]);
+            self.push_named(id, kind, &[v], name);
         }
     }
 
@@ -654,6 +681,8 @@ fn classify(tags: &HashMap<String, String>) -> Option<FeatureKind> {
                 _ => LeafKind::Mixed,
             },
         }),
+        // Bosquets, friches arborées et fourrés cartographiés sur OSM.
+        (Some("scrub"), _) => Some(FeatureKind::Forest { leaf: LeafKind::Broadleaved }),
         (_, Some("farmland" | "orchard" | "vineyard")) => Some(FeatureKind::Field),
         (Some("grassland"), _) | (_, Some("meadow" | "grass")) => Some(FeatureKind::Meadow),
         (_, Some("residential" | "commercial" | "industrial" | "retail")) => {
@@ -866,7 +895,7 @@ fn cap(features: Vec<MapFeature>, project: &TrackProject) -> Vec<MapFeature> {
         FeatureKind::Building { .. } => (1, 10_000),
         FeatureKind::Tree => (2, 15_000),
         FeatureKind::Hedge | FeatureKind::Wall { .. } | FeatureKind::Fence { .. } => (3, 4_000),
-        FeatureKind::Parking | FeatureKind::Residential => (4, 2_000),
+        FeatureKind::Parking | FeatureKind::Residential | FeatureKind::Place => (4, 2_000),
         FeatureKind::StreetLamp
         | FeatureKind::TrafficSignal
         | FeatureKind::StopSign

@@ -65,6 +65,10 @@ pub enum Command {
     /// Point inséré sur l'axe, à cette distance du départ.
     InsertAt(f32),
     SnapTrack,
+    /// Active/désactive l'adaptation globale des largeurs de tout le tracé/circuit au satellite.
+    SetMatchRoadWidthFromSatellite(bool),
+    /// Recalcule la largeur de l'ensemble des points du tracé/circuit depuis la photo satellite.
+    MatchRoadWidthFromSatellite,
     /// Recherche les circuits OSM (`highway=raceway`) autour du centre de la carte.
     FindOsmCircuits,
     /// Centre sur le Circuit de Charade et lance son import OSM en un clic.
@@ -317,6 +321,10 @@ impl Editor {
             Command::Extend(pos) => self.extend(pos),
             Command::InsertAt(distance) => self.insert_at(distance),
             Command::SnapTrack => self.snap_track(),
+            Command::SetMatchRoadWidthFromSatellite(on) => {
+                self.set_match_road_width_from_satellite(on)
+            }
+            Command::MatchRoadWidthFromSatellite => self.match_road_width_from_satellite(),
             Command::FindOsmCircuits => self.find_osm_circuits(),
             Command::OpenCharade => self.open_charade(),
             Command::ImportOsmCircuit(circuit) => self.import_osm_circuit(circuit),
@@ -524,6 +532,69 @@ impl Editor {
         );
     }
 
+    fn set_match_road_width_from_satellite(&mut self, enabled: bool) {
+        self.settings.match_width_from_satellite = enabled;
+        self.autosave_at.get_or_insert(Instant::now() + AUTOSAVE_DELAY);
+        if enabled {
+            if self.project().imagery.is_some() && self.project().points.len() >= 2 {
+                self.match_road_width_from_satellite();
+            } else {
+                self.notify(
+                    NoticeKind::Info,
+                    "Option activée : la largeur de tout le tracé s'adaptera dès le téléchargement satellite.",
+                );
+            }
+        } else {
+            // Réinitialise les largeurs unitaires pour revenir au curseur global sur tout le tracé.
+            let mut pts = self.project().points.clone();
+            if pts.iter().any(|p| p.width.is_some()) {
+                for pt in &mut pts {
+                    pt.width = None;
+                }
+                self.edit(Edit::SetPoints(pts));
+                self.notify(
+                    NoticeKind::Info,
+                    "Largeurs satellite désactivées : retour à la largeur uniforme sur tout le tracé.",
+                );
+            }
+        }
+    }
+
+    fn match_road_width_from_satellite(&mut self) {
+        if self.project().imagery.is_none() {
+            self.notify(
+                NoticeKind::Warning,
+                "Aucune image satellite dans le projet : téléchargez d'abord la zone.",
+            );
+            return;
+        }
+        let Some(report) = world_gen::match_road_widths(self.project()) else {
+            self.notify(
+                NoticeKind::Warning,
+                "Impossible de mesurer la largeur sur l'image satellite (tracé hors cadre ou sous forêt dense).",
+            );
+            return;
+        };
+        let total = self.project().points.len();
+        let mut pts = self.project().points.clone();
+        for (pt, w) in pts.iter_mut().zip(&report.widths) {
+            pt.width = Some(*w);
+        }
+        let mut biome = self.project().biome;
+        biome.road_width = report.median;
+        self.doc.seal();
+        self.edit(Edit::SetBiome(biome));
+        self.edit(Edit::SetPoints(pts));
+        self.doc.seal();
+        self.notify(
+            NoticeKind::Info,
+            format!(
+                "Largeurs adaptées au satellite ({}/{total} pts mesurés) : {:.1} m – {:.1} m (médiane {:.1} m)",
+                report.measured, report.min, report.max, report.median
+            ),
+        );
+    }
+
     /// Le point inséré ne modifie ni la largeur ni le revêtement existants.
     fn insert_at(&mut self, distance: f32) {
         let Some(preview) = self.preview.as_ref().filter(|p| p.revision == self.doc.revision())
@@ -697,6 +768,9 @@ impl Editor {
                 for w in warnings {
                     self.notify(NoticeKind::Warning, w);
                 }
+                if self.settings.match_width_from_satellite && self.project().imagery.is_some() {
+                    self.match_road_width_from_satellite();
+                }
                 if std::mem::take(&mut self.pending_launch) {
                     self.launch_now();
                 }
@@ -733,6 +807,9 @@ impl Editor {
                 let points = restyle(self.project(), &path);
                 self.edit(Edit::SetPoints(points));
                 self.selection = Selection::None;
+                if self.settings.match_width_from_satellite && self.project().imagery.is_some() {
+                    self.match_road_width_from_satellite();
+                }
             }
             Ok(Output::Circuits(list)) => {
                 if list.is_empty() {

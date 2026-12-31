@@ -30,6 +30,7 @@ mod path;
 mod props;
 mod relief;
 mod road;
+pub mod road_width;
 mod roadside;
 mod roots;
 mod scanned;
@@ -45,6 +46,7 @@ mod types;
 mod water;
 
 pub use ground::GroundIndex;
+pub use road_width::{RoadWidthReport, match_road_widths};
 pub use scanned::{bank_soil, rock_face, scanned};
 pub use types::*;
 
@@ -131,15 +133,15 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         shoulder: biome.shoulder,
         tint: &|p| tint.grass(p),
     };
-    paving.main(&mut bank, &mut triangles);
+    let footprints: Vec<_> = map.buildings.iter().map(|b| &b.ring).collect();
+    let towns = road::towns(&relief, &cover.residential, &footprints);
+    paving.main(&towns[0], &mut bank, &mut triangles);
     for (k, road) in relief.roads.iter().enumerate() {
         // Hauteurs légèrement différentes : pas de scintillement aux carrefours.
         let lift = road::LIFT + 0.012 * (k % 4) as f32;
         paving.side(road, lift, &mut bank, &mut triangles);
     }
     paving.parkings(&map.cover.parkings, &mut bank, &mut triangles);
-    let footprints: Vec<_> = map.buildings.iter().map(|b| &b.ring).collect();
-    let towns = road::towns(&relief, &cover.residential, &footprints);
     paving.sidewalks(&towns, &mut bank, &mut triangles);
     paving.railways(&map.railways, &mut bank);
     paving.crossings(&map.crossings, &mut bank);
@@ -173,7 +175,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         plants: &mut items,
     };
     barriers.mapped(&map.hedges, &map.walls, &cover.residential);
-    barriers.mapped_fences(&map.fences);
+    barriers.mapped_fences(&map.fences, &cover.residential, relief.main.closed);
     gardens::build(&mut barriers, &usable_buildings, &map);
     barriers.roadside(&relief, cover, &towns[0]);
     parcels::build(&mut barriers, &relief, &map);
@@ -184,11 +186,14 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         bank: &mut bank,
         colliders: &mut colliders,
         items: Vec::new(),
+        town_signs: Vec::new(),
     };
     scenery.rally_life(start_distance(&line), finish_distance(&line));
     scenery.circuit_furniture();
     scenery.countryside(&map);
     items.append(&mut scenery.items);
+    let town_signs = scenery.town_signs;
+    let foliage_tint = map.cover.survey.as_ref().map_or([1.0; 3], |s| s.foliage_tint());
 
     let aerial_terrain = decoded_aerial.and_then(|d| {
         let meshes = aerial_bank.into_meshes();
@@ -215,6 +220,8 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         backdrop: backdrop::build(&relief, options.backdrop_texture),
         aerial: aerial_terrain,
         ground_patches,
+        foliage_tint,
+        town_signs,
     };
     world.markers = world.place_markers();
 

@@ -25,6 +25,8 @@ pub struct Settings {
     pub track_color: TrackColor,
     /// Les points ajoutés sont reliés en suivant les routes.
     pub follow_roads: bool,
+    /// Adapte automatiquement la largeur de la chaussée à la photo satellite après téléchargement.
+    pub match_width_from_satellite: bool,
     /// Réécrit la session du moteur après chaque modification.
     pub live_sync: bool,
     pub show_profile: bool,
@@ -39,6 +41,7 @@ impl Default for Settings {
             base_map: BaseMap::default(),
             track_color: TrackColor::default(),
             follow_roads: false,
+            match_width_from_satellite: false,
             live_sync: true,
             show_profile: true,
             binary: false,

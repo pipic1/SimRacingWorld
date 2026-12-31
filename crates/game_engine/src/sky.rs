@@ -91,11 +91,11 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
             Vec3::new(az.cos(), 0.07, az.sin()).normalize()
         }),
     );
-    // La diffusion simple jaunit les longs trajets ; de jour, la brume alpine est bleu-gris
-    // lumineux pour détacher les plans. Près du coucher, elle garde sa teinte chaude.
+    // La diffusion simple jaunit les longs trajets ; de jour, la brume d'Auvergne/montagne
+    // est bleu-ardoise lumineux pour détacher les dômes et crêtes.
     let grey = m.fog.element_sum() / 3.0;
     let day = ((m.sun.y - 0.10) / 0.28).clamp(0.0, 1.0);
-    m.fog = m.fog.lerp(Vec3::new(0.83, 0.95, 1.18) * grey, 0.28 + 0.58 * day);
+    m.fog = m.fog.lerp(Vec3::new(0.74, 0.90, 1.24) * grey, 0.30 + 0.60 * day);
     let ambient = sky_lux / PI;
     m.cloud_shade = ambient * 0.9 + m.sun_lux * 0.05;
     m.cloud_light = ambient * 0.9 + m.sun_lux * 0.30;

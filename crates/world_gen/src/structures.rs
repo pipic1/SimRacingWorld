@@ -17,12 +17,13 @@ pub struct Crossing {
     pub water_y: f32,
 }
 
-/// Construit les ponts et murs de soutènement, et réserve leur emprise dans `site`.
+/// Construit les ponts, buses de fossés et murs de soutènement, et réserve leur emprise dans `site`.
 pub fn build(site: &mut Site, relief: &Relief, bank: &mut MeshBank, colliders: &mut Vec<Collider>) {
     let crossings = find_crossings(relief);
     for c in &crossings {
         bridge(site, relief, c, bank, colliders);
     }
+    culverts(relief, bank);
     retaining_walls(site, relief, &crossings, bank);
 }
 
@@ -175,7 +176,7 @@ fn bridge(
             along = next;
         }
         let _ = prev_cap;
-        // Extrémités du parapet.
+        // Extrémités du parapet + bornes / piliers de tête de pont en pierre claire.
         for (idx, flip) in [(0, side > 0.0), (nodes.len() - 1, side < 0.0)] {
             let n = nodes[idx];
             let pi = n.at(&sec, side * (n.half + sec.extra() + 0.25));
@@ -195,17 +196,139 @@ fn bridge(
                     [po[0], po[1] + PARAPET_H, po[2]],
                 ]
             };
-            bank.mesh(
+            let wall = bank.mesh(
                 "bridge_parapet",
                 MaterialId::DryStone,
                 PhysicsClass::Wall,
                 chunk_of(pi[0], pi[2]),
-            )
-            .push_facet(
+            );
+            wall.push_facet(
                 &quad,
                 &[[0.0, 0.0], [PARAPET_W / tile, 0.0], [PARAPET_W / tile, 0.5], [0.0, 0.5]],
                 [0.92; 3],
             );
+            // Pilier / borne de tête de pont (+14 cm au-dessus du parapet).
+            let cx = 0.5 * (pi[0] + po[0]);
+            let cz = 0.5 * (pi[2] + po[2]);
+            let base_y = pi[1].min(po[1]) - 0.25;
+            let top_y = pi[1].max(po[1]) + PARAPET_H + 0.14;
+            let r = n.right;
+            let f = n.forward;
+            let hw = PARAPET_W * 0.56;
+            let hd = 0.28;
+            let pt = |u: f32, v: f32, y: f32| {
+                [cx + r[0] * u + f[0] * v, y, cz + r[1] * u + f[1] * v]
+            };
+            let c0 = [-hw, -hd];
+            let c1 = [hw, -hd];
+            let c2 = [hw, hd];
+            let c3 = [-hw, hd];
+            for (a, b) in [(c0, c1), (c1, c2), (c2, c3), (c3, c0)] {
+                wall.push_facet(
+                    &[
+                        pt(a[0], a[1], base_y),
+                        pt(b[0], b[1], base_y),
+                        pt(b[0], b[1], top_y),
+                        pt(a[0], a[1], top_y),
+                    ],
+                    &[[0.0, 0.0], [0.3, 0.0], [0.3, 0.6], [0.0, 0.6]],
+                    [1.06, 1.04, 1.00],
+                );
+            }
+            wall.push_facet(
+                &[
+                    pt(c0[0], c0[1], top_y),
+                    pt(c3[0], c3[1], top_y),
+                    pt(c2[0], c2[1], top_y),
+                    pt(c1[0], c1[1], top_y),
+                ],
+                &[[0.0, 0.0], [0.3, 0.0], [0.3, 0.3], [0.0, 0.3]],
+                [1.10, 1.08, 1.03],
+            );
+        }
+    }
+}
+
+/// Buses de fossé en béton/pierre sous les entrées de chemins agricoles et pistes secondaires.
+fn culverts(relief: &Relief, bank: &mut MeshBank) {
+    let sec = relief.main.section;
+    if !sec.ditch {
+        return;
+    }
+    let nodes = &relief.main.nodes;
+    let mut done: Vec<V2> = Vec::new();
+    for side_road in &relief.roads {
+        if side_road.nodes.first().is_none_or(|n| n.surface == track_core::SurfaceType::Asphalt) {
+            continue;
+        }
+        for end in [side_road.nodes.first(), side_road.nodes.last()].into_iter().flatten() {
+            let q = [end.pos[0], end.pos[2]];
+            let Some(hit) = relief.main.nearest(q, 10.0) else { continue };
+            let center = [hit.node.pos[0], hit.node.pos[2]];
+            if done.iter().any(|p| dist2(*p, center) < 14.0) {
+                continue;
+            }
+            done.push(center);
+            let away = side_road
+                .nodes
+                .iter()
+                .find(|n| dist2([n.pos[0], n.pos[2]], center) > 5.0)
+                .map_or(q, |n| [n.pos[0], n.pos[2]]);
+            let rel = [away[0] - center[0], away[1] - center[1]];
+            let side = if rel[0] * hit.node.right[0] + rel[1] * hit.node.right[1] >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let span = (end.half + 1.8).clamp(2.4, 5.5);
+            for dir in [-1.0f32, 1.0] {
+                let target = (hit.node.dist + dir * span).clamp(0.0, nodes[nodes.len() - 1].dist);
+                let n = &nodes[nodes.partition_point(|x| x.dist < target).min(nodes.len() - 1)];
+                let lat = side * (n.half + sec.shoulder + 0.95);
+                let p = n.at(&sec, lat);
+                let f = n.forward;
+                let r = n.right;
+                let chunk = chunk_of(p[0], p[2]);
+                let head =
+                    bank.mesh("culvert_head", MaterialId::DryStone, PhysicsClass::Visual, chunk);
+                let pt = |u: f32, v: f32, y: f32| {
+                    [p[0] + r[0] * u + f[0] * v, p[1] + y, p[2] + r[1] * u + f[1] * v]
+                };
+                // Muret de tête de buse (béton/pierre gris clair, 0.9 m large × 0.55 m haut).
+                let hw = 0.48;
+                let t = 0.14;
+                let y0 = -0.36;
+                let y1 = 0.16;
+                let face_v = dir * t;
+                let back_v = -dir * t;
+                let (fa, fb) = if dir > 0.0 { (-hw, hw) } else { (hw, -hw) };
+                head.push_facet(
+                    &[pt(fa, face_v, y0), pt(fb, face_v, y0), pt(fb, face_v, y1), pt(fa, face_v, y1)],
+                    &[[0.0, 0.0], [0.5, 0.0], [0.5, 0.3], [0.0, 0.3]],
+                    [0.78, 0.77, 0.74],
+                );
+                head.push_facet(
+                    &[pt(-hw, back_v, y1), pt(hw, back_v, y1), pt(hw, face_v, y1), pt(-hw, face_v, y1)],
+                    &[[0.0, 0.0], [0.5, 0.0], [0.5, 0.15], [0.0, 0.15]],
+                    [0.86, 0.85, 0.82],
+                );
+                // Bouche sombre de la buse (encastrée devant le muret).
+                let hole =
+                    bank.mesh("culvert_pipe", MaterialId::Asphalt, PhysicsClass::Visual, chunk);
+                let hv = dir * (t + 0.02);
+                let hr = 0.17;
+                let yc = -0.14;
+                hole.push_facet(
+                    &[
+                        pt(fa * 0.38, hv, yc - hr),
+                        pt(fb * 0.38, hv, yc - hr),
+                        pt(fb * 0.38, hv, yc + hr),
+                        pt(fa * 0.38, hv, yc + hr),
+                    ],
+                    &[[0.0, 0.0], [0.2, 0.0], [0.2, 0.2], [0.0, 0.2]],
+                    [0.08, 0.08, 0.09],
+                );
+            }
         }
     }
 }

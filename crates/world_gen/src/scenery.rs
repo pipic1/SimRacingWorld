@@ -37,6 +37,7 @@ pub struct Scenery<'a, 'b> {
     pub bank: &'a mut MeshBank,
     pub colliders: &'a mut Vec<Collider>,
     pub items: Vec<Placement>,
+    pub town_signs: Vec<crate::TownSign>,
 }
 
 impl Scenery<'_, '_> {
@@ -627,7 +628,11 @@ impl Scenery<'_, '_> {
                     let spot = [0.0, 5.0, -5.0, 10.0, -10.0]
                         .into_iter()
                         .map(|o| plus(p, d, o))
-                        .find(|q| self.free(*q, 4.0, 0.4).is_some_and(|(y, _)| y < limit));
+                        .find(|q| {
+                            !map.cover.residential.iter().any(|r| r.near(*q, 6.0) && r.sdf(*q) < 6.0)
+                                && self.site.building(*q) > 12.0
+                                && self.free(*q, 4.0, 0.4).is_some_and(|(y, _)| y < limit)
+                        });
                     match spot {
                         Some(q) => run.push(q),
                         None if !run.is_empty() => runs.push(std::mem::take(&mut run)),
@@ -694,16 +699,35 @@ impl Scenery<'_, '_> {
         }
     }
 
-    /// Lanternes et boîtes aux lettres aux abords des maisons.
+    /// Vie de village : panneau d'entrée d'agglomération, lampadaires, boîtes aux lettres,
+    /// bacs fleuris, bancs et voitures garées le long des rues et sur les placettes.
     fn village(&mut self, map: &MapData) {
         let relief = self.site.relief;
+        if relief.main.closed {
+            return;
+        }
         let nodes = &relief.main.nodes;
+        let cover = &map.cover;
         let homes: Vec<V2> = map
             .buildings
             .iter()
             .filter(|b| !matches!(b.kind, BuildingKind::Industrial | BuildingKind::Garage))
             .map(|b| [(b.ring.min[0] + b.ring.max[0]) * 0.5, (b.ring.min[1] + b.ring.max[1]) * 0.5])
             .collect();
+        let all_buildings: Vec<V2> = map
+            .buildings
+            .iter()
+            .map(|b| [(b.ring.min[0] + b.ring.max[0]) * 0.5, (b.ring.min[1] + b.ring.max[1]) * 0.5])
+            .collect();
+
+        let in_village = |p: V2| -> bool {
+            cover.residential.iter().any(|r| r.near(p, 8.0) && r.sdf(p) < 8.0)
+                || all_buildings.iter().filter(|h| dist2(**h, p) < 42.0).count() >= 2
+                || homes.iter().any(|h| dist2(*h, p) < 16.0)
+        };
+
+        // 1. Boîtes aux lettres au bord extérieur du trottoir devant les maisons.
+        let curb_out = crate::road::SIDEWALK + 0.16;
         for (k, home) in homes.iter().enumerate() {
             let Some(hit) = relief.main.nearest(*home, 26.0) else { continue };
             let side = if hit.lateral >= 0.0 { 1.0 } else { -1.0 };
@@ -713,31 +737,309 @@ impl Scenery<'_, '_> {
                 .partition_point(|n| n.dist < hit.node.dist)
                 .min(nodes.len() - 1)];
             if k % 2 == 0 {
-                let p = self.beside(node, side * (self.edge(node) + 0.95));
-                if let Some((y, _)) = self.free(p, 0.6, 0.15) {
+                let p = self.beside(node, side * (node.half + curb_out));
+                if let Some((y, _)) = self.free(p, 0.6, 0.25) {
                     self.push("letterbox", p, y, heading(inward(node, side)), 1.0);
-                    self.site.block(p, p, 0.3);
+                    self.site.block(p, p, 0.35);
                 }
             }
         }
-        if !map.lamps.is_empty() {
-            return;
-        }
-        let (mut last, mut side) = (f32::MIN, 1.0);
+
+        let mut rng = Rng::new(mix(relief.project.seed ^ 0x711A));
+        let mut last_lamp = f32::MIN;
+        let mut lamp_side = 1.0f32;
+        let mut last_prop = f32::MIN;
+        let mut last_car = f32::MIN;
+        let mut last_sign = f32::MIN;
+        let mut need_entry_sign = false;
+        let mut need_truck_sign = false;
+        let mut was_village = false;
+        let mut outside_dist = 150.0f32;
+        let mut prev_dist = 0.0f32;
+
+        // Pose un poteau/panneau au bord du trottoir avec tolérance sur les rues secondaires.
+        let place_pole = |sc: &mut Self, p: V2, min_road: f32| -> Option<f32> {
+            let gap = sc.site.relief.main.nearest(p, 30.0).map_or(30.0, |h| h.gap - h.node.half);
+            if gap < 0.45
+                || sc.site.road_outside(p) < min_road
+                || sc.site.building(p) < 0.5
+                || sc.site.stream(p) < 0.5
+                || sc.site.barrier(p) < 0.08
+            {
+                return None;
+            }
+            let g = sc.site.ground.terrain(p[0], p[1])?;
+            let slope = (1.0 / g.normal[1].max(0.05).powi(2) - 1.0).sqrt();
+            (slope < 0.75).then_some(g.height)
+        };
+
+        let mut current_town: Option<(String, f32)> = None;
+        let mut need_exit_sign: Option<(String, f32)> = None;
+        let nearest_place = |p: V2| -> String {
+            map.places
+                .iter()
+                .filter_map(|(q, name)| {
+                    let d = dist2(*q, p);
+                    (d < 1800.0).then_some((d, name.as_str()))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, n)| n.to_uppercase())
+                .unwrap_or_else(|| "LE BOURG".to_owned())
+        };
+
         for node in nodes {
             let here = [node.pos[0], node.pos[2]];
-            if node.dist - last < 27.0
-                || homes.iter().filter(|h| dist2(**h, here) < 34.0).count() < 2
-            {
+            let step = (node.dist - prev_dist).max(0.0);
+            prev_dist = node.dist;
+            let village = in_village(here);
+            if !village {
+                if was_village {
+                    if let Some((name, entered_at)) = current_town.take()
+                        && node.dist - entered_at >= 55.0
+                    {
+                        need_exit_sign = Some((name, node.dist));
+                    }
+                }
+                if let Some((ref name, left_at)) = need_exit_sign {
+                    if node.dist - left_at <= 30.0 {
+                        let p = self.beside(node, node.half + curb_out);
+                        if let Some(y) = place_pole(self, p, 0.5) {
+                            self.town_signs.push(crate::TownSign {
+                                pos: [p[0], y, p[1]],
+                                yaw: heading(node.forward),
+                                name: name.clone(),
+                                exit: true,
+                            });
+                            self.site.block(p, p, 0.55);
+                            need_exit_sign = None;
+                        }
+                    } else {
+                        need_exit_sign = None;
+                    }
+                }
+                outside_dist += step;
+                was_village = false;
+                need_entry_sign = false;
+                need_truck_sign = false;
                 continue;
             }
-            for s in [side, -side] {
-                let p = self.beside(node, s * (self.edge(node) + 0.75));
-                if let Some((y, _)) = self.free(p, 0.5, 0.2) {
-                    self.push("street_lamp", p, y, heading(inward(node, s)) + PI, 1.0);
-                    self.site.block(p, p, 0.4);
-                    (last, side) = (node.dist, -s);
+
+            if !was_village {
+                was_village = true;
+                need_exit_sign = None;
+                if outside_dist > 80.0 && node.dist - last_sign > 220.0 {
+                    need_entry_sign = true;
+                    need_truck_sign = true;
+                    current_town = Some((nearest_place(here), node.dist));
+                }
+                outside_dist = 0.0;
+            }
+
+            // 2. Panneau d'entrée d'agglomération (EB10 nommé OSM) puis 19 t.
+            if need_entry_sign && node.dist >= 18.0 {
+                let p = self.beside(node, node.half + curb_out);
+                if let Some(y) = place_pole(self, p, 0.5) {
+                    let name = current_town
+                        .as_ref()
+                        .map(|(n, _)| n.clone())
+                        .unwrap_or_else(|| nearest_place(here));
+                    self.town_signs.push(crate::TownSign {
+                        pos: [p[0], y, p[1]],
+                        yaw: heading(node.forward),
+                        name,
+                        exit: false,
+                    });
+                    self.site.block(p, p, 0.55);
+                    last_sign = node.dist;
+                    need_entry_sign = false;
+                }
+            } else if need_truck_sign && node.dist - last_sign >= 28.0 {
+                let p = self.beside(node, node.half + curb_out);
+                if let Some(y) = place_pole(self, p, 0.5) {
+                    self.push("no_trucks_sign", p, y, heading(node.forward), 1.0);
+                    self.site.block(p, p, 0.5);
+                    need_truck_sign = false;
+                }
+            }
+
+            // 3. Lampadaires de village au ras extérieur du trottoir.
+            if node.dist - last_lamp >= 24.0 {
+                for s in [lamp_side, -lamp_side] {
+                    let p = self.beside(node, s * (node.half + curb_out));
+                    let mapped_near = map.lamps.iter().any(|l| dist2(*l, p) < 24.0);
+                    if !mapped_near
+                        && let Some(y) = place_pole(self, p, 0.6)
+                    {
+                        self.push("street_lamp", p, y, heading(inward(node, s)) + PI, 1.0);
+                        self.site.block(p, p, 0.5);
+                        (last_lamp, lamp_side) = (node.dist, -s);
+                        break;
+                    }
+                }
+            }
+
+            // 4. Coffrets électriques, bacs fleuris, bancs et fontaines au bord du trottoir.
+            if node.dist - last_prop >= 24.0 {
+                let first = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+                for s in [first, -first] {
+                    let roll = rng.unit();
+                    let (model, half, off) = if roll < 0.42 {
+                        ("utility_box", [0.30, 0.20], node.half + curb_out + 0.14)
+                    } else if roll < 0.72 {
+                        ("flower_planter", [0.50, 0.26], node.half + curb_out + 0.16)
+                    } else if roll < 0.92 {
+                        ("bench", [0.88, 0.34], node.half + curb_out + 0.32)
+                    } else {
+                        ("water_trough", [1.35, 0.48], node.half + curb_out + 0.55)
+                    };
+                    let p = self.beside(node, s * off);
+                    let yaw = heading(inward(node, s));
+                    if self.set(model, p, yaw, half, 0.38) {
+                        last_prop = node.dist + rng.range(0.0, 14.0);
+                        break;
+                    }
+                }
+            }
+
+            // 5. Voitures d'habitants garées parallèlement à la rue sur les bas-côtés plats.
+            if node.dist - last_car >= 44.0 {
+                let first = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+                for s in [first, -first] {
+                    let p = self.beside(node, s * (node.half + curb_out + 1.15));
+                    let dir = if rng.unit() < 0.5 {
+                        node.forward
+                    } else {
+                        [-node.forward[0], -node.forward[1]]
+                    };
+                    let yaw = heading(dir);
+                    let car = CARS[(rng.unit() * CARS.len() as f32) as usize % CARS.len()];
+                    if self.set(car, p, yaw, [0.95, 2.05], 0.34) {
+                        last_car = node.dist + rng.range(12.0, 32.0);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 5b. Poteau directionnel vert français uniquement aux grands carrefours de village
+        // (espacés >= 220 m, pas à chaque ruelle), bandes blanches stop sur rues secondaires,
+        // et voiture garée dans la ruelle latérale.
+        let mut junctions: Vec<V2> = Vec::new();
+        for side_road in &relief.roads {
+            let paved_side = side_road
+                .nodes
+                .first()
+                .is_some_and(|n| n.surface == SurfaceType::Asphalt && n.half >= 1.9);
+            for (is_start, end) in [(true, side_road.nodes.first()), (false, side_road.nodes.last())]
+            {
+                let Some(end) = end else { continue };
+                let q = [end.pos[0], end.pos[2]];
+                let Some(hit) = relief.main.nearest(q, 10.0) else { continue };
+                let center = [hit.node.pos[0], hit.node.pos[2]];
+                if !in_village(center) {
+                    continue;
+                }
+                // Bande blanche de stop / cédez-le-passage sur la rue secondaire bitumée.
+                if paved_side {
+                    let bar_node = if is_start {
+                        side_road.nodes.iter().find(|n| dist2([n.pos[0], n.pos[2]], center) > hit.node.half + 1.8)
+                    } else {
+                        side_road.nodes.iter().rev().find(|n| dist2([n.pos[0], n.pos[2]], center) > hit.node.half + 1.8)
+                    };
+                    if let Some(bn) = bar_node {
+                        let bp = [bn.pos[0], bn.pos[2]];
+                        if let Some(g) = self.site.ground.hit(bp[0], bp[1]) {
+                            let y = g.height + 0.035;
+                            let r = bn.right;
+                            let f = bn.forward;
+                            let w = (bn.half - 0.25).max(1.0);
+                            let t = 0.20;
+                            let pt = |u: f32, v: f32| {
+                                [bp[0] + r[0] * u + f[0] * v, y, bp[1] + r[1] * u + f[1] * v]
+                            };
+                            let mesh = self.bank.mesh(
+                                "stop_bar",
+                                MaterialId::WhitePaint,
+                                PhysicsClass::Visual,
+                                chunk_of(bp[0], bp[1]),
+                            );
+                            mesh.push_facet(
+                                &[pt(-w, -t), pt(w, -t), pt(w, t), pt(-w, t)],
+                                &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                                [0.92; 3],
+                            );
+                        }
+                    }
+                }
+                if !paved_side || junctions.iter().any(|j| dist2(*j, center) < 220.0) {
+                    continue;
+                }
+                // Côté où débouche la rue secondaire.
+                let away = side_road
+                    .nodes
+                    .iter()
+                    .find(|n| dist2([n.pos[0], n.pos[2]], center) > 6.0)
+                    .map_or(q, |n| [n.pos[0], n.pos[2]]);
+                let rel = [away[0] - center[0], away[1] - center[1]];
+                let side = if rel[0] * hit.node.right[0] + rel[1] * hit.node.right[1] >= 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                for delta in [4.5f32, -4.5, 6.5, -6.5] {
+                    let target = (hit.node.dist + delta).clamp(0.0, nodes[nodes.len() - 1].dist);
+                    let node = &nodes[relief
+                        .main
+                        .nodes
+                        .partition_point(|n| n.dist < target)
+                        .min(nodes.len() - 1)];
+                    let p = self.beside(node, side * (node.half + curb_out));
+                    if let Some(y) = place_pole(self, p, 0.20) {
+                        self.push("direction_sign", p, y, heading(node.forward), 1.0);
+                        self.site.block(p, p, 0.55);
+                        junctions.push(center);
+                        break;
+                    }
+                }
+            }
+            // Voiture garée le long d'une ruelle de village visible depuis la rue principale.
+            for sn in &side_road.nodes {
+                let sp = [sn.pos[0], sn.pos[2]];
+                let d_main = relief.main.nearest(sp, 36.0).map_or(99.0, |h| h.gap);
+                if !(9.0..=26.0).contains(&d_main) || !in_village(sp) {
+                    continue;
+                }
+                let p = [
+                    sn.pos[0] + sn.right[0] * (sn.half + 1.15),
+                    sn.pos[2] + sn.right[1] * (sn.half + 1.15),
+                ];
+                let car = CARS[(rng.unit() * CARS.len() as f32) as usize % CARS.len()];
+                if self.set(car, p, heading(sn.forward), [0.95, 2.05], 0.36) {
                     break;
+                }
+            }
+        }
+
+        // 6. Quelques voitures sur les parkings OSM proches du village.
+        for poly in &cover.parkings {
+            let center = [(poly.min[0] + poly.max[0]) * 0.5, (poly.min[1] + poly.max[1]) * 0.5];
+            let Some(hit) = relief.main.nearest(center, 45.0) else { continue };
+            let yaw = heading(hit.node.forward);
+            let mut placed = 0;
+            for k in 0..8 {
+                if placed >= 3 {
+                    break;
+                }
+                let p = [
+                    lerp(poly.min[0] + 2.5, poly.max[0] - 2.5, rng.unit()),
+                    lerp(poly.min[1] + 2.5, poly.max[1] - 2.5, rng.unit()),
+                ];
+                if poly.sdf(p) > -2.0 {
+                    continue;
+                }
+                let car = CARS[(k + (rng.unit() * 4.0) as usize) % CARS.len()];
+                if self.set(car, p, yaw, [0.95, 2.05], 0.35) {
+                    placed += 1;
                 }
             }
         }
@@ -988,7 +1290,9 @@ impl Scenery<'_, '_> {
             let side = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
             let center =
                 self.beside(node, side * (self.edge(node) + 0.8 + 9.0 * rng.unit().powi(2)));
-            if self.wooded(cover, &climate, center) > 0.6 {
+            let in_town = cover.residential.iter().any(|r| r.near(center, 12.0) && r.sdf(center) < 12.0)
+                || self.site.building(center) < 26.0;
+            if in_town || self.wooded(cover, &climate, center) > 0.6 {
                 continue;
             }
             let model = FLOWERS[(rng.unit() * 3.0) as usize % 3];

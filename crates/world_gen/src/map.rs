@@ -37,6 +37,8 @@ pub struct MapData {
     pub bus_stops: Vec<V2>,
     pub crossings: Vec<V2>,
     pub poles: Vec<V2>,
+    /// Localités nommées OSM (`place=village|hamlet|town|...`) : position et nom.
+    pub places: Vec<(V2, String)>,
     roads: Vec<(Vec<V2>, f32, SurfaceType)>,
     streams: Vec<(Vec<V2>, f32)>,
     waters: Vec<Polygon>,
@@ -103,6 +105,11 @@ impl MapData {
                 FeatureKind::BusStop => m.bus_stops.push(pts[0]),
                 FeatureKind::Crossing => m.crossings.push(pts[0]),
                 FeatureKind::UtilityPole => m.poles.push(pts[0]),
+                FeatureKind::Place => {
+                    if let Some(name) = f.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        m.places.push((pts[0], name.to_owned()));
+                    }
+                }
                 _ => m.trees.push(pts[0]),
             }
         }
@@ -200,14 +207,14 @@ impl MapData {
                 start = end + 1;
             }
         }
-        fill_ditches(relief);
+        fill_ditches(self, relief);
     }
 }
 
-/// Comble les fossés au droit des carrefours.
-fn fill_ditches(relief: &mut Relief) {
+/// Comble les fossés au droit des carrefours, des villages (trottoirs/façades) et des parkings.
+fn fill_ditches(map: &MapData, relief: &mut Relief) {
     let sec = relief.main.section;
-    if !sec.ditch {
+    if !sec.ditch && !sec.swale() {
         return;
     }
     let mut open: [Vec<f32>; 2] = std::array::from_fn(|side| {
@@ -217,12 +224,27 @@ fn fill_ditches(relief: &mut Relief) {
             .nodes
             .iter()
             .map(|n| {
-                let p = n.at(&sec, sign * (n.half + sec.shoulder + 1.0));
+                let off = if sec.ditch { sec.shoulder + 1.0 } else { sec.shoulder * 0.55 };
+                let p = n.at(&sec, sign * (n.half + off));
                 let p = [p[0], p[2]];
                 let crossed = relief.roads.iter().any(|r| {
                     r.may_reach(p, 12.0) && r.nearest(p, 14.0).is_some_and(|h| h.outside < 4.0)
                 });
-                if crossed { 0.0 } else { 1.0 }
+                let in_village = map
+                    .cover
+                    .residential
+                    .iter()
+                    .any(|r| r.near(p, 2.0) && r.sdf(p) < 2.0)
+                    || map
+                        .cover
+                        .parkings
+                        .iter()
+                        .any(|r| r.near(p, 3.0) && r.sdf(p) < 3.0)
+                    || map
+                        .buildings
+                        .iter()
+                        .any(|b| b.ring.near(p, 10.5) && b.ring.sdf(p) < 10.5);
+                if crossed || in_village { 0.0 } else { 1.0 }
             })
             .collect()
     });

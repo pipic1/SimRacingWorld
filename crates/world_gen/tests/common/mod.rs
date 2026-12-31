@@ -34,7 +34,7 @@ pub fn village() -> TrackProject {
     }));
     let mut add = |kind, q: &[[f32; 2]]| {
         let osm_id = p.features.len() as i64 + 1;
-        p.features.push(MapFeature { osm_id, kind, geometry: ll(q) });
+        p.features.push(MapFeature { osm_id, kind, geometry: ll(q), name: None });
     };
     let rect = |x: f32, z: f32, w: f32, d: f32, a: f32| -> Vec<[f32; 2]> {
         let (s, c) = a.sin_cos();

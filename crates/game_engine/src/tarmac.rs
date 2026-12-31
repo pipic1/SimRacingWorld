@@ -62,8 +62,8 @@ pub fn params(
     let damp = if biome.sun == SunPreset::Overcast { 0.28 } else { 0.0 };
     let wet = (damp + (biome.fog - 0.35).max(0.0) * 0.85).clamp(0.0, 1.0);
     let wear = biome.road_wear.clamp(0.0, 1.0);
-    let shoulder_band = 0.18 + 0.08 * wear;
-    let edge_noise = 0.14 + 0.06 * wear;
+    let shoulder_band = 0.10 + 0.05 * wear;
+    let edge_noise = 0.10 + 0.05 * wear;
     let line_wear = (0.35 + 0.60 * wear).clamp(0.20, 0.95);
     TarmacParams {
         road: vec4(half, wet, shoulder_band, edge_noise),

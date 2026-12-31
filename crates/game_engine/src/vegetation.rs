@@ -309,6 +309,7 @@ fn harvest(
                         let params = LeafParams {
                             wind: vec4(entry.category.sway(), near, near, texels),
                             glow: vec4(0.96, 1.02, 0.48, 0.12),
+                            season: Vec4::ONE,
                         };
                         let extension = LeafCoat { params };
                         Skin::Leaf(leaves.add(LeafMaterial { base: m.clone(), extension }))

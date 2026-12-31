@@ -268,6 +268,22 @@ pub struct World {
     /// Sol naturel à mélanger au pixel, à la place des maillages « terrain » et
     /// « aerial » ; vide sans [`crate::Options::blended_ground`].
     pub ground_patches: Vec<GroundPatch>,
+    /// Teinte saisonnière des feuillages (RGB linéaire) déduite de l'imagerie satellite.
+    pub foliage_tint: [f32; 3],
+    /// Panneaux français d'entrée/sortie d'agglomération (EB10 / EB20) nommés d'après OSM.
+    pub town_signs: Vec<TownSign>,
+}
+
+/// Panneau d'entrée ou de sortie de village/bourg (`EB10` / `EB20`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TownSign {
+    pub pos: [f32; 3],
+    /// Orientation en radians (face vers l'arrivée du pilote).
+    pub yaw: f32,
+    /// Nom affiché en majuscules (issu d'OSM `place=*` ou du projet).
+    pub name: String,
+    /// `true` = sortie d'agglomération (barre diagonale rouge).
+    pub exit: bool,
 }
 
 /// Case de sol naturel d'un seul tenant : chaque sommet porte la part de chaque sol, le

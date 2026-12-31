@@ -9,7 +9,7 @@ use track_core::{BuildingKind, RoofKind, SurfaceType};
 
 const EAVES: f32 = 0.4;
 /// Au-delà de cette distance à la spéciale, façades simplifiées.
-const DETAIL_REACH: f32 = 60.0;
+const DETAIL_REACH: f32 = 95.0;
 const TIMBER: V3 = [0.98, 0.66, 0.42];
 const STONE: V3 = [0.98, 0.95, 0.88];
 
@@ -97,10 +97,22 @@ fn srgb_to_linear(rgb: [u8; 3]) -> V3 {
 
 impl Style {
     fn for_building(b: &Building, altitude: f32, detailed: bool, rng: &mut Rng) -> Self {
-        let plaster = [[1.0, 0.98, 0.94], [0.92, 0.82, 0.68], [0.86, 0.86, 0.84], [1.0, 0.9, 0.78]];
-        let colors = [[0.1, 0.17, 0.2], [0.2, 0.09, 0.05], [0.09, 0.16, 0.09], [0.32, 0.31, 0.28]];
+        // Palette variée de bourgs d'Auvergne : blanc cassé, crème chaud, gris pierre, ocre clair.
+        let plaster = [
+            [0.97, 0.95, 0.91],
+            [0.95, 0.89, 0.79],
+            [0.80, 0.79, 0.76],
+            [0.88, 0.80, 0.67],
+            [0.92, 0.91, 0.88],
+        ];
+        let colors = [
+            [0.08, 0.16, 0.11],
+            [0.18, 0.11, 0.07],
+            [0.12, 0.17, 0.21],
+            [0.34, 0.33, 0.30],
+        ];
         let pick = |r: f32, n: usize| ((r * n as f32) as usize).min(n - 1);
-        let light = rng.range(0.88, 1.08);
+        let light = rng.range(0.88, 1.06);
         let (default_wall, default_wt, default_roof, default_rt) = match b.kind {
             BuildingKind::Industrial => {
                 (MaterialId::Metal, [0.76, 0.78, 0.80], MaterialId::Metal, [0.42, 0.45, 0.48])
@@ -116,7 +128,7 @@ impl Style {
             ),
             BuildingKind::Apartments => (
                 MaterialId::Plaster,
-                plaster[pick(rng.unit(), 4)],
+                plaster[pick(rng.unit(), plaster.len())],
                 MaterialId::RoofSlate,
                 [light; 3],
             ),
@@ -124,12 +136,18 @@ impl Style {
                 (MaterialId::Plaster, [0.84, 0.82, 0.78], MaterialId::RoofTile, [light; 3])
             }
             BuildingKind::House => {
-                let stone = rng.unit() < 0.28;
+                let stone = rng.unit() < 0.42;
+                let slate = rng.unit() < 0.34;
+                let roof_tint = if slate {
+                    [light; 3]
+                } else {
+                    [light * rng.range(0.88, 1.04), light * rng.range(0.78, 0.94), light * rng.range(0.70, 0.86)]
+                };
                 (
                     if stone { MaterialId::DryStone } else { MaterialId::Plaster },
-                    if stone { [light; 3] } else { plaster[pick(rng.unit(), 4)] },
-                    if rng.unit() < 0.45 { MaterialId::RoofSlate } else { MaterialId::RoofTile },
-                    [light; 3],
+                    if stone { [light * 0.96; 3] } else { plaster[pick(rng.unit(), plaster.len())] },
+                    if slate { MaterialId::RoofSlate } else { MaterialId::RoofTile },
+                    roof_tint,
                 )
             }
         };
@@ -144,16 +162,18 @@ impl Style {
                 } else {
                     MaterialId::RoofTile
                 };
-                // Compensate albedo brightness of RoofTile/Metal slightly so OSM colors stay accurate.
+                // Teinte tuile/métal contenue pour éviter les toits rouge fluo.
                 let lin = srgb_to_linear(rgb);
-                (mat, lin.map(|v| (v * 1.45).clamp(0.06, 1.4)))
+                (mat, lin.map(|v| (v * 1.12).clamp(0.08, 0.92)))
             }
             None => (default_roof, default_rt),
         };
+        // Chalets bois réservés à la haute montagne (> 1 280 m) : les villages de moyenne
+        // montagne (Auvergne, Massif central, Jura…) gardent pierre, crépi et ardoise/tuile.
         let chalet = b.kind == BuildingKind::House
             && b.wall_color.is_none()
             && b.roof == RoofKind::Gabled
-            && altitude > 820.0
+            && altitude > 1_280.0
             && crate::noise::mix(b.id as u64) % 10 < 6;
         Self {
             chalet,
@@ -290,7 +310,9 @@ pub fn build(
         let high = heights.iter().copied().fold(f32::MIN, f32::max);
         let floor = lerp(low, high, 0.7) + 0.15;
         let span = rect.as_ref().map_or(3.0, |r| r.half[1]);
-        let rise = if b.roof == RoofKind::Flat { 0.0 } else { (span * 0.75).clamp(0.8, 5.0) };
+        // Pente douce (~28°) sur les toits de village ; pente alpine réservée aux chalets.
+        let pitch = if style.chalet { 0.75 } else { 0.56 };
+        let rise = if b.roof == RoofKind::Flat { 0.0 } else { (span * pitch).clamp(0.75, 3.6) };
         let eaves = (floor + (b.height - rise * 0.8).max(2.6)).max(high + 2.0);
         let mut site = Site { bank, chunk: chunk_of(mid[0], mid[1]) };
 
@@ -347,7 +369,43 @@ pub fn build(
                     let tip = [foot[0], foot[1] + 0.34, foot[2]];
                     pots.push_cone(foot, tip, 0.11, 0.085, 8, [1.0; 3]);
                 }
+                // Antenne râteau discrète sur environ un tiers des cheminées de village.
+                if rng.unit() < 0.38 {
+                    let ant = site.trim(MaterialId::Metal);
+                    let dark_m = [0.22, 0.24, 0.26];
+                    let mx = c[0] + 0.26;
+                    let mz = c[1];
+                    ant.push_box([mx - 0.015, top, mz - 0.015], [mx + 0.015, top + 1.55, mz + 0.015], 1.0, dark_m);
+                    ant.push_box([mx - 0.45, top + 1.38, mz - 0.012], [mx + 0.45, top + 1.41, mz + 0.012], 1.0, dark_m);
+                    for bx in [-0.36f32, -0.14, 0.14, 0.36] {
+                        ant.push_box([mx + bx - 0.01, top + 1.37, mz - 0.26], [mx + bx + 0.01, top + 1.41, mz + 0.26], 1.0, dark_m);
+                    }
+                }
             }
+        }
+        // Fenêtre de toit (Velux) sur une partie des toits à deux pans de village.
+        if let (Some(r), RoofKind::Gabled, true) =
+            (&rect, b.roof, style.detailed && b.kind == BuildingKind::House && rise > 1.2 && rng.unit() < 0.40)
+        {
+            let [u, v] = r.half;
+            let k = rise / v.max(0.5);
+            let s_side = if rng.unit() < 0.5 { 1.0f32 } else { -1.0 };
+            let su = u * rng.range(-0.35, 0.35);
+            let sv = v * 0.48;
+            let hw = 0.42f32;
+            let hd = 0.52f32;
+            let lift = 0.05;
+            let roof_y = |vv: f32| eaves + rise - vv.abs() * k + lift;
+            let mut quad = [
+                at(r.at(su - hw, s_side * (sv + hd)), roof_y(sv + hd)),
+                at(r.at(su + hw, s_side * (sv + hd)), roof_y(sv + hd)),
+                at(r.at(su + hw, s_side * (sv - hd)), roof_y(sv - hd)),
+                at(r.at(su - hw, s_side * (sv - hd)), roof_y(sv - hd)),
+            ];
+            if s_side < 0.0 {
+                quad.reverse();
+            }
+            site.face(MaterialId::Water, &quad, r.axis, [0.05, 0.08, 0.12]);
         }
     }
 }
@@ -409,8 +467,8 @@ impl Facade {
                 (1.0 - (eaves - y) / run).clamp(0.0, 1.0) * (0.4 + 0.6 * draw(900 + i as u64));
             let splash =
                 (1.0 - (y - ground) / (0.7 + 0.8 * draw(5_000 + i as u64))).clamp(0.0, 1.0);
-            let shade = 1.0 - 0.10 * speck - 0.34 * drip;
-            let earth = 0.55 * splash;
+            let shade = 1.0 - 0.08 * speck - 0.24 * drip;
+            let earth = 0.36 * splash;
             let k = [[1.0, 0.70], [1.0, 0.58], [1.0, 0.44]].map(|[a, b]| lerp(a, b, earth) * shade);
             Vertex {
                 p: self.point(x, y, 0.0),
@@ -455,25 +513,26 @@ impl Facade {
         m.push_facet(&[p(0, 0, 1), p(1, 0, 1), p(1, 0, 0), p(0, 0, 0)], &flat, c);
     }
 
-    /// Fenêtre complète : dormant en relief, petits bois, appui et linteau en pierre.
+    /// Fenêtre française : vitrage sombre profond, cadre fin, appui et linteau en pierre.
     fn window(&self, site: &mut Site, s: f32, half: f32, h: [f32; 2], wood: V3) {
         let white = MaterialId::WhitePaint;
+        // Fond de tableau sombre + vitrage profond (évite l'aspect autocollant bleu clair).
         let m = site.trim(MaterialId::Water);
-        self.quad(m, 8.0, [s - half, s + half], h, 0.012, [0.42, 0.45, 0.5]);
-        for q in [[s - half - 0.03, s - half + 0.06], [s + half - 0.06, s + half + 0.03]] {
-            self.block(site, white, q, h, [0.0, 0.055], wood);
+        self.quad(m, 8.0, [s - half, s + half], h, 0.012, [0.045, 0.060, 0.085]);
+        for q in [[s - half - 0.02, s - half + 0.04], [s + half - 0.04, s + half + 0.02]] {
+            self.block(site, white, q, h, [0.0, 0.040], wood);
         }
-        for y in [h[0], h[1] - 0.06] {
-            self.block(site, white, [s - half, s + half], [y, y + 0.06], [0.0, 0.05], wood);
+        for y in [h[0], h[1] - 0.045] {
+            self.block(site, white, [s - half, s + half], [y, y + 0.045], [0.0, 0.038], wood);
         }
         let m = site.trim(white);
-        self.quad(m, 1.0, [s - 0.03, s + 0.03], [h[0] + 0.05, h[1] - 0.05], 0.035, wood);
-        let bar = lerp(h[0], h[1], 0.62);
-        self.quad(m, 1.0, [s - half + 0.05, s + half - 0.05], [bar, bar + 0.035], 0.03, wood);
+        self.quad(m, 1.0, [s - 0.022, s + 0.022], [h[0] + 0.04, h[1] - 0.04], 0.026, wood);
+        let bar = lerp(h[0], h[1], 0.64);
+        self.quad(m, 1.0, [s - half + 0.04, s + half - 0.04], [bar, bar + 0.025], 0.024, wood);
         let stone = MaterialId::Plaster;
-        let wide = [s - half - 0.14, s + half + 0.14];
-        self.block(site, stone, wide, [h[0] - 0.10, h[0]], [0.0, 0.13], STONE);
-        self.block(site, stone, wide, [h[1], h[1] + 0.16], [0.0, 0.045], STONE);
+        let wide = [s - half - 0.10, s + half + 0.10];
+        self.block(site, stone, wide, [h[0] - 0.09, h[0]], [0.0, 0.11], STONE);
+        self.block(site, stone, wide, [h[1], h[1] + 0.13], [0.0, 0.04], STONE);
     }
 
     /// Volet à lames : cadre plein et deux barres.
@@ -623,20 +682,20 @@ fn wall(site: &mut Site, style: &Style, a: V2, b: V2, y: [f32; 3], rng: &mut Rng
     }
     let plain = matches!(style.kind, BuildingKind::Garage | BuildingKind::Industrial);
     if style.detailed && !plain {
-        // Chaînages d'angle : harpes alternées sur l'enduit, poteaux sur les autres murs.
-        if style.wall == MaterialId::Plaster && len > 1.5 {
+        // Chaînages d'angle discrets sur quelques maisons anciennes seulement (~22 %).
+        if style.wall == MaterialId::Plaster && len > 1.5 && rng.unit() < 0.22 {
             let n = ((y[2] - y[1] - 0.4) / 0.34) as usize;
             for k in 0..n {
                 let low = y[1] + 0.38 + 0.34 * k as f32;
-                let w = if k % 2 == 0 { 0.46 } else { 0.27 };
-                for s in [[-0.02, w], [len - 0.73 + w, len + 0.02]] {
+                let w = if k % 2 == 0 { 0.44 } else { 0.26 };
+                for s in [[-0.02, w], [len - 0.70 + w, len + 0.02]] {
                     face.block(
                         site,
-                        MaterialId::DryStone,
+                        MaterialId::Plaster,
                         s,
                         [low, low + 0.31],
-                        [0.0, 0.03],
-                        STONE,
+                        [0.0, 0.025],
+                        [0.92, 0.90, 0.84],
                     );
                 }
             }
@@ -650,8 +709,14 @@ fn wall(site: &mut Site, style: &Style, a: V2, b: V2, y: [f32; 3], rng: &mut Rng
             [0.0, 0.05],
             STONE,
         );
+        // Gouttière en zinc le long de l'égout + descente d'eau sur un angle.
         let band = [y[2] - 0.16, y[2]];
         face.block(site, MaterialId::Bark, [0.0, len], band, [0.0, 0.05], TIMBER.map(|v| v * 0.7));
+        let zinc = [0.46, 0.48, 0.50];
+        face.block(site, MaterialId::Metal, [0.0, len], [y[2] - 0.08, y[2] + 0.03], [0.16, 0.25], zinc);
+        if len > 4.5 && rng.unit() < 0.55 {
+            face.block(site, MaterialId::Metal, [0.14, 0.22], [y[1], y[2] - 0.04], [0.02, 0.10], zinc);
+        }
     }
     if len < 3.2 {
         return;
@@ -702,7 +767,10 @@ fn wall(site: &mut Site, style: &Style, a: V2, b: V2, y: [f32; 3], rng: &mut Rng
     let floors = (((y[2] - y[1]) / 2.7).floor() as usize).clamp(1, 12);
     let door = (rng.unit() * bays as f32) as usize;
     let has_door = rng.unit() < 0.6;
-    let has_shutters = style.kind == BuildingKind::House;
+    let has_shutters = style.kind == BuildingKind::House && rng.unit() < 0.48;
+    let frame_tint = if rng.unit() < 0.45 { [0.24, 0.16, 0.10] } else { [0.84, 0.83, 0.80] };
+    let has_garage_door = style.kind == BuildingKind::House && len > 7.5 && rng.unit() < 0.32;
+    let garage_bay = if door == 0 { bays.saturating_sub(1) } else { 0 };
     for f in 0..floors {
         for k in 0..bays {
             let s = len * (k as f32 + 0.5) / bays as f32;
@@ -716,6 +784,19 @@ fn wall(site: &mut Site, style: &Style, a: V2, b: V2, y: [f32; 3], rng: &mut Rng
                     0.04,
                     [0.48, 0.54, 0.60],
                 );
+                continue;
+            }
+            if f == 0 && has_garage_door && k == garage_bay && k != door && base + 2.3 < y[2] {
+                let frame = MaterialId::Plaster;
+                let metal = MaterialId::Metal;
+                face.block(site, frame, [s - 1.25, s + 1.25], [base + 2.12, base + 2.28], [0.0, 0.07], STONE);
+                face.block(site, metal, [s - 1.12, s + 1.12], [base, base + 2.12], [0.0, 0.035], [0.46, 0.44, 0.40]);
+                // Lames horizontales de porte sectionnelle / basculante.
+                for slat in 1..=4 {
+                    let sy = base + slat as f32 * 0.42;
+                    let m = site.trim(metal);
+                    face.quad(m, 1.0, [s - 1.10, s + 1.10], [sy - 0.015, sy + 0.015], 0.040, [0.22, 0.21, 0.20]);
+                }
                 continue;
             }
             if f == 0 && has_door && k == door && style.detailed {
@@ -815,16 +896,16 @@ fn wall(site: &mut Site, style: &Style, a: V2, b: V2, y: [f32; 3], rng: &mut Rng
             let h = if style.kind == BuildingKind::Church {
                 [base + 0.7, (base + 2.6).min(y[2] - 0.25)]
             } else {
-                [base + 0.95, base + 2.15]
+                [base + 0.86, (base + 2.30).min(y[2] - 0.22)]
             };
             if style.detailed {
-                face.window(site, s, 0.45, h, [0.86, 0.85, 0.82]);
+                face.window(site, s, 0.46, h, frame_tint);
                 if has_shutters {
-                    for x in [[s - 0.98, s - 0.52], [s + 0.52, s + 0.98]] {
+                    for x in [[s - 0.96, s - 0.50], [s + 0.50, s + 0.96]] {
                         face.shutter(site, x, h, style.shutters);
                     }
-                    if rng.unit() < 0.4 {
-                        face.planter(site, s, 0.45, h[0], rng);
+                    if rng.unit() < 0.18 {
+                        face.planter(site, s, 0.44, h[0], rng);
                     }
                 }
                 continue;
@@ -832,13 +913,13 @@ fn wall(site: &mut Site, style: &Style, a: V2, b: V2, y: [f32; 3], rng: &mut Rng
             panel(
                 site,
                 MaterialId::WhitePaint,
-                [s - 0.58, s + 0.58],
-                [h[0] - 0.1, h[1] + 0.1],
+                [s - 0.56, s + 0.56],
+                [h[0] - 0.08, h[1] + 0.08],
                 0.02,
-                [0.6, 0.58, 0.54],
+                [0.65, 0.63, 0.58],
             );
-            panel(site, MaterialId::Water, [s - 0.45, s + 0.45], h, 0.04, [0.5, 0.52, 0.55]);
-            panel(site, MaterialId::WhitePaint, [s - 0.03, s + 0.03], h, 0.05, [0.9; 3]);
+            panel(site, MaterialId::Water, [s - 0.45, s + 0.45], h, 0.04, [0.06, 0.08, 0.11]);
+            panel(site, MaterialId::WhitePaint, [s - 0.025, s + 0.025], h, 0.05, frame_tint);
             if has_shutters {
                 for side in [-1.0, 1.0] {
                     let (p, q) = (s + side * 0.5, s + side * 1.0);

@@ -756,6 +756,144 @@ fn brake_board(bars: usize) -> Parts {
     vec![(MaterialId::WhitePaint, paint), (MaterialId::Metal, metal)]
 }
 
+/// Disque plein face à +Z (16 côtés) + dos gris galvanisé : `push_cone` n'a pas de bouchons.
+fn sign_disc(mesh: &mut MeshData, center: V3, radius: f32, color: V3, back: Option<V3>) {
+    const SIDES: usize = 16;
+    let ring = |z: f32, rev: bool| -> ([V3; SIDES], [[f32; 2]; SIDES]) {
+        let pts = std::array::from_fn(|i| {
+            let k = if rev { SIDES - 1 - i } else { i };
+            let a = k as f32 / SIDES as f32 * TAU;
+            [center[0] + radius * a.cos(), center[1] + radius * a.sin(), z]
+        });
+        let uvs = std::array::from_fn(|i| {
+            let k = if rev { SIDES - 1 - i } else { i };
+            let a = k as f32 / SIDES as f32 * TAU;
+            [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()]
+        });
+        (pts, uvs)
+    };
+    let (front_p, front_uv) = ring(center[2], false);
+    mesh.push_facet(&front_p, &front_uv, color);
+    if let Some(back_col) = back {
+        let (back_p, back_uv) = ring(center[2] - 0.012, true);
+        mesh.push_facet(&back_p, &back_uv, back_col);
+    }
+}
+
+/// Panneau d'entrée d'agglomération français (rectangle blanc bordé de rouge + disque 50).
+fn village_sign() -> Parts {
+    let (mut paint, mut metal) = (MeshData::default(), MeshData::default());
+    let white = [0.92, 0.92, 0.90];
+    let red = [0.76, 0.04, 0.035];
+    let black = [0.03, 0.03, 0.035];
+    let post = [0.36, 0.38, 0.40];
+    // Mât galvanisé.
+    cube(&mut metal, [0.0, 1.12, -0.025], [0.030, 1.24, 0.030], post);
+    // Panneau d'entrée de village (EB10) face à +Z.
+    cube(&mut paint, [0.0, 2.16, 0.0], [0.56, 0.195, 0.014], red);
+    cube(&mut paint, [0.0, 2.16, 0.011], [0.51, 0.15, 0.008], white);
+    // Silhouette typographique sobre (deux blocs sombres centrés).
+    cube(&mut paint, [-0.14, 2.16, 0.018], [0.22, 0.036, 0.004], black);
+    cube(&mut paint, [0.21, 2.16, 0.018], [0.13, 0.036, 0.004], black);
+    // Disque de limitation 50 km/h (B14) dessous : disque plein rouge + centre blanc.
+    sign_disc(&mut paint, [0.0, 1.62, 0.012], 0.27, red, Some(post));
+    sign_disc(&mut paint, [0.0, 1.62, 0.017], 0.20, white, None);
+    // Chiffre « 50 » stylisé.
+    cube(&mut paint, [-0.068, 1.62, 0.021], [0.044, 0.075, 0.004], black);
+    cube(&mut paint, [0.068, 1.62, 0.021], [0.044, 0.075, 0.004], black);
+    cube(&mut paint, [0.068, 1.62, 0.024], [0.020, 0.044, 0.004], white);
+    vec![(MaterialId::WhitePaint, paint), (MaterialId::Metal, metal)]
+}
+
+/// Bac à fleurs de village en bois garni de géraniums rouges et roses.
+fn flower_planter() -> Parts {
+    let (mut wood, mut paint) = (MeshData::default(), MeshData::default());
+    let timber = [0.46, 0.34, 0.22];
+    let trim = [0.34, 0.24, 0.15];
+    let soil = [0.09, 0.065, 0.045];
+    // Pieds + caisse en planches.
+    for sx in [-0.38f32, 0.38] {
+        cube(&mut wood, [sx, 0.04, 0.0], [0.05, 0.04, 0.22], trim);
+    }
+    cube(&mut wood, [0.0, 0.26, 0.0], [0.48, 0.19, 0.23], timber);
+    cube(&mut wood, [0.0, 0.45, 0.0], [0.51, 0.025, 0.26], trim);
+    cube(&mut paint, [0.0, 0.44, 0.0], [0.44, 0.03, 0.19], soil);
+    // Feuillage dense + touffes fleuries (géraniums de village).
+    let leaf = [0.06, 0.18, 0.04];
+    let blooms = [[0.76, 0.04, 0.06], [0.84, 0.18, 0.34], [0.92, 0.88, 0.84]];
+    for i in 0..7 {
+        let x = -0.36 + i as f32 * 0.12;
+        let z = if i % 2 == 0 { -0.06 } else { 0.06 };
+        let h = 0.54 + 0.04 * (i % 3) as f32;
+        cube(&mut paint, [x, h, z], [0.10, 0.09, 0.10], leaf);
+        let c = blooms[i % blooms.len()];
+        cube(&mut paint, [x + 0.02, h + 0.09, z * 0.6], [0.065, 0.06, 0.065], c);
+        cube(&mut paint, [x - 0.04, h + 0.06, -z * 0.7], [0.055, 0.05, 0.055], blooms[(i + 1) % 3]);
+    }
+    vec![(MaterialId::Bark, wood), (MaterialId::WhitePaint, paint)]
+}
+
+/// Poteau directionnel français de carrefour (mât vert DDE + cartouche jaune + 3 flèches).
+fn direction_sign() -> Parts {
+    let (mut paint, mut metal) = (MeshData::default(), MeshData::default());
+    let white = [0.91, 0.91, 0.89];
+    let yellow = [0.88, 0.68, 0.04];
+    let black = [0.03, 0.03, 0.035];
+    let post = [0.04, 0.20, 0.10];
+    // Mât métallique vert foncé (type DDE / départementale d'Auvergne).
+    cube(&mut metal, [0.0, 1.62, -0.02], [0.030, 1.72, 0.030], post);
+    // Cartouche jaune départementale en tête.
+    cube(&mut paint, [0.0, 2.80, 0.005], [0.16, 0.062, 0.012], yellow);
+    cube(&mut paint, [0.0, 2.80, 0.018], [0.10, 0.022, 0.004], black);
+    // Trois lames directionnelles blanches empilées avec double ligne de texte fine.
+    for (y, dir) in [(2.56f32, -1.0f32), (2.30, 1.0), (2.06, 1.0)] {
+        let shift = dir * 0.14;
+        cube(&mut paint, [shift, y, 0.005], [0.48, 0.100, 0.012], white);
+        // Pointe de flèche au bout de la lame.
+        cube(&mut paint, [shift + dir * 0.50, y, 0.005], [0.065, 0.062, 0.012], white);
+        for dy in [-0.026f32, 0.026] {
+            let w = if dy > 0.0 { 0.34 } else { 0.26 };
+            cube(&mut paint, [shift - dir * 0.04, y + dy, 0.018], [w, 0.014, 0.003], black);
+            cube(&mut paint, [shift - dir * 0.04, y + dy, -0.009], [w, 0.014, 0.003], black);
+        }
+    }
+    vec![(MaterialId::WhitePaint, paint), (MaterialId::Metal, metal)]
+}
+
+/// Panneau d'interdiction poids lourds (disque blanc cerclé de rouge + panonceau rectangulaire).
+fn no_trucks_sign() -> Parts {
+    let (mut paint, mut metal) = (MeshData::default(), MeshData::default());
+    let white = [0.92, 0.92, 0.90];
+    let red = [0.76, 0.04, 0.035];
+    let black = [0.03, 0.03, 0.035];
+    let post = [0.36, 0.38, 0.40];
+    cube(&mut metal, [0.0, 1.15, -0.024], [0.028, 1.25, 0.028], post);
+    // Disque B8 (interdit aux poids lourds) face à +Z : disque plein rouge + intérieur blanc.
+    sign_disc(&mut paint, [0.0, 2.26, 0.012], 0.30, red, Some(post));
+    sign_disc(&mut paint, [0.0, 2.26, 0.017], 0.22, white, None);
+    // Silhouette de camion noire.
+    cube(&mut paint, [-0.025, 2.28, 0.022], [0.095, 0.055, 0.004], black);
+    cube(&mut paint, [0.10, 2.26, 0.022], [0.038, 0.038, 0.004], black);
+    // Panonceau blanc dessous (ex. « 19 t / TRAVERSE »).
+    cube(&mut paint, [0.0, 1.74, 0.004], [0.24, 0.145, 0.010], white);
+    cube(&mut paint, [0.0, 1.79, 0.016], [0.16, 0.020, 0.004], black);
+    cube(&mut paint, [0.0, 1.70, 0.016], [0.18, 0.020, 0.004], black);
+    vec![(MaterialId::WhitePaint, paint), (MaterialId::Metal, metal)]
+}
+
+/// Coffret électrique / télécom en béton beige au bord des trottoirs et haies de village.
+fn utility_box() -> Parts {
+    let mut plaster = MeshData::default();
+    let mut metal = MeshData::default();
+    let body = [0.76, 0.74, 0.69];
+    let door = [0.68, 0.66, 0.61];
+    cube(&mut plaster, [0.0, 0.48, 0.0], [0.27, 0.50, 0.16], body);
+    cube(&mut plaster, [0.0, 0.99, 0.0], [0.29, 0.03, 0.18], [0.64, 0.62, 0.58]);
+    cube(&mut plaster, [0.0, 0.52, 0.165], [0.22, 0.36, 0.012], door);
+    cube(&mut metal, [0.15, 0.52, 0.18], [0.02, 0.05, 0.015], [0.20, 0.22, 0.24]);
+    vec![(MaterialId::Plaster, plaster), (MaterialId::Metal, metal)]
+}
+
 /// Spectateurs ; les enfants sont les mêmes à plus petite échelle.
 pub const FANS: [&str; 12] = [
     "fan_a", "fan_b", "fan_c", "fan_d", "fan_e", "fan_f", "fan_g", "fan_h", "fan_i", "fan_j",
@@ -869,6 +1007,11 @@ pub fn library() -> Vec<Model> {
     for (name, bars) in [("brake_150", 3), ("brake_100", 2), ("brake_50", 1)] {
         out.push(model(name, vec![(260.0, brake_board(bars))], Some((0.45, 1.3)), 0.95));
     }
+    out.push(model("village_sign", vec![(260.0, village_sign())], Some((0.15, 2.3)), 0.7));
+    out.push(model("direction_sign", vec![(260.0, direction_sign())], Some((0.16, 3.3)), 0.7));
+    out.push(model("no_trucks_sign", vec![(240.0, no_trucks_sign())], Some((0.14, 2.5)), 0.7));
+    out.push(model("utility_box", vec![(160.0, utility_box())], Some((0.32, 1.0)), 0.3));
+    out.push(model("flower_planter", vec![(170.0, flower_planter())], Some((0.45, 0.6)), 0.5));
 
     let glb = |bytes: &'static [u8]| embedded(bytes);
     let car = include_bytes!("../assets/models/parked_car.glb");

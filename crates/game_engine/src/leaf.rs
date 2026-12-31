@@ -16,6 +16,8 @@ pub struct LeafParams {
     pub wind: Vec4,
     /// Teinte et force de la lumière transmise.
     pub glow: Vec4,
+    /// Teinte saisonnière issue de la photo satellite (rgb) et poids (w).
+    pub season: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]

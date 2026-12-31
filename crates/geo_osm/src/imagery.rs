@@ -18,10 +18,9 @@ pub const WORLD_ORTHO_ATTRIBUTION: &str =
 
 /// Marge autour du tracé, en mètres.
 pub const MARGIN_M: f32 = 350.0;
-// Une haie fait quatre à huit mètres : la photo doit rester sous deux mètres par pixel pour que
-// le jeu la lise, sur une spéciale de plusieurs kilomètres.
-const MAX_TILES: usize = 144;
-const MAX_DIM: u32 = 3072;
+// Une bande de clôture/haie fait 1,5 à 6 m : la photo reste fine (< 1 m/px) près du tracé.
+const MAX_TILES: usize = 196;
+const MAX_DIM: u32 = 4096;
 const JPEG_QUALITY: u8 = 82;
 const MIN_ZOOM: u8 = 13;
 const MAX_ZOOM: u8 = 18;

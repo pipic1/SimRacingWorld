@@ -57,7 +57,7 @@ impl LandCover {
     /// Part boisée hors des bois de la carte : lue sur la photo, sinon supposée par le climat.
     pub fn woods(&self, climate: &Climate, p: V2, h: f32, gradient: V2, grain: f32) -> f32 {
         match self.seen(p) {
-            Some(seen) => smoothstep(0.42, 0.66, seen.wood),
+            Some(seen) => smoothstep(0.32, 0.62, seen.wood),
             None => climate.forest(p, h, gradient, grain),
         }
     }
@@ -285,7 +285,7 @@ fn leaf(relief: &Relief, soil: &Soil, min: V2, cell: f32, n: usize, buf: &mut Bu
             let foot = ((clear + 1.0) * 0.5).max(edge);
             let mapped = smoothstep(-6.0, 4.0, depth(&soil.forests, p));
             let away = soil.line.iter().map(|q| dist2(p, *q)).fold(f32::MAX, f32::min);
-            let far = smoothstep(soil.reach - 170.0, soil.reach - 20.0, away);
+            let far = smoothstep((soil.reach - 170.0).min(240.0), soil.reach - 20.0, away);
             let land = [
                 depth(&soil.fields, p).max(straw).min(clear),
                 (c.snow - 0.5).min(edge),

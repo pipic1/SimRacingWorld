@@ -75,7 +75,7 @@ fn columns(path: &Path, lines: bool) -> (Vec<Column>, Vec<Band>) {
 
 /// Positions du profil le long de l'axe. À l'intérieur des virages plus serrés que
 /// l'emprise, les points sont fusionnés pour ne jamais retourner de triangle.
-fn grid(path: &Path, cols: &[Column]) -> Vec<Vec<V3>> {
+fn grid(path: &Path, cols: &[Column], town: Option<&Sidewalk>) -> Vec<Vec<V3>> {
     let n = path.nodes.len();
     let turn = |i: usize| -> f32 {
         // Courbure locale signée (positive à droite), maximale au voisinage.
@@ -108,8 +108,11 @@ fn grid(path: &Path, cols: &[Column]) -> Vec<Vec<V3>> {
             cols.iter()
                 .map(|c| {
                     let mut l = c.half * node.half + c.offset;
-                    // Lisière cassée sur spéciale rallye ; un circuit garde un bord net.
+                    // Lisière cassée sur spéciale rallye ; un circuit ou une rue à trottoir garde un bord net.
+                    let side_idx = if c.half < 0.0 { 0 } else { 1 };
+                    let curbed = town.is_some_and(|t| t.sides[side_idx][i]);
                     if !path.closed
+                        && !curbed
                         && node.surface == SurfaceType::Asphalt
                         && c.offset == 0.0
                         && c.half.abs() == 1.0
@@ -171,10 +174,10 @@ pub struct Paving<'a> {
 
 impl Paving<'_> {
     /// Spéciale : chaussée, marquage, accotements.
-    pub fn main(&self, bank: &mut MeshBank, ground: &mut Vec<GroundTriangle>) {
+    pub fn main(&self, town: &Sidewalk, bank: &mut MeshBank, ground: &mut Vec<GroundTriangle>) {
         let path = &self.relief.main;
         let (cols, bands) = columns(path, true);
-        let rows = grid(path, &cols);
+        let rows = grid(path, &cols, Some(town));
         let wear = self.relief.project.biome.road_wear;
         let seed = self.relief.project.seed;
         // Courbure locale signée (positive à droite) : alimente le débordement terre/gravier
@@ -196,10 +199,21 @@ impl Paving<'_> {
             })
             .collect();
         let apex_alpha = |idx: usize, node: &Node, col: usize| -> f32 {
+            let l = cols[col].half * node.half + cols[col].offset;
+            // En village (côté bordé d'un trottoir), `alpha = 2.0` sur toute la demi-chaussée
+            // (y compris l'axe central si un trottoir existe) : supprime net les lignes de rive
+            // rurales et le gravier/terre sans interpolation parasite.
+            let curbed = if l.abs() < 1e-3 {
+                town.sides[0][idx] || town.sides[1][idx]
+            } else {
+                town.sides[(l > 0.0) as usize][idx]
+            };
+            if curbed {
+                return 2.0;
+            }
             if path.closed {
                 return 1.0;
             }
-            let l = cols[col].half * node.half + cols[col].offset;
             let k = curvature[idx];
             // Côté intérieur du virage : `l * k > 0`.
             let inside = if l * k > 0.0 { smoothstep(1.0 / 60.0, 1.0 / 18.0, k.abs()) } else { 0.0 };
@@ -509,10 +523,19 @@ impl Paving<'_> {
         ground: &mut Vec<GroundTriangle>,
     ) {
         let (cols, bands) = columns(path, false);
-        let mut rows = grid(path, &cols);
+        let mut rows = grid(path, &cols, None);
         let mut buf = Buffers::default();
-        for (row, _) in rows.iter_mut().zip(&path.nodes) {
+        for (row, node) in rows.iter_mut().zip(&path.nodes) {
+            // Évasement doux du carrefour à l'approche de la chaussée principale (5 m).
+            let mid_s = self.relief.main_shape([node.pos[0], node.pos[2]], node.pos[1], &mut buf);
+            let flare = 1.0 + 0.32 * (1.0 - smoothstep(0.5, 6.0, mid_s.outside));
             for p in row {
+                if flare > 1.001 {
+                    let dx = p[0] - node.pos[0];
+                    let dz = p[2] - node.pos[2];
+                    p[0] = node.pos[0] + dx * flare;
+                    p[2] = node.pos[2] + dz * flare;
+                }
                 let s = self.relief.main_shape([p[0], p[2]], p[1], &mut buf);
                 let half = self.relief.main.section.extra();
                 // Sous la chaussée principale, visible par-dessus son accotement.
@@ -531,7 +554,7 @@ impl Paving<'_> {
                     let c = if material == MaterialId::Grass {
                         (self.tint)([p[0], p[2]])
                     } else {
-                        [0.92, 0.91, 0.9]
+                        [1.06, 1.06, 1.05]
                     };
                     let uv = [l / tile, node.dist / tile];
                     Vertex { p, n: node.normal(&path.section, l), uv, c }
@@ -559,14 +582,15 @@ impl Paving<'_> {
     }
 
     /// Trottoirs en ville, de part et d'autre des chaussées revêtues : bordure de pierre
-    /// et dalle d'enrobé clair, franchissables.
+    /// claire (béton/granit) au ras du bitume et dalle grise, franchissables.
     pub fn sidewalks(
         &self,
         towns: &[Sidewalk],
         bank: &mut MeshBank,
         ground: &mut Vec<GroundTriangle>,
     ) {
-        let tile = MaterialId::Asphalt.tile_size();
+        let plaster_tile = MaterialId::Plaster.tile_size();
+        let asphalt_tile = MaterialId::Asphalt.tile_size();
         let paths = std::iter::once(&self.relief.main).chain(&self.relief.roads);
         for (path, town) in paths.zip(towns) {
             for (side, nodes) in [-1.0f32, 1.0].into_iter().zip(&town.sides) {
@@ -592,18 +616,45 @@ impl Paving<'_> {
                     };
                     let mid = [(a.pos[0] + b.pos[0]) * 0.5, (a.pos[2] + b.pos[2]) * 0.5];
                     let (inner, outer) = (CURB_AT, CURB_AT + SIDEWALK);
-                    for (family, quad, shade, walkable) in [
-                        ("curb", strip((inner, -0.02), (inner + 0.02, CURB)), 1.3, false),
-                        ("curb", strip((inner + 0.02, CURB), (inner + 0.16, CURB)), 2.3, true),
-                        ("sidewalk", strip((inner + 0.16, CURB), (outer, CURB)), 1.6, true),
-                        ("sidewalk", strip((outer, CURB), (outer + 0.05, -0.15)), 1.1, false),
+                    // Bordure granit/béton gris froid (pas beige) et trottoir gris doux.
+                    let stone_var = 0.94 + 0.10 * hash2(0xC08B, i as i32, (side > 0.0) as i32);
+                    for (family, mat, quad, rgb, walkable) in [
+                        (
+                            "curb",
+                            MaterialId::Plaster,
+                            strip((inner, -0.02), (inner + 0.025, CURB)),
+                            [0.40 * stone_var, 0.42 * stone_var, 0.45 * stone_var],
+                            false,
+                        ),
+                        (
+                            "curb",
+                            MaterialId::Plaster,
+                            strip((inner + 0.025, CURB), (inner + 0.165, CURB)),
+                            [0.54 * stone_var, 0.56 * stone_var, 0.59 * stone_var],
+                            true,
+                        ),
+                        (
+                            "sidewalk",
+                            MaterialId::Asphalt,
+                            strip((inner + 0.165, CURB), (outer, CURB)),
+                            [1.10, 1.13, 1.17],
+                            true,
+                        ),
+                        (
+                            "sidewalk",
+                            MaterialId::Plaster,
+                            strip((outer, CURB), (outer + 0.05, -0.16)),
+                            [0.40, 0.42, 0.44],
+                            false,
+                        ),
                     ] {
+                        let tile = if mat == MaterialId::Plaster { plaster_tile } else { asphalt_tile };
                         let mut quad = quad.map(|p| Vertex {
                             p,
                             n: [0.0, 1.0, 0.0],
                             // Loin de l'axe en `u` : ni gomme ni poussière de chaussée.
                             uv: [(p[0] + 4_000.0) / tile, p[2] / tile],
-                            c: [shade, shade * 0.99, shade * 0.96],
+                            c: rgb,
                         });
                         let mut n = cross(sub(quad[1].p, quad[0].p), sub(quad[3].p, quad[0].p));
                         if n[1] < 0.0 {
@@ -613,8 +664,7 @@ impl Paving<'_> {
                         let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
                         quad.iter_mut().for_each(|v| v.n = n.map(|c| c / len));
                         let class = PhysicsClass::Ground(SurfaceType::Asphalt);
-                        let mesh =
-                            bank.mesh(family, MaterialId::Asphalt, class, chunk_of(mid[0], mid[1]));
+                        let mesh = bank.mesh(family, mat, class, chunk_of(mid[0], mid[1]));
                         mesh.push_fan(&quad);
                         if walkable {
                             ground.extend(upward(&quad).map(|(_, v)| GroundTriangle {
@@ -811,10 +861,10 @@ impl Paving<'_> {
     }
 }
 
-/// Du bord de chaussée au caniveau, largeur et hauteur du trottoir (m).
-const CURB_AT: f32 = 0.2;
-pub const SIDEWALK: f32 = 1.7;
-const CURB: f32 = 0.13;
+/// Bordure posée au ras de la chaussée, largeur et hauteur du trottoir de village (m).
+const CURB_AT: f32 = -0.02;
+pub const SIDEWALK: f32 = 1.05;
+const CURB: f32 = 0.11;
 
 /// Nœuds bordés d'un trottoir, à gauche puis à droite d'une chaussée.
 pub struct Sidewalk {
@@ -830,8 +880,11 @@ pub fn towns(
 ) -> Vec<Sidewalk> {
     let paths: Vec<&Path> = std::iter::once(&relief.main).chain(&relief.roads).collect();
     let dense = |p: V2| {
-        residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0)
-            || buildings.iter().filter(|b| b.near(p, 14.0) && b.sdf(p) < 14.0).count() >= 2
+        let near_house = buildings.iter().any(|b| b.near(p, 9.5) && b.sdf(p) < 9.5)
+            || buildings.iter().filter(|b| b.near(p, 16.0) && b.sdf(p) < 16.0).count() >= 2;
+        let in_res = residential.iter().any(|r| r.near(p, 2.0) && r.sdf(p) < 2.0)
+            && buildings.iter().any(|b| b.near(p, 24.0) && b.sdf(p) < 24.0);
+        near_house || in_res
     };
     paths
         .iter()
@@ -856,7 +909,7 @@ pub fn towns(
                 let mut start = 0;
                 for i in 0..=nodes.len() {
                     if i == nodes.len() || !nodes[i] {
-                        if i - start < 8 {
+                        if i - start < 5 {
                             nodes[start..i].fill(false);
                         }
                         start = i + 1;

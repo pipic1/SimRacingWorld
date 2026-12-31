@@ -4,6 +4,7 @@ use crate::Quality;
 use crate::leaf::LeafMaterial;
 use crate::rock::RockMaterial;
 use crate::tarmac::TarmacMaterial;
+use crate::water::WaterMaterial;
 use bevy::asset::embedded_asset;
 use bevy::ecs::system::EntityCommands;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
@@ -60,6 +61,7 @@ pub enum Skin {
     Leaf(Handle<LeafMaterial>),
     Tarmac(Handle<TarmacMaterial>),
     Rock(Handle<RockMaterial>),
+    Water(Handle<WaterMaterial>),
 }
 
 impl Skin {
@@ -70,6 +72,7 @@ impl Skin {
             Self::Leaf(m) => entity.insert(MeshMaterial3d(m.clone())),
             Self::Tarmac(m) => entity.insert(MeshMaterial3d(m.clone())),
             Self::Rock(m) => entity.insert(MeshMaterial3d(m.clone())),
+            Self::Water(m) => entity.insert(MeshMaterial3d(m.clone())),
         };
     }
 }

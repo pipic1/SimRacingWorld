@@ -4,10 +4,11 @@
 use crate::barriers::{Barriers, Post};
 use crate::buildings::Rect;
 use crate::flora::Placement;
-use crate::geom::{Polygon, V2, dist2, lerp};
+use crate::geom::{Polygon, V2, chunk_of, dist2, lerp};
 use crate::landscape::Climate;
 use crate::map::{Building, MapData};
 use crate::noise::{Rng, mix};
+use crate::{MaterialId, PhysicsClass};
 use std::f32::consts::TAU;
 use track_core::{BuildingKind, SurfaceType};
 
@@ -16,8 +17,8 @@ const REACH: f32 = 260.0;
 const STEP: f32 = 2.0;
 /// Demi-largeur du portail (m).
 const GATE: f32 = 2.1;
-/// Recul par rapport à la spéciale : la place d'un trottoir.
-const SETBACK: f32 = crate::road::SIDEWALK + 0.6;
+/// Recul par rapport à la spéciale : juste derrière le trottoir de village.
+const SETBACK: f32 = crate::road::SIDEWALK + 0.22;
 const FLOWERS: [&str; 3] = ["flowers_yellow", "flowers_purple", "flowers_white"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,8 +76,8 @@ fn mine(b: &Barriers, home: &Home, near: &[&Polygon], map: &MapData, p: V2) -> b
         && !inside(&map.cover.parkings)
         && b.site.ground.terrain(p[0], p[1]).is_some_and(|g| {
             g.surface == SurfaceType::Grass
-                && g.normal[1] > 0.86
-                && (g.height - home.floor).abs() < 5.0
+                && g.normal[1] > 0.78
+                && (g.height - home.floor).abs() < 6.0
         })
 }
 
@@ -131,18 +132,22 @@ fn plot(
         (0..4).max_by(|a, b| facing(&sides[*a]).total_cmp(&facing(&sides[*b]))).unwrap_or(0)
     };
     let mut choose = |front: bool| match rng.unit() {
-        v if leafy && v < if front { 0.42 } else { 0.66 } => Fence::Hedge,
-        v if v < if front { 0.76 } else { 0.74 } => Fence::Wall,
-        v if v < 0.90 => Fence::Wire,
+        v if front && v < 0.58 => Fence::Wall,
+        v if leafy && v < if front { 0.86 } else { 0.64 } => Fence::Hedge,
+        v if !front && v < 0.78 => Fence::Wall,
+        v if v < 0.94 => Fence::Wire,
         _ => Fence::None,
     };
     let (back, face) = (choose(false), choose(true));
     let corners = [[u1, v0], [u1, v1], [u0, v1], [u0, v0]];
-    let mut laid: Vec<(Vec<Post>, Fence)> = Vec::new();
+    let mut laid: Vec<(Vec<Post>, Fence, bool)> = Vec::new();
+    let mut gate_pos: Option<V2> = None;
     for k in 0..4 {
         // Trop étroit pour qu'on y ait planté quoi que ce soit.
-        let kind = if k == front { face } else { back };
-        if deep[k] < 2.0 || kind == Fence::None {
+        let is_front = k == front;
+        let kind = if is_front { face } else { back };
+        let min_depth = if is_front { 0.65 } else { 2.0 };
+        if deep[k] < min_depth || kind == Fence::None {
             continue;
         }
         let (a, c) = (corners[k], corners[(k + 1) % 4]);
@@ -150,33 +155,85 @@ fn plot(
         let len = dist2(a, c);
         let n = (len / STEP).round().max(1.0) as usize;
         let gate = len * rng.range(0.3, 0.7);
+        if is_front && len > 1.0 {
+            let gt = (gate / len).clamp(0.15, 0.85);
+            gate_pos = Some([lerp(a[0], c[0], gt), lerp(a[1], c[1], gt)]);
+        }
         let mut run = Vec::new();
         for i in 0..=n + 1 {
             let t = i as f32 / n as f32;
             let p = [lerp(a[0], c[0], t), lerp(a[1], c[1], t)];
             // Une haie ou un mur déjà relevé sur la carte suffit.
             let keep = i <= n
-                && !(k == front && (t * len - gate).abs() < GATE)
+                && !(is_front && (t * len - gate).abs() < GATE)
                 && b.site.barrier(p) > 0.9
                 && mine(b, home, near, map, p);
             if keep {
                 run.push(p);
             } else if !run.is_empty() {
-                laid.extend(b.clear_runs(&run).into_iter().map(|r| (r, kind)));
+                laid.extend(b.clear_runs(&run).into_iter().map(|r| (r, kind, is_front)));
                 run.clear();
             }
         }
     }
-    let height = rng.range(0.6, 0.95);
-    for (run, kind) in &laid {
+    let height = rng.range(0.70, 1.10);
+    let wire_top = rng.unit() < 0.50;
+    for (run, kind, is_front) in &laid {
         match kind {
             Fence::Hedge => b.clipped(run),
+            Fence::Wall if *is_front => b.village_wall(run, height, wire_top),
             Fence::Wall => b.field_wall(run, height),
             _ => b.fence(run, 1.1),
         }
     }
     for w in laid.iter().flat_map(|l| l.0.windows(2)) {
         b.site.block(w[0].p, w[1].p, 0.5);
+    }
+
+    // Allée / cour en gravier devant la maison vers le portail (68 % des maisons).
+    if let Some(gp) = gate_pos
+        && deep[front] >= 2.4
+        && rng.unit() < 0.68
+    {
+        let [su, sv] = sides[front];
+        let door = at(su * (r.half[0] + 0.35), sv * (r.half[1] + 0.35));
+        let dx = gp[0] - door[0];
+        let dz = gp[1] - door[1];
+        let dlen = dx.hypot(dz);
+        if dlen >= 1.8 && dlen <= 16.0 {
+            let dir = [dx / dlen, dz / dlen];
+            let perp = [-dir[1], dir[0]];
+            let hw = 1.35f32;
+            let pts = [
+                [door[0] - perp[0] * hw, door[1] - perp[1] * hw],
+                [door[0] + perp[0] * hw, door[1] + perp[1] * hw],
+                [gp[0] + perp[0] * hw, gp[1] + perp[1] * hw],
+                [gp[0] - perp[0] * hw, gp[1] - perp[1] * hw],
+            ];
+            let heights: Vec<f32> = pts
+                .iter()
+                .filter_map(|p| b.site.ground.terrain(p[0], p[1]).map(|g| g.height))
+                .collect();
+            if heights.len() == 4
+                && heights.iter().copied().fold(f32::MIN, f32::max)
+                    - heights.iter().copied().fold(f32::MAX, f32::min)
+                    < 1.4
+            {
+                let tile = MaterialId::Gravel.tile_size();
+                let quad: [[f32; 3]; 4] =
+                    std::array::from_fn(|i| [pts[i][0], heights[i] + 0.032, pts[i][1]]);
+                let uvs = [
+                    [0.0, 0.0],
+                    [2.0 * hw / tile, 0.0],
+                    [2.0 * hw / tile, dlen / tile],
+                    [0.0, dlen / tile],
+                ];
+                let mid = [(door[0] + gp[0]) * 0.5, (door[1] + gp[1]) * 0.5];
+                b.bank
+                    .mesh("driveway", MaterialId::Gravel, PhysicsClass::Visual, chunk_of(mid[0], mid[1]))
+                    .push_facet(&quad, &uvs, [0.92, 0.90, 0.87]);
+            }
+        }
     }
 
     let put = |b: &mut Barriers, model: &'static str, p: V2, scale: f32, turn: f32| {

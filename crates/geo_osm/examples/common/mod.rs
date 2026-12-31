@@ -119,7 +119,7 @@ impl Painter<'_> {
         // Identifiants négatifs : convention OSM pour les objets absents de la base.
         let osm_id = -(self.project.features.len() as i64) - 1;
         let geometry = pts.iter().map(|p| proj.to_latlon(*p)).collect();
-        self.project.features.push(MapFeature { osm_id, kind, geometry });
+        self.project.features.push(MapFeature { osm_id, kind, geometry, name: None });
     }
 
     /// Point à `lateral` mètres de l'axe (positif à droite), à la distance `d`.

@@ -5,13 +5,16 @@ use crate::assets::TextureSet;
 use crate::camera::GameCamera;
 use crate::foliage::{self, FoliageMaterial, Skin};
 use crate::ground::{self, Arrays, GroundMaterial};
+use crate::leaf::LeafMaterial;
 use crate::loading::{Built, Cell, Coat, Loader, News};
 use crate::sky::{GLOW_EXPONENT, Sky};
 use crate::stage::{Frozen, Stage, Tick};
 use crate::tape::{self, TapeMaterial};
 use crate::rock::{self, RockMaterial};
 use crate::tarmac::{self, Tarmac, TarmacMaterial};
+use crate::town_sign;
 use crate::vegetation::Skins;
+use crate::water::{WaterCoat, WaterMaterial};
 use crate::{bounce, clouds};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Exposure;
@@ -155,11 +158,24 @@ fn receive(
     mut images: ResMut<Assets<Image>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
     mut windy: ResMut<Assets<FoliageMaterial>>,
-    (mut soils, mut soil_textures, quality, (mut roads, mut rocks), mut tapes, device, skins): (
+    (
+        mut soils,
+        mut soil_textures,
+        quality,
+        (mut roads, mut rocks, mut waters, mut leaf_mats),
+        mut tapes,
+        device,
+        skins,
+    ): (
         ResMut<Assets<GroundMaterial>>,
         ResMut<GroundTextures>,
         Res<Quality>,
-        (ResMut<Assets<TarmacMaterial>>, ResMut<Assets<RockMaterial>>),
+        (
+            ResMut<Assets<TarmacMaterial>>,
+            ResMut<Assets<RockMaterial>>,
+            ResMut<Assets<WaterMaterial>>,
+            ResMut<Assets<LeafMaterial>>,
+        ),
         ResMut<Assets<TapeMaterial>>,
         Res<RenderDevice>,
         Res<Skins>,
@@ -201,6 +217,11 @@ fn receive(
                     let s = Skin::Tarmac(roads.add(tarmac));
                     return (id, (s.clone(), s));
                 }
+                if id == MaterialId::Water && *quality > Quality::Low {
+                    let water = WaterMaterial { base, extension: WaterCoat::default() };
+                    let s = Skin::Water(waters.add(water));
+                    return (id, (s.clone(), s));
+                }
                 (id, foliage::skin(id, base, *quality, &mut standard, &mut windy))
             })
             .collect();
@@ -240,6 +261,42 @@ fn receive(
     {
         stone.extension.params = rock::params(&project.biome);
     }
+    // Harmonie saisonnière satellite -> feuillages 3D (.glb et procéduraux).
+    let ft = world.foliage_tint;
+    let season = Vec4::new(ft[0], ft[1], ft[2], 1.0);
+    for (_, mat) in leaf_mats.iter_mut() {
+        mat.extension.params.season = season;
+    }
+    for id in [MaterialId::Leaves, MaterialId::TreeFar, MaterialId::Hedge] {
+        if let Some((near, far)) = materials.0.get(&id) {
+            let k = if id == MaterialId::TreeFar { 1.12 } else if id == MaterialId::Leaves { 1.22 } else { 1.0 };
+            let c = Color::linear_rgb(k * ft[0], k * ft[1], k * ft[2]);
+            for skin in [near, far] {
+                match skin {
+                    Skin::Plain(h) => {
+                        if let Some(mut m) = standard.get_mut(h) {
+                            m.base_color = c;
+                        }
+                    }
+                    Skin::Windy(h) => {
+                        if let Some(mut m) = windy.get_mut(h) {
+                            m.base.base_color = c;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // Panneaux français d'entrée/sortie d'agglomération (EB10 / EB20) nommés d'après OSM.
+    town_sign::spawn_all(
+        &mut commands,
+        root,
+        &world.town_signs,
+        &mut meshes,
+        &mut standard,
+        &mut images,
+    );
     let has_satellite = aerial.is_some();
     if let Some(arrays) = &soil_textures.0 {
         let photo = aerial.map(|a| (images.add(a.albedo), a.min, a.size));
@@ -280,6 +337,7 @@ fn receive(
         }
     }
 
+    let has_horizon = horizon.is_some();
     if let Some(horizon) = horizon {
         let material = standard.add(StandardMaterial {
             base_color_texture: Some(images.add(horizon.albedo)),
@@ -398,7 +456,12 @@ fn receive(
     light(&sky, &mut sun);
     // Ratio soleil / IBL calibré : évite l'effet ciel laiteux tout en gardant les sous-bois lisibles.
     let ambient = if *quality == Quality::Low { 1.85 } else { 1.18 };
-    dress_camera(&mut commands, *camera, sky, ambient, &mut images);
+    let eye_y = if world.line.samples.is_empty() {
+        0.0
+    } else {
+        world.line.samples.iter().map(|s| s.pos[1]).sum::<f32>() / world.line.samples.len() as f32
+    };
+    dress_camera(&mut commands, *camera, sky, ambient, eye_y, has_horizon, &mut images);
     if let Some(bounce) = bounce.filter(|_| bounce::usable(&device)) {
         bounce::spawn(&mut commands, root, bounce, 1.05 * ambient, &mut images);
     }
@@ -429,14 +492,22 @@ fn dress_camera(
     camera: Entity,
     sky: Sky,
     ambient: f32,
+    eye_y: f32,
+    has_horizon: bool,
     images: &mut Assets<Image>,
 ) {
     // Par temps clair, `ExponentialSquared` laisse l'asphalte du premier plan parfaitement net
-    // (< 0,05 % à 30 m) et n'installe la brume bleutée que sur les reliefs lointains (> 300 m).
+    // (< 0,05 % à 30 m). Lorsqu'un panorama DEM (`horizon`) prolonge le terrain détaillé,
+    // on cale la densité sur la brume physique `sky.air.haze()` au raccord (~1,8 km) afin
+    // qu'aucun mur de brouillard ne coupe les reliefs entre terrain proche et sommets lointains.
     let falloff = if sky.fog_density >= 0.0015 {
         FogFalloff::Exponential { density: sky.fog_density }
+    } else if has_horizon {
+        let altitude_thin = (-eye_y.max(0.0) / 1_200.0).exp();
+        let effective = sky.fog_density * altitude_thin + 0.000018;
+        FogFalloff::ExponentialSquared { density: (effective / 1_800.0).sqrt() }
     } else {
-        FogFalloff::ExponentialSquared { density: sky.fog_density.max(0.00068) }
+        FogFalloff::ExponentialSquared { density: sky.fog_density.max(0.00038) }
     };
     commands.entity(camera).insert((
         Skybox { image: Some(images.add(sky.background)), brightness: 1.0, ..default() },
@@ -450,7 +521,7 @@ fn dress_camera(
         Exposure { ev100: sky.ev100 },
         DistanceFog {
             color: sky.fog_color.into(),
-            directional_light_color: Color::linear_rgba(1.0, 0.95, 0.86, sky.fog_glow),
+            directional_light_color: Color::linear_rgba(0.92, 0.94, 1.0, sky.fog_glow * 0.65),
             directional_light_exponent: GLOW_EXPONENT,
             falloff,
         },

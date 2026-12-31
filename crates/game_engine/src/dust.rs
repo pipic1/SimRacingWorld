@@ -33,6 +33,10 @@ pub struct Dust {
     puffs: Vec<Puff>,
     capacity: usize,
     owed: [f32; 4],
+    /// Dernière position de création par roue, pour éviter d'empiler des dizaines de nappes
+    /// au même point quand les roues patinent sur place (bac à gravier).
+    last_pos: [Vec3; 4],
+    cooldown: [f32; 4],
     noise: u32,
 }
 
@@ -61,6 +65,8 @@ impl Plugin for DustPlugin {
             puffs: Vec::new(),
             capacity: capacity(*app.world().resource::<Quality>()),
             owed: [0.0; 4],
+            last_pos: [Vec3::splat(f32::INFINITY); 4],
+            cooldown: [0.0; 4],
             noise: 1,
         })
         .add_systems(Startup, spawn)
@@ -70,10 +76,10 @@ impl Plugin for DustPlugin {
 
 fn capacity(quality: Quality) -> usize {
     match quality {
-        Quality::Low => 64,
-        Quality::Medium => 260,
-        Quality::High => 420,
-        Quality::Ultra => 560,
+        Quality::Low => 32,
+        Quality::Medium => 90,
+        Quality::High => 150,
+        Quality::Ultra => 210,
     }
 }
 
@@ -86,57 +92,72 @@ impl Dust {
     pub fn update(&mut self, dt: f32, car: &Vehicle) {
         self.puffs.retain_mut(|p| {
             p.age += dt;
-            // Traînée persistante en suspension avec légère montée thermique.
-            p.vel *= (-1.25 * dt).exp();
-            p.vel.y += 0.25 * dt;
+            // Freinage aérodynamique rapide : la poussière reste dans le sillage au ras du sol.
+            p.vel *= (-1.85 * dt).exp();
+            p.vel.y += 0.10 * dt;
             p.pos += p.vel * dt;
             p.age < p.life
         });
         let speed = car.vel.length();
-        let back = -car.forward() * car.forward_speed().signum();
+        let dir = if car.forward_speed() < -0.5 { 1.0 } else { -1.0 };
+        let back = car.forward() * dir;
         for (i, wheel) in car.wheels.iter().enumerate() {
+            self.cooldown[i] = (self.cooldown[i] - dt).max(0.0);
             let rear = i >= 2;
             let (rate, color, opacity) = match wheel.surface {
                 SurfaceType::Asphalt if wheel.slip_speed > 3.2 => {
-                    (0.45, Vec3::new(0.72, 0.74, 0.77), 0.22)
+                    (0.38, Vec3::new(0.76, 0.78, 0.80), 0.16)
                 }
                 SurfaceType::Asphalt => (0.0, Vec3::ZERO, 0.0),
-                SurfaceType::Gravel => (1.35, Vec3::new(0.54, 0.46, 0.36), 0.52),
-                SurfaceType::Dirt => (1.45, Vec3::new(0.48, 0.36, 0.25), 0.58),
-                SurfaceType::Grass => (0.38, Vec3::new(0.34, 0.30, 0.20), 0.28),
+                SurfaceType::Gravel => (1.05, Vec3::new(0.49, 0.43, 0.35), 0.42),
+                SurfaceType::Dirt => (1.10, Vec3::new(0.43, 0.33, 0.23), 0.46),
+                SurfaceType::Grass => (0.30, Vec3::new(0.32, 0.28, 0.19), 0.22),
             };
             if !wheel.grounded || rate == 0.0 {
                 continue;
             }
-            // Les roues arrière soulèvent le panache principal, amplifié par la glisse.
-            let axle = if rear { 1.45 } else { 0.65 };
+            // Les roues arrière soulèvent le panache principal ; le patinage sur place reste borné
+            // pour ne pas noyer la voiture dans un mur opaque et faire chuter les FPS.
+            let axle = if rear { 1.35 } else { 0.55 };
+            let slip = wheel.slip_speed.min(10.0);
             let effort = if wheel.surface == SurfaceType::Asphalt {
-                (wheel.slip_speed - 3.0) * 1.4
+                (slip - 3.0).max(0.0) * 1.1
             } else {
-                (speed * 0.65 + wheel.slip_speed * 3.4) * axle
+                (speed * 0.55 + slip * 1.35) * axle
             };
-            self.owed[i] += (rate * effort * dt).min(5.0);
+            self.owed[i] = (self.owed[i] + (rate * effort * dt).min(2.0)).min(3.0);
+            let moved_sq = wheel.contact.distance_squared(self.last_pos[i]);
+            if moved_sq < 0.55 * 0.55 && self.cooldown[i] > 0.0 {
+                continue;
+            }
+            let mut spawned = false;
             while self.owed[i] >= 1.0 {
                 self.owed[i] -= 1.0;
                 if self.puffs.len() >= self.capacity {
                     continue;
                 }
                 let spread = Vec3::from([(); 3].map(|_| self.random() - 0.5));
-                // Mélange de volutes basses rapides et de panaches durables en suspension.
+                // Volutes nerveuses au ras du sol + quelques nappes un peu plus persistantes.
                 let lazy = self.random();
-                let (life, size) = (
-                    1.2 + 3.2 * lazy * lazy,
-                    (0.28 + 0.34 * self.random()) * if rear { 1.15 } else { 0.85 },
-                );
+                let life = 0.75 + 1.45 * lazy * lazy;
+                let size = (0.20 + 0.18 * self.random()) * if rear { 1.18 } else { 0.82 };
                 let spin = std::f32::consts::TAU * self.random();
-                let tone = 0.90 + 0.22 * self.random();
-                let lift = 0.85 + 0.6 * self.random();
-                let kick = if rear { 0.22 * speed + 0.32 * wheel.slip_speed } else { 0.08 * speed };
+                let tone = 0.86 + 0.26 * self.random();
+                let lift = 0.28 + 0.36 * self.random() + (0.045 * slip).min(0.42);
+                let kick = if rear {
+                    0.28 * speed + 0.38 * slip
+                } else {
+                    0.12 * speed + 0.18 * slip
+                };
+                let rear_offset = if rear { 0.42 } else { 0.25 };
                 self.puffs.push(Puff {
-                    pos: wheel.contact + Vec3::Y * 0.14 + spread * 0.28,
-                    vel: car.vel * 0.20
-                        + back * kick.min(7.5)
-                        + spread * (1.8 + 0.15 * wheel.slip_speed)
+                    pos: wheel.contact
+                        + back * rear_offset
+                        + Vec3::Y * 0.10
+                        + spread * vec3(0.22, 0.08, 0.22),
+                    vel: car.vel * 0.16
+                        + back * kick.min(8.5)
+                        + spread * (1.35 + 0.12 * slip)
                         + Vec3::Y * lift,
                     age: 0.0,
                     life,
@@ -145,6 +166,16 @@ impl Dust {
                     opacity,
                     spin,
                 });
+                spawned = true;
+                // Sur place dans le gravier : une seule volute par impulsion.
+                if speed < 3.5 {
+                    self.owed[i] = 0.0;
+                    break;
+                }
+            }
+            if spawned {
+                self.last_pos[i] = wheel.contact;
+                self.cooldown[i] = 0.14;
             }
         }
     }
@@ -186,10 +217,14 @@ fn spawn(
     let data = (0..n * n)
         .flat_map(|i| {
             let d = vec2((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32 * 2.0 - 1.0;
-            let ragged = 0.9 * (puff(d * 2.6) - 0.5);
-            let rim = ((1.0 - d.length()) * 5.0).clamp(0.0, 1.0);
-            let a = (1.0 - d.length() + ragged).clamp(0.0, 1.0) * rim;
-            [255, 255, 255, (a * a * (3.0 - 2.0 * a) * 255.0) as u8]
+            let r = d.length();
+            let wisp = puff(d * 3.0) * 0.65 + puff(d * 6.2 + vec2(4.7, 2.3)) * 0.35;
+            let ragged = 1.05 * (wisp - 0.52);
+            let rim = ((0.96 - r) * 3.6).clamp(0.0, 1.0);
+            let a = (1.0 - r * r + ragged).clamp(0.0, 1.0) * rim;
+            let shade = (0.88 + 0.12 * wisp) * 255.0;
+            let c = shade as u8;
+            [c, c, c, (a * a * (3.0 - 2.0 * a) * 255.0) as u8]
         })
         .collect();
     let blob = Image::new(
@@ -287,12 +322,17 @@ fn show(
     uvs.clear();
     colors.clear();
     indices.clear();
-    for (k, p) in scratch.order.iter().enumerate() {
+    let mut emitted = 0u32;
+    for p in &scratch.order {
         let t = p.age / p.life;
-        let size = p.size * (1.0 + 5.2 * t.sqrt());
-        let near = ((eye.distance(p.pos) - 0.8) / 2.0).clamp(0.0, 1.0);
-        let alpha = p.opacity * (1.0 - t).powi(2) * (p.age / 0.06).min(1.0) * near;
-        let (s, c) = (p.spin + 0.35 * p.age).sin_cos();
+        let size = p.size * (1.0 + 2.6 * t.sqrt());
+        // Fondu proportionnel à la taille de la volute : net derrière les roues, invisible sur l'objectif.
+        let near = ((eye.distance(p.pos) - (0.7 + 0.55 * size)) / (1.2 + 0.6 * size)).clamp(0.0, 1.0);
+        let alpha = p.opacity * (1.0 - t).powi(2) * (p.age / 0.04).min(1.0) * near;
+        if alpha < 0.015 {
+            continue;
+        }
+        let (s, c) = (p.spin + 0.45 * p.age).sin_cos();
         let (right, up) = (right * c + up * s, up * c - right * s);
         for (u, v) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             positions.push((p.pos - origin + right * (u * size) + up * (v * size)).to_array());
@@ -300,8 +340,18 @@ fn show(
             uvs.push([u * 0.5 + 0.5, v * 0.5 + 0.5]);
             colors.push(p.color.extend(alpha).to_array());
         }
-        let b = (k * 4) as u32;
+        let b = emitted * 4;
+        emitted += 1;
         indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+    }
+    if emitted == 0 {
+        // Évite d'injecter un maillage vide : on réinsère un triangle dégénéré et on masque.
+        positions.extend_from_slice(&[[0.0; 3]; 3]);
+        normals.extend_from_slice(&[[0.0, 1.0, 0.0]; 3]);
+        uvs.extend_from_slice(&[[0.0; 2]; 3]);
+        colors.extend_from_slice(&[[0.0; 4]; 3]);
+        indices.extend_from_slice(&[0, 1, 2]);
+        visible.set_if_neq(Visibility::Hidden);
     }
     m.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);

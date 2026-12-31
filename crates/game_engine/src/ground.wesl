@@ -287,16 +287,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Vert vif en plaine, olive en altitude.
     let lush = smoothstep(1700.0, 1000.0, spot.p.y);
     let straw = smoothstep(0.30, 0.88, 0.8 * broad + 0.5 * medium + 0.4 * wide);
-    // Vert d'alpage : tirant sur l'olive, jauni par plaques.
-    ground.color = mix(ground.color, vec3(1.06, 1.08, 0.52) * grey, (0.30 + 0.38 * straw) * mix(1.0, 0.85, lush));
+    // Vert d'alpage et prés d'Auvergne : tirant sur l'olive et le foin doré par grandes plaques.
+    ground.color = mix(ground.color, vec3(1.22, 1.08, 0.58) * grey, (0.34 + 0.42 * straw) * mix(1.0, 0.88, lush));
     // En plaine, une herbe de bord de route : terne et mûre, jamais fluorescente.
-    ground.color *= mix(vec3(1.0), vec3(0.86, 0.78, 0.92), lush);
+    ground.color *= mix(vec3(1.0), vec3(0.88, 0.80, 0.90), lush);
     // Touffes et creux d'ombre : gardent du grain là où les brins dessinés s'arrêtent.
     let slant = 1.0 - normal.y;
     let clump = 0.6 * noise(q / 0.62 + 2.0) + 0.55 * fine + 0.25 * noise(q / 3.4 + 21.0);
     let veil = 1.0 - smoothstep(140.0, 420.0, distance);
-    ground.color *= 1.0 + (0.26 * clump - 0.05) * veil;
-    ground.color = mix(ground.color, vec3(1.35, 1.16, 0.62) * grey, 0.30 * smoothstep(0.35, 0.95, clump) * veil * mix(1.0, 0.45, lush));
+    ground.color *= 1.0 + (0.30 * clump - 0.06) * veil;
+    ground.color = mix(ground.color, vec3(1.36, 1.14, 0.62) * grey, 0.34 * smoothstep(0.30, 0.92, clump) * veil * mix(1.0, 0.55, lush));
     // Sentes de bétail, à flanc de pente, qui suivent les courbes de niveau.
     let level = spot.p.y / 1.15 + 0.9 * medium + 0.35 * fine;
     let trod = smoothstep(0.72, 0.98, abs(2.0 * fract(level) - 1.0)) * smoothstep(0.05, 0.16, slant) * smoothstep(-0.2, 0.4, broad + 0.4 * medium);
@@ -388,8 +388,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             cover *= 1.0 - 0.85 * smoothstep(0.4, 0.7, snow);
             // Une photo aérienne est voilée : assombrie et ravivée, elle cesse de paraître blanche.
             painted = max(mix(vec3(luminance(painted)), painted, 1.18) * 0.78, vec3(0.0));
-            // Les prés y sont ternis par la brume : ils retrouvent leur vert.
-            painted = mix(painted, max(mix(vec3(luminance(painted)), painted, 1.45), vec3(0.0)) * vec3(0.98, 1.16, 0.72), green * lush * (1.0 - blond));
+            // Les prés y gardent leur équilibre naturel sans virer au vert uniforme.
+            painted = mix(painted, max(mix(vec3(luminance(painted)), painted, 1.14), vec3(0.0)) * vec3(1.02, 1.01, 0.88), green * lush * (1.0 - blond));
             var shown = grain;
             shown.color = painted;
             ground = blend(ground, shown, cover);
@@ -403,6 +403,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.metallic = 0.0;
     // L'occlusion d'écran est déjà dans `pbr` : la matière la complète.
     let sky = textureSampleLevel(open_sky, open_sampler, (q - params.open.xy) * params.open.zw, 0.0).r;
+    // Sous-bois dense : sol plus sombre et brunâtre (litière d'aiguilles / humus).
+    let duff = mix(vec3(0.56, 0.52, 0.44), vec3(1.0), smoothstep(0.16, 0.54, sky));
+    pbr.material.base_color = vec4(ground.color * duff, 1.0);
     // Le peu qui reste vient des alentours : plus chaud que le bleu du ciel.
     pbr.diffuse_occlusion *= ground.occlusion * mix(vec3(1.06, 1.0, 0.86), vec3(1.0), sky) * sky;
     if spot.detailed {

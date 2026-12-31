@@ -90,13 +90,12 @@ pub fn build(barriers: &mut Barriers, relief: &Relief, map: &MapData) {
             .and_then(|p| barriers.site.ground.terrain(p[0], p[1]))
             .is_some_and(|g| g.height > 1700.0);
         let kind = if high { Edge::Wall } else { kind };
-        // Sur une photo, les arbres des limites se voient : la lecture les plante elle-même.
+        // Sur une photo satellite, les vraies limites (arbres, haies, murets OSM) sont déjà
+        // présentes : ne pas inventer de murets ni de haies autour des champs ouverts.
         let photographed = points.first().is_some_and(|p| map.cover.seen(*p).is_some());
-        let kind = match kind {
-            Edge::Hedge if photographed => continue,
-            Edge::Both if photographed => Edge::Wall,
-            k => k,
-        };
+        if photographed {
+            continue;
+        }
         for run in runs(barriers, relief, map, &climate, &line, &points, kind != Edge::Wall) {
             if kind != Edge::Hedge {
                 let height = 0.72 + 0.25 * hash2(seed ^ 0xB1, run[0].p[0] as i32, 0);
@@ -104,7 +103,7 @@ pub fn build(barriers: &mut Barriers, relief: &Relief, map: &MapData) {
                 cairn(barriers, run[0].p, seed);
             }
             if kind != Edge::Wall {
-                ashes(barriers, &run, seed, kind == Edge::Both);
+                ashes(barriers, &run, seed, kind == Edge::Both, false);
             }
             if kind == Edge::Hedge {
                 barriers.hedge(&run);
@@ -272,7 +271,7 @@ fn cairn(barriers: &mut Barriers, at: V2, seed: u64) {
 }
 
 /// Alignement de frênes, têtards et grands sujets mêlés, les pieds dans les buissons.
-pub fn ashes(barriers: &mut Barriers, run: &[Post], seed: u64, along_wall: bool) {
+pub fn ashes(barriers: &mut Barriers, run: &[Post], seed: u64, along_wall: bool, mapped: bool) {
     let mut wait = 1.5;
     let n = run.len();
     for (i, w) in run.windows(2).enumerate() {
@@ -304,9 +303,10 @@ pub fn ashes(barriers: &mut Barriers, run: &[Post], seed: u64, along_wall: bool)
             };
             let end = smoothstep(0.0, 6.0, i.min(n - 1 - i) as f32);
             put(model, side, lerp(0.68, 0.95, end) * (0.76 + 0.30 * r(3)), r(4));
-            // Par bouquets, puis de longs bouts de haie nue.
+            // Haie cartographiée (OSM / IGN BD TOPO) : vraie haie arborée dense de bocage.
             let grove = noise(seed ^ 0xBB, w[0].p, 70.0, 2, 1.0);
-            wait = lerp(34.0, 11.0, smoothstep(-0.35, 0.35, grove)) * (0.7 + 0.8 * r(5));
+            let (lo, hi) = if mapped { (15.0, 6.5) } else { (34.0, 11.0) };
+            wait = lerp(lo, hi, smoothstep(-0.35, 0.35, grove)) * (0.7 + 0.6 * r(5));
         }
         if along_wall && r(6) < 0.22 {
             let model = ["bush_a", "bush_b", "bush_c"][(r(7) * 3.0) as usize % 3];
@@ -324,8 +324,8 @@ pub fn by_a_garden(barriers: &Barriers, run: &[Post], residential: &[Polygon]) -
 
 /// Arbres d'une haie de la carte, en pleine campagne.
 pub fn shade_hedge(barriers: &mut Barriers, run: &[Post], seed: u64) {
-    if run.len() as f32 * STEP > 24.0 {
-        ashes(barriers, run, mix(seed ^ 0xA5), false);
+    if run.len() as f32 * STEP > 10.0 {
+        ashes(barriers, run, mix(seed ^ 0xA5), false, true);
     }
 }
 

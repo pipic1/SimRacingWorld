@@ -31,10 +31,17 @@ pub struct Section {
     pub ditch: bool,
 }
 
-const DITCH: [V2; 5] = [[0.0, 0.0], [0.5, -0.42], [0.8, -0.45], [1.5, 0.0], [2.7, 0.03]];
-/// Léger fossé de drainage (12 cm) sur l'accotement rural après la bande de gravier,
-/// exprimé en fraction de `shoulder` pour conserver exactement l'emprise `extra()`.
-const SWALE: [V2; 5] = [[0.0, 0.0], [0.30, -0.02], [0.58, -0.13], [0.82, -0.10], [1.0, 0.0]];
+/// Fossé de drainage rural arrondi (~38 cm de profondeur) pour évacuer l'eau en campagne.
+const DITCH: [V2; 6] = [
+    [0.0, 0.0],
+    [0.50, -0.22],
+    [0.95, -0.38],
+    [1.45, -0.34],
+    [2.15, 0.0],
+    [2.7, 0.02],
+];
+/// Noue de drainage naturelle (~22 cm) sur l'accotement herbeux rural.
+const SWALE: [V2; 5] = [[0.0, 0.0], [0.25, -0.04], [0.55, -0.22], [0.80, -0.17], [1.0, 0.0]];
 const SHOULDER_SLOPE: f32 = 0.05;
 
 impl Section {
@@ -62,7 +69,7 @@ impl Section {
 
     /// Largeur aménagée au-delà de la chaussée.
     pub fn extra(&self) -> f32 {
-        self.shoulder + if self.ditch { DITCH[4][0] } else { 0.0 }
+        self.shoulder + if self.ditch { DITCH[DITCH.len() - 1][0] } else { 0.0 }
     }
 
     /// Accotement creusé d'un léger fossé (voir `SWALE`).
@@ -91,7 +98,9 @@ impl Section {
         DITCH
             .windows(2)
             .find(|w| o <= w[1][0])
-            .map_or(DITCH[4][1], |w| lerp(w[0][1], w[1][1], (o - w[0][0]) / (w[1][0] - w[0][0])))
+            .map_or(DITCH[DITCH.len() - 1][1], |w| {
+                lerp(w[0][1], w[1][1], (o - w[0][0]) / (w[1][0] - w[0][0]))
+            })
     }
 }
 

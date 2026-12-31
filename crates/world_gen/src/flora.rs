@@ -19,7 +19,7 @@ const MAX_TREES: usize = 60_000;
 const MAX_TUFTS: f32 = 200_000.0;
 const MAX_STONES: f32 = 90_000.0;
 const MAX_CLUMPS: f32 = 90_000.0;
-const CELL: f32 = CHUNK_SIZE / 22.0;
+const CELL: f32 = CHUNK_SIZE / 24.0;
 /// Distance à la spéciale au-delà de laquelle le décor n'a plus de collision.
 const COLLIDER_REACH: f32 = 120.0;
 
@@ -140,9 +140,12 @@ pub fn trees(site: &Site, cover: &LandCover, leaves: &[LeafKind], single: &[V2])
         found.truncate(MAX_TREES);
     }
     let mut out: Vec<Placement> = found.into_iter().map(|c| c.item).collect();
-    for p in single {
-        let free =
-            site.main_outside(*p) > 0.6 && site.road_outside(*p) > 0.3 && site.building(*p) > 0.5;
+    let sat_isolated = cover.survey.as_ref().map_or(&[][..], |s| s.isolated_trees());
+    for p in single.iter().chain(sat_isolated.iter()) {
+        let free = site.main_outside(*p) > 2.2
+            && site.road_outside(*p) > 1.2
+            && site.building(*p) > 1.5
+            && !cover.parkings.iter().any(|k| k.near(*p, 1.5) && k.sdf(*p) < 1.5);
         if let (true, Some(g)) = (free, site.ground.terrain(p[0], p[1])) {
             let mut rng = Rng::new(mix(p[0].to_bits() as u64) ^ p[1].to_bits() as u64);
             // Alignements et arbres de plein champ : le frêne domine jusqu'en moyenne montagne.
@@ -206,7 +209,7 @@ fn scatter(
         // Deux bois superposés : celui dont l'essence est connue l'emporte.
         let forest = forests
             .iter()
-            .filter(|(f, _)| f.near(p, 0.0) && f.sdf(p) < -0.5)
+            .filter(|(f, _)| f.near(p, 0.0) && f.sdf(p) < 0.0)
             .map(|f| f.1)
             .min_by_key(|leaf| *leaf == LeafKind::Mixed);
         let Some(g) = site.ground.terrain(p[0], p[1]) else { continue };
@@ -218,19 +221,32 @@ fn scatter(
         let scrub = smoothstep(limit + 260.0, limit, g.height);
         let seen = cover.seen(p);
         let has_osm_forests = !cover.forests.is_empty();
-        let dense = 0.50 + 0.34 * biome.forest_density;
+        let dense = if matches!(forest, Some(LeafKind::Needleleaved | LeafKind::Mixed)) {
+            0.70 + 0.26 * biome.forest_density
+        } else {
+            0.50 + 0.34 * biome.forest_density
+        };
         let chance = match forest {
-            // Clairière, coupe ou lisière dégagée visible sur la photo dans un bois OSM.
-            Some(_) if seen.is_some_and(|s| s.straw > 0.5) => 0.0,
+            // Coupe rase / chaume franc sur la photo dans un bois OSM.
+            Some(_) if seen.is_some_and(|s| s.straw > 0.62 && s.wood < 0.14) => 0.0,
             Some(_) => match seen {
-                Some(s) => dense * smoothstep(0.22, 0.52, s.wood),
+                // OSM cartographie un bois/bosquet : la photo satellite garde la main sur les
+                // clairières franches (s.wood < 0.14) tout en densifiant dès qu'un couvert est vu.
+                Some(s) => dense * smoothstep(0.14, 0.42, s.wood),
                 None => dense,
             },
             None if seen.is_some() => {
-                // Photo satellite présente : on ne plante que là où le couvert arboré est vu.
+                // Fusion satellite + OSM + relief : un bosquet ou une haie arborée vu par
+                // satellite est planté à pleine densité, renforcé sur les talus/talwegs boisés.
+                let s = seen.unwrap();
                 let quiet = meadows.iter().any(|m| m.near(p, 0.0) && m.sdf(p) < 0.0);
-                let sat = cover.woods(&climate, p, g.height, slope, CELL);
-                if quiet { dense * sat * 0.5 } else { dense * sat }
+                let slope_mag = slope[0].hypot(slope[1]);
+                let relief_boost = 0.18
+                    * smoothstep(0.24, 0.48, slope_mag)
+                    * smoothstep(0.22, 0.45, s.wood);
+                let sat =
+                    (cover.woods(&climate, p, g.height, slope, CELL) + relief_boost).min(1.0);
+                if quiet && s.wood < 0.42 { dense * sat * 0.6 } else { dense * sat }
             }
             None if biome.forest_density <= 0.0 => 0.0,
             None => {
@@ -274,10 +290,12 @@ fn scatter(
         if bush && d > 170.0 {
             continue;
         }
+        let tree_line = if forest.is_some() { 3.1 } else { TREE_LINE };
         let margin = if bush { 0.9 } else { 2.0 };
-        if fields.iter().any(|f| f.near(p, 2.0) && f.sdf(p) < 1.0)
+        let confirmed_wood = forest.is_some() || seen.is_some_and(|s| s.wood > 0.44);
+        if (!confirmed_wood && fields.iter().any(|f| f.near(p, 2.0) && f.sdf(p) < 1.0))
             || parkings.iter().any(|f| f.near(p, 2.0) && f.sdf(p) < 1.5)
-            || (d < 70.0 && site.main_outside(p) < if bush { margin } else { TREE_LINE })
+            || (d < 70.0 && site.main_outside(p) < if bush { margin } else { tree_line })
             || (d < 90.0 && site.barrier(p) < 0.4)
             || site.road_outside(p) < 0.6 * margin
             || site.building(p) < 1.2 * margin
@@ -352,8 +370,8 @@ fn scatter(
                 v if v < 0.74 => "ash_c",
                 _ => species(seed, p, g.height, true, open, 0.0, &mut r),
             }
-        } else if gap < 8.0 && r.unit() < 0.55 {
-            // Lisière de la route : jeunes sujets sous les grands arbres.
+        } else if gap < 10.0 && r.unit() < if !broad { 0.68 } else { 0.55 } {
+            // Lisière de la route : jeunes sujets bas qui habillent le pied du mur forestier.
             young
         } else if broad && r.unit() < 0.16 {
             // Les houppiers larges réclament plus de place.
@@ -425,7 +443,6 @@ fn understory(
             || site.building(p) < 2.0
             || site.stream(p) < 0.8
             || site.barrier(p) < 0.5
-            || inside(&cover.fields)
             || inside(&cover.residential)
             || inside(&cover.parkings)
         {
@@ -439,16 +456,27 @@ fn understory(
             .map(|(_, l)| *l)
             .min_by_key(|leaf| *leaf == LeafKind::Mixed);
         let seen = cover.seen(p);
+        let confirmed_wood = forest_leaf.is_some() || seen.is_some_and(|s| s.wood > 0.44);
+        if !confirmed_wood && inside(&cover.fields) {
+            continue;
+        }
         let wood = match forest_leaf {
-            Some(_) => seen.map_or(1.0, |s| smoothstep(0.22, 0.52, s.wood)),
-            None => cover.woods(climate, p, g.height, slope, STEP),
+            Some(_) => seen.map_or(1.0, |s| smoothstep(0.14, 0.42, s.wood)),
+            None => {
+                let slope_mag = slope[0].hypot(slope[1]);
+                let boost = seen.map_or(0.0, |s| {
+                    0.16 * smoothstep(0.24, 0.48, slope_mag) * smoothstep(0.22, 0.45, s.wood)
+                });
+                (cover.woods(climate, p, g.height, slope, STEP) + boost).min(1.0)
+            }
         };
         // Beaucoup de petits blocs, quelques gros.
         let block = 0.35 + 1.5 * size.powi(3);
         let low = g.height < 1500.0;
         let rubble = fbm(seed ^ 0x3B0C, p[0] / 13.0, p[1] / 13.0, 0, 2);
-        let (model, scale) = if wood > 0.5 {
-            let cap = 0.28 * biome.undergrowth_density + 0.03;
+        let (model, scale) = if wood > 0.36 {
+            let copse_boost = if seen.is_some_and(|s| s.narrow > 0.45) { 1.35 } else { 1.0 };
+            let cap = ((0.28 * biome.undergrowth_density + 0.03) * copse_boost).min(0.48);
             if what > cap {
                 continue;
             }
@@ -523,9 +551,9 @@ fn thinning(d: f32) -> f32 {
 
 /// Nappes d'herbe des prés et des clairières, dans le prolongement des bas-côtés.
 pub fn meadows(site: &Site, cover: &LandCover) -> Vec<Placement> {
-    const GRID: f32 = 1.9;
+    const GRID: f32 = 2.8;
     const NEAR: f32 = 9.0;
-    const FAR: f32 = 110.0;
+    const FAR: f32 = 62.0;
     let relief = site.relief;
     let seed = relief.project.seed;
     let lush = relief.project.biome.undergrowth_density;
@@ -535,8 +563,8 @@ pub fn meadows(site: &Site, cover: &LandCover) -> Vec<Placement> {
     let climate = Climate::new(relief.project);
     let line = relief.main.outline(12.0);
     let length = 12.0 * line.len() as f32;
-    // Environ 13 nappes par mètre de route ; une longue spéciale s'éclaircit partout pareil.
-    let thin = (0.55 + 0.45 * lush) * (MAX_CLUMPS / (13.0 * length)).min(1.0);
+    // Touffes éparses : les champs et prairies fauchées restent ras (portés par le sol/satellite).
+    let thin = (0.22 + 0.38 * lush) * (MAX_CLUMPS / (13.0 * length)).min(1.0);
     let r = (FAR / CHUNK_SIZE).ceil() as i32;
     let mut chunks: BTreeMap<(i32, i32), ()> = BTreeMap::new();
     for p in &line {
@@ -562,6 +590,7 @@ pub fn meadows(site: &Site, cover: &LandCover) -> Vec<Placement> {
                 .into_iter()
                 .flat_map(|areas| nearby(areas, min, 2.0))
                 .collect();
+            let mowed = nearby(&cover.meadows, min, 0.0);
             let forests = nearby(&cover.forests, min, 0.0);
             let mut rng =
                 Rng::new(mix(seed ^ 0x3EAD) ^ mix((cx as u32 as u64) << 32 | cz as u32 as u64));
@@ -575,8 +604,11 @@ pub fn meadows(site: &Site, cover: &LandCover) -> Vec<Placement> {
                 let (keep, what, size, yaw) =
                     (rng.unit(), rng.unit(), rng.unit(), rng.range(0.0, TAU));
                 let d = line.iter().map(|q| crate::geom::dist2(p, *q)).fold(f32::MAX, f32::min);
-                // Par plaques : un pré n'est pas uniforme.
-                let patch = 0.7 + 1.2 * fbm(seed ^ 0x6A5, p[0] / 19.0, p[1] / 19.0, 0, 2);
+                // Par plaques : un pré n'est pas uniforme ; prairies fauchées/satellite très rases.
+                let short = cover.seen(p).is_some()
+                    || mowed.iter().any(|m| m.near(p, 0.0) && m.sdf(p) < 0.0);
+                let patch = (0.55 + 1.1 * fbm(seed ^ 0x6A5, p[0] / 19.0, p[1] / 19.0, 0, 2))
+                    * if short { 0.25 } else { 1.0 };
                 if !(NEAR..FAR).contains(&d) || keep > thinning(d) * thin * patch {
                     continue;
                 }
@@ -603,8 +635,8 @@ pub fn meadows(site: &Site, cover: &LandCover) -> Vec<Placement> {
                     continue;
                 }
                 let model = if size < 0.6 { "grass_e" } else { "grass_f" };
-                // Fines près du pilote, plus larges au loin, où elles sont rares.
-                let scale = (0.6 + 0.55 * rng.unit()) * (1.0 + 0.7 * smoothstep(20.0, 80.0, d));
+                let base_scale = if short { 0.42 + 0.35 * rng.unit() } else { 0.55 + 0.45 * rng.unit() };
+                let scale = base_scale * (1.0 + 0.5 * smoothstep(20.0, 60.0, d));
                 out.push(Placement { model, pos: [p[0], g.height, p[1]], yaw, scale });
             }
             out
@@ -618,11 +650,10 @@ fn keep_share(draw: f32, limit: f32) -> f32 {
     (draw / limit.max(1e-3)).min(1.0)
 }
 
-/// Densité d'herbe des bas-côtés. Même une campagne rase les garde fournis : c'est ce que voit
-/// le pilote.
+/// Densité d'herbe des bas-côtés, modulée par `undergrowth_density`.
 pub fn lushness(biome: &track_core::BiomeSettings) -> f32 {
     match biome.undergrowth_density {
-        d if d > 0.0 => 0.42 + 0.58 * d,
+        d if d > 0.0 => 0.22 + 0.78 * d,
         _ => 0.0,
     }
 }
@@ -637,7 +668,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
     let mut out = Vec::new();
     let nodes = path.nodes.len();
     let lush = lushness(biome);
-    let tufts = (lush * 32.0).min(MAX_TUFTS / (2.0 * nodes as f32));
+    let tufts = (lush * 18.0).min(MAX_TUFTS / (2.0 * nodes as f32));
     let mountain = path.nodes.iter().map(|n| n.pos[1]).fold(f32::MIN, f32::max) > 850.0;
     let climate = Climate::new(project);
     let mut last_post = [f32::MIN; 2];
@@ -667,7 +698,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 let hit = path.nearest(p, 40.0)?;
                 // `margin < -0.05` : bande immédiate d'accotement (12–20 cm du bord du bitume).
                 let edge_lip = margin < -0.05;
-                let min_gap = if edge_lip { 0.12 } else { 0.20 };
+                let min_gap = if edge_lip { 0.12 } else { margin.max(0.20) };
                 let bar_min = margin.max(0.0);
                 // Jamais sur la chaussée, y compris celle d'un autre tronçon.
                 if hit.gap - hit.node.half < min_gap
@@ -685,6 +716,7 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     && !clinging
                     && (ground.surface != SurfaceType::Grass
                             || cover.parkings.iter().any(|r| r.near(p, 1.0) && r.sdf(p) < 0.5)
+                            || cover.fields.iter().any(|r| r.near(p, 0.5) && r.sdf(p) < -0.5)
                             // En village, des touffes éparses seulement.
                             || (model != "grass_a" && hash2(0x71F7, (p[0] * 8.0) as i32, (p[1] * 8.0) as i32) > 0.45
                                 && cover.residential.iter().any(|r| r.near(p, 0.0) && r.sdf(p) < 0.0)))
@@ -707,7 +739,6 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 out.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
                 Some(())
             };
-            let count = (tufts + rng.unit()) as usize;
             let bank = node.at(sec, side * (node.half + 9.0));
             let at = [bank[0], bank[2]];
             let in_forest = cover.forests.iter().any(|f| f.near(at, 0.0) && f.sdf(at) < 0.0);
@@ -716,19 +747,25 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
             } else {
                 cover.woods(&climate, at, bank[1], [0.0; 2], 8.0) > 0.4
             };
+            // En campagne ouverte / champs, les bas-côtés sont fauchés et nettement plus ras
+            // qu'en sous-bois.
+            let open_trim = if woody { 1.0 } else if cover.seen(at).is_some() { 0.32 } else { 0.48 };
+            let count = (tufts * open_trim + rng.unit()) as usize;
+            let reach = if woody { 10.5 } else { 5.2 };
             for _ in 0..count {
-                let o = 0.35 + 11.0 * rng.unit().powi(2);
+                let o = 0.35 + reach * rng.unit().powi(2);
                 // Herbe rase au bord, hautes herbes et fougères en retrait.
                 let wild = smoothstep(0.8, 3.0, o);
                 let model = match rng.unit() / wild.max(0.2) {
                     v if woody && v < 0.42 => "fern",
-                    v if v < 0.5 => "grass_c",
+                    v if woody && v < 0.5 => "grass_c",
                     v if v < 0.56 => "grass_d",
-                    v if v < 0.95 => "grass_b",
+                    v if v < 0.92 => "grass_b",
                     _ => "grass_a",
                 };
                 let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
-                put(model, node.half + o, along, yaw, rng.range(0.55, 1.25), 0.0);
+                let scale = if woody { rng.range(0.55, 1.15) } else { rng.range(0.38, 0.78) };
+                put(model, node.half + o, along, yaw, scale, 0.0);
             }
             // Sous-bois : fougères, jeunes résineux, bois mort ; dense jusqu'à 15 m.
             if woody {
@@ -770,18 +807,19 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     put("grass_dry", l, along, rng.range(0.0, TAU), rng.range(0.38, 0.65), -0.1);
                 }
             }
-            // 2) 20 cm à 1 m : densité normale avec forte variation d'échelle et de rotation.
-            for _ in 0..5 {
-                if rng.unit() < 0.85 * lush * thin {
+            // 2) 20 cm à 1 m : densité modérée, plus rase en campagne ouverte.
+            for _ in 0..3 {
+                if rng.unit() < 0.75 * lush * thin * (0.45 + 0.55 * open_trim) {
                     let t = rng.unit();
                     let l = node.half + 0.22 + 0.82 * t;
                     let model = match rng.unit() {
-                        v if v < 0.42 => "grass_a",
-                        v if v < 0.78 => "grass_b",
+                        v if v < 0.45 => "grass_a",
+                        v if v < 0.80 => "grass_b",
                         _ => "grass_d",
                     };
                     let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
-                    put(model, l, along, yaw, rng.range(0.45, 1.35), -0.01);
+                    let scale = if woody { rng.range(0.45, 1.15) } else { rng.range(0.35, 0.80) };
+                    put(model, l, along, yaw, scale, -0.01);
                 }
             }
             // 3) Pied des murets / haies : touffes plus denses, hautes et sombres pour ancrer la base.
@@ -805,12 +843,13 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     }
                 }
             }
-            // Tapis d'herbe rase entre les touffes, de plus en plus lâche vers le pré.
-            for _ in 0..14 {
-                if rng.unit() < lush * thin {
-                    let l = node.half + 0.65 + 10.0 * rng.unit().powf(1.4);
+            // Tapis d'herbe rase entre les touffes, discret en campagne ouverte.
+            for _ in 0..6 {
+                if rng.unit() < lush * thin * open_trim {
+                    let l = node.half + 0.65 + (if woody { 9.0 } else { 4.2 }) * rng.unit().powf(1.4);
                     let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
-                    put("grass_a", l, along, yaw, rng.range(0.65, 1.35), 0.0);
+                    let scale = if woody { rng.range(0.55, 1.15) } else { rng.range(0.40, 0.78) };
+                    put("grass_a", l, along, yaw, scale, 0.0);
                 }
             }
             // 4) Cailloux 3D low-poly (3 variantes) concentrés sur la bande d'accotement en gravier.

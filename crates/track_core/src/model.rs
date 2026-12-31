@@ -150,10 +150,10 @@ impl SurfaceType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ShoulderKind {
     None,
-    #[default]
     Grass,
     Gravel,
-    /// Accotement herbeux bordé d'un fossé.
+    /// Accotement herbeux bordé d'un fossé d'évacuation d'eau.
+    #[default]
     Ditch,
 }
 
@@ -242,7 +242,7 @@ impl Default for BiomeSettings {
             road_width: 5.5,
             road_surface: SurfaceType::Asphalt,
             road_wear: 0.4,
-            shoulder: ShoulderKind::Grass,
+            shoulder: ShoulderKind::Ditch,
             shoulder_width: 1.2,
             forest_density: 0.55,
             broadleaf_ratio: 0.45,
@@ -301,6 +301,9 @@ pub struct MapFeature {
     /// Polyligne, ou anneau extérieur sans répétition du premier point si
     /// [`FeatureKind::is_area`]. Un arbre isolé a un seul point.
     pub geometry: Vec<LatLon>,
+    /// Nom OSM éventuel (village/hameau `place=*`, zone résidentielle…).
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -351,6 +354,8 @@ pub enum FeatureKind {
     BusStop,
     Crossing,
     UtilityPole,
+    /// Localité nommée (`place=village|hamlet|town|suburb|city`).
+    Place,
 }
 
 impl FeatureKind {
@@ -375,7 +380,8 @@ impl FeatureKind {
             | Self::StopSign
             | Self::BusStop
             | Self::Crossing
-            | Self::UtilityPole => 1,
+            | Self::UtilityPole
+            | Self::Place => 1,
             k if k.is_area() => 3,
             _ => 2,
         }

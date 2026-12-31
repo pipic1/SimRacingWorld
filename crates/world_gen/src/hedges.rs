@@ -153,19 +153,19 @@ fn join(body: MeshData, leaf: MeshData) -> Parts {
     out
 }
 
-/// Haie de jardin fraîchement taillée : faces planes, arêtes nettes, petites feuilles.
+/// Haie de jardin fraîchement taillée : feuillage sombre et dense (laurier/charme).
 pub fn trimmed(seed: u64, count: usize) -> Parts {
     let mut rng = Rng::new(seed);
     let sections = [trimmed_section(), trimmed_section()];
     let sprigs = Twigs {
         count,
-        size: [0.22, 0.38],
-        lift: 0.22,
+        size: [0.13, 0.22],
+        lift: 0.12,
         tiles: &[BEECH, LOBED],
-        tint: [0.74, 0.98, 0.60],
+        tint: [0.30, 0.37, 0.22],
     };
     let leaf = twigs(&mut rng, &sections, &sprigs);
-    join(body(&sections, 1.0), leaf)
+    join(body(&sections, 0.72), leaf)
 }
 
 /// Haie de bocage : bombée, irrégulière, hauteur champêtre (~1,0 à 1,35 m) ; les bouts ont
