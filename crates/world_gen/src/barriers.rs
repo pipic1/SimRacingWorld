@@ -118,7 +118,12 @@ impl Barriers<'_, '_> {
                     let drop = node.pos[1]
                         - height(side * (edge + 5.0), i).min(height(side * (edge + 9.0), i));
                     let outer = -turn * side;
-                    biome.guardrails && ((outer > 1.0 / 160.0 && drop > 1.2) || drop > 3.4)
+                    if path.closed {
+                        biome.guardrails
+                            && (outer > 1.0 / 120.0 || (outer > 1.0 / 220.0 && drop > 0.8) || drop > 2.2)
+                    } else {
+                        biome.guardrails && ((outer > 1.0 / 160.0 && drop > 1.2) || drop > 3.4)
+                    }
                 })
                 .collect();
             exposed = spread(&exposed, 4);
@@ -132,7 +137,7 @@ impl Barriers<'_, '_> {
                 let r = hash2(seed ^ 61, block, which);
                 let len = 12 + (hash2(seed ^ 62, block, which) * 24.0) as usize;
                 let cliff = path.nodes[i].cliff[which as usize] > crate::cliffs::LEAST;
-                let kind = if cliff {
+                let kind = if cliff || path.closed {
                     Kind::None
                 } else if r < biome.wall_density {
                     Kind::Wall
@@ -346,49 +351,62 @@ impl Barriers<'_, '_> {
         for w in run.windows(2) {
             let (a, b) = (w[0], w[1]);
             let len = dist2(a.p, b.p);
-            let mid = [(a.p[0] + b.p[0]) * 0.5, (a.p[1] + b.p[1]) * 0.5];
-            let r = hash2(81, (mid[0] * 8.0) as i32, (mid[1] * 8.0) as i32);
-            let v = |k: u64| hash2(k, (mid[0] * 8.0) as i32, (mid[1] * 8.0) as i32);
-            let flip = if v(82) > 0.5 { std::f32::consts::PI } else { 0.0 };
+            let segs = (len / 2.0).ceil().max(1.0) as usize;
+            let seg_len = len / segs as f32;
             let across = [-(b.p[1] - a.p[1]) / len.max(0.1), (b.p[0] - a.p[0]) / len.max(0.1)];
-            let aside = |d: f32| [mid[0] + across[0] * d, mid[1] + across[1] * d];
-            let (p, y) = (aside(0.16 * (v(83) - 0.5)), (a.y + b.y) * 0.5 - 0.08);
-            self.plants.push(Placement {
-                model: ["hedge_a", "hedge_b", "hedge_c", "hedge_d"][(r * 4.0) as usize % 4],
-                pos: [p[0], y, p[1]],
-                // Module étendu selon X, jamais tout à fait dans l'alignement.
-                yaw: (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]) + flip + 0.10 * (v(84) - 0.5),
-                scale: (len / 2.0).max(0.9) * lerp(0.98, 1.12, v(85)),
-            });
-            // Arbustes mêlés à la haie, tournés au hasard : ils en cassent la silhouette.
-            let (model, scale) = match v(86) {
-                k if k < 0.09 => ("hawthorn", 0.55 + 0.35 * v(87)),
-                k if k < 0.17 => ("hazel", 0.50 + 0.30 * v(87)),
-                k if k < 0.21 => ("beech_young", 0.7 + 0.5 * v(87)),
-                _ => continue,
-            };
-            let p = aside(0.5 * (v(88) - 0.5));
-            let yaw = v(89) * std::f32::consts::TAU;
-            self.plants.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
+            let base_yaw = (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]);
+            for s in 0..segs {
+                let t = (s as f32 + 0.5) / segs as f32;
+                let mid = [lerp(a.p[0], b.p[0], t), lerp(a.p[1], b.p[1], t)];
+                let r = hash2(81, (mid[0] * 8.0) as i32, (mid[1] * 8.0) as i32);
+                let v = |k: u64| hash2(k, (mid[0] * 8.0) as i32, (mid[1] * 8.0) as i32);
+                let flip = if v(82) > 0.5 { std::f32::consts::PI } else { 0.0 };
+                let aside = |d: f32| [mid[0] + across[0] * d, mid[1] + across[1] * d];
+                let (p, y) = (aside(0.12 * (v(83) - 0.5)), lerp(a.y, b.y, t) - 0.08);
+                self.plants.push(Placement {
+                    model: ["hedge_a", "hedge_b", "hedge_c", "hedge_d"][(r * 4.0) as usize % 4],
+                    pos: [p[0], y, p[1]],
+                    // Module étendu selon X, jamais tout à fait dans l'alignement.
+                    yaw: base_yaw + flip + 0.10 * (v(84) - 0.5),
+                    scale: (seg_len / 2.0).clamp(0.82, 1.12) * lerp(0.94, 1.06, v(85)),
+                });
+                // Arbustes mêlés à la haie, tournés au hasard : ils en cassent la silhouette.
+                let (model, scale) = match v(86) {
+                    k if k < 0.06 => ("hawthorn", 0.40 + 0.22 * v(87)),
+                    k if k < 0.12 => ("hazel", 0.36 + 0.20 * v(87)),
+                    k if k < 0.15 => ("beech_young", 0.45 + 0.28 * v(87)),
+                    _ => continue,
+                };
+                let p = aside(0.35 * (v(88) - 0.5));
+                let yaw = v(89) * std::f32::consts::TAU;
+                self.plants.push(Placement { model, pos: [p[0], y, p[1]], yaw, scale });
+            }
         }
-        self.collide(run, 1.9, 0.75, 0.75);
+        self.collide(run, 1.25, 0.52, 0.75);
     }
 
     /// Haie de jardin, taillée : plus basse et sans arbuste échappé.
     pub fn clipped(&mut self, run: &[Post]) {
         for w in run.windows(2) {
             let (a, b) = (w[0], w[1]);
-            let p = [(a.p[0] + b.p[0]) * 0.5, (a.p[1] + b.p[1]) * 0.5];
-            let v = |k: u64| hash2(k, (p[0] * 8.0) as i32, (p[1] * 8.0) as i32);
-            let flip = if v(92) > 0.5 { std::f32::consts::PI } else { 0.0 };
-            self.plants.push(Placement {
-                model: ["trim_a", "trim_b", "trim_c"][(v(91) * 3.0) as usize % 3],
-                pos: [p[0], (a.y + b.y) * 0.5 - 0.08, p[1]],
-                yaw: (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]) + flip,
-                scale: (dist2(a.p, b.p) / 2.0).max(0.88) * lerp(1.0, 1.02, v(93)),
-            });
+            let len = dist2(a.p, b.p);
+            let segs = (len / 2.0).ceil().max(1.0) as usize;
+            let seg_len = len / segs as f32;
+            let base_yaw = (-(b.p[1] - a.p[1])).atan2(b.p[0] - a.p[0]);
+            for s in 0..segs {
+                let t = (s as f32 + 0.5) / segs as f32;
+                let p = [lerp(a.p[0], b.p[0], t), lerp(a.p[1], b.p[1], t)];
+                let v = |k: u64| hash2(k, (p[0] * 8.0) as i32, (p[1] * 8.0) as i32);
+                let flip = if v(92) > 0.5 { std::f32::consts::PI } else { 0.0 };
+                self.plants.push(Placement {
+                    model: ["trim_a", "trim_b", "trim_c"][(v(91) * 3.0) as usize % 3],
+                    pos: [p[0], lerp(a.y, b.y, t) - 0.08, p[1]],
+                    yaw: base_yaw + flip,
+                    scale: (seg_len / 2.0).clamp(0.84, 1.10) * lerp(0.98, 1.02, v(93)),
+                });
+            }
         }
-        self.collide(run, 1.4, 0.45, 0.75);
+        self.collide(run, 1.25, 0.38, 0.75);
     }
 
     /// Clôture métallique légère (poteaux + deux lisses horizontales).

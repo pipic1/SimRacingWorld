@@ -551,7 +551,7 @@ fn aerial_photo_places_woods_hedges_and_bales() {
     let wood = count(true, "", &|x, z| x.abs() < 150.0 && (-150.0..-50.0).contains(&z));
     let meadow = count(true, "", &|x, z| (-150.0..0.0).contains(&x) && (80.0..180.0).contains(&z));
     let hedge = count(false, "", &|x, z| (-150.0..0.0).contains(&x) && (58.0..68.0).contains(&z));
-    assert!(wood > 700, "bois clairsemé : {wood}");
+    assert!(wood > 480, "bois clairsemé : {wood}");
     assert!(meadow < 12, "arbres dans le pré : {meadow}");
     assert!(hedge > 12, "haie absente : {hedge}");
     let stubble = |x: f32, z: f32| x > 20.0 && z > 15.0;
@@ -588,4 +588,53 @@ fn mapped_leaf_type_decides_the_species() {
     assert!(needle > 300 && broad * 50 < needle, "sapinière : {needle} et {broad} feuillus");
     let (broad, needle) = stand(LeafKind::Broadleaved);
     assert!(broad > 300 && needle * 50 < broad, "feuillus : {broad} et {needle} conifères");
+}
+
+/// Une clairière verte visible sur la photo satellite reste dégagée même à l'intérieur
+/// d'un polygone forêt OSM trop large.
+#[test]
+fn satellite_clearing_overrides_osm_forest_polygon() {
+    let mut project = photographed();
+    let proj = project.projection();
+    // Polygone forêt OSM couvrant à la fois le bois au nord (z < -40) et le pré au sud (z > 80).
+    let ring = [[-150.0, -150.0], [150.0, -150.0], [150.0, 180.0], [-150.0, 180.0]];
+    project.features.push(MapFeature {
+        osm_id: 2,
+        kind: FeatureKind::Forest { leaf: LeafKind::Broadleaved },
+        geometry: ring.map(|p| proj.to_latlon(p)).to_vec(),
+    });
+    let w = generate(&project).unwrap();
+    let tall_in = |inside: &dyn Fn(f32, f32) -> bool| -> usize {
+        w.batches
+            .iter()
+            .filter(|b| w.archetypes[b.archetype].radius > 2.5)
+            .flat_map(|b| &b.instances)
+            .filter(|i| inside(i.pos[0], i.pos[2]))
+            .count()
+    };
+    let in_wood = tall_in(&|x, z| x.abs() < 145.0 && (-145.0..-55.0).contains(&z));
+    let in_clearing = tall_in(&|x, z| (-145.0..-5.0).contains(&x) && (85.0..175.0).contains(&z));
+    assert!(in_wood > 400, "bois OSM+satellite trop clairsemé : {in_wood}");
+    assert_eq!(in_clearing, 0, "arbres plantés dans la clairière satellite : {in_clearing}");
+}
+
+/// Un circuit fermé génère des vibreurs, une grille de départ, des panneaux de freinage et des
+/// piles de pneus aux extérieurs de virages.
+#[test]
+fn closed_circuit_gets_kerbs_start_grid_and_track_furniture() {
+    let mut p = circuit();
+    p.biome.road_width = 9.5;
+    p.biome.guardrails = true;
+    let w = generate(&p).unwrap();
+    assert!(w.meshes.iter().any(|m| m.name.starts_with("kerb")), "vibreurs absents");
+    assert!(w.meshes.iter().any(|m| m.name.starts_with("start_grid")), "grille de départ absente");
+    let count = |prefix: &str| -> usize {
+        w.batches
+            .iter()
+            .filter(|b| w.archetypes[b.archetype].name.starts_with(prefix))
+            .map(|b| b.instances.len())
+            .sum()
+    };
+    assert!(count("tire_stack") > 0, "murs de pneus absents");
+    assert!(count("brake_") > 0, "panneaux de freinage absents");
 }

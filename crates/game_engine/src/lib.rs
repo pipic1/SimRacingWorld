@@ -19,8 +19,8 @@ mod gloss;
 mod ground;
 mod guide;
 mod hud;
-mod impostor;
 mod input;
+mod intro;
 mod leaf;
 mod loading;
 mod marks;
@@ -35,7 +35,6 @@ mod shape;
 mod shot;
 mod sky;
 mod splits;
-pub mod srwchunk;
 mod stage;
 mod telemetry;
 mod vegetation;
@@ -154,7 +153,6 @@ pub fn run(options: Options) -> AppExit {
             foliage::FoliagePlugin,
             leaf::LeafPlugin,
             vegetation::VegetationPlugin { root, out },
-            impostor::ImpostorPlugin,
             ground::GroundPlugin,
             rock::RockPlugin,
             tarmac::TarmacPlugin,
@@ -173,6 +171,7 @@ pub fn run(options: Options) -> AppExit {
         (marks::MarksPlugin, guide::GuidePlugin),
         ghost::GhostPlugin,
         audio::AudioPlugin { enabled: !shooting },
+        intro::IntroPlugin { enabled: !shooting },
         menu::MenuPlugin,
         hud::HudPlugin,
     ));

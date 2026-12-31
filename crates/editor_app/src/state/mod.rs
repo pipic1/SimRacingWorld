@@ -10,7 +10,10 @@ mod tiles;
 mod view;
 
 pub use document::{Document, Edit, GeoData, Info};
-pub use presets::PRESETS;
+pub use presets::{CIRCUIT, PRESETS};
+
+/// Coordonnées du Circuit de Charade (Saint-Genès-Champanelle, Puy-de-Dôme).
+pub const CHARADE: LatLon = LatLon { lat: 45.7475, lon: 3.0385 };
 pub use preview::Preview;
 pub use settings::{BaseMap, Settings, TrackColor};
 pub use tasks::{ExportKind, ExportRequest, Job, JobKind, safe_name};
@@ -62,6 +65,12 @@ pub enum Command {
     /// Point inséré sur l'axe, à cette distance du départ.
     InsertAt(f32),
     SnapTrack,
+    /// Recherche les circuits OSM (`highway=raceway`) autour du centre de la carte.
+    FindOsmCircuits,
+    /// Centre sur le Circuit de Charade et lance son import OSM en un clic.
+    OpenCharade,
+    /// Charge directement un circuit OSM trouvé dans le panneau Tracé.
+    ImportOsmCircuit(geo_osm::OsmCircuit),
     DeleteSelection,
     Select(Selection),
     SetTool(Tool),
@@ -158,6 +167,8 @@ pub struct Editor {
     pub next_hover: Option<f32>,
     pub notices: Vec<Notice>,
     pub jobs: Vec<Job>,
+    /// Circuits OSM (`highway=raceway`) trouvés lors de la dernière recherche.
+    pub osm_circuits: Vec<geo_osm::OsmCircuit>,
     pub tiles: TilePool,
     /// Dossier choisi pour l'export, à relever par la boîte de dialogue.
     pub export_folder: Option<PathBuf>,
@@ -226,6 +237,7 @@ impl Editor {
             next_hover: None,
             notices: Vec::new(),
             jobs: Vec::new(),
+            osm_circuits: Vec::new(),
             tiles: TilePool::spawn(fetch, out.clone()),
             export_folder: None,
             scene_id: 0,
@@ -305,6 +317,9 @@ impl Editor {
             Command::Extend(pos) => self.extend(pos),
             Command::InsertAt(distance) => self.insert_at(distance),
             Command::SnapTrack => self.snap_track(),
+            Command::FindOsmCircuits => self.find_osm_circuits(),
+            Command::OpenCharade => self.open_charade(),
+            Command::ImportOsmCircuit(circuit) => self.import_osm_circuit(circuit),
             Command::DeleteSelection => match self.selection {
                 Selection::Point(i) => self.edit(Edit::DeletePoint(i)),
                 Selection::Prop(i) => self.edit(Edit::DeleteProp(i)),
@@ -460,6 +475,55 @@ impl Editor {
         });
     }
 
+    fn find_osm_circuits(&mut self) {
+        if self.is_busy(JobKind::Route) {
+            return;
+        }
+        let center = from_mercator(self.view.center);
+        self.osm_circuits.clear();
+        self.start_task(JobKind::Route, "Recherche de circuits OSM", move |_| {
+            tasks::find_circuits(center, 4_000.0).map(tasks::Output::Circuits)
+        });
+    }
+
+    fn open_charade(&mut self) {
+        if self.is_busy(JobKind::Route) {
+            return;
+        }
+        self.settings.base_map = BaseMap::Osm;
+        self.view = MapView { size: self.view.size, ..MapView::new(CHARADE, 15.0) };
+        self.fit_pending = false;
+        self.osm_circuits.clear();
+        self.start_task(JobKind::Route, "Import OSM — Circuit de Charade", move |_| {
+            tasks::find_circuits(CHARADE, 2_500.0).map(tasks::Output::Circuits)
+        });
+    }
+
+    fn import_osm_circuit(&mut self, circuit: geo_osm::OsmCircuit) {
+        let Some(&origin) = circuit.points.first() else { return };
+        let mut p = TrackProject::new(circuit.name.clone(), origin);
+        p.closed = circuit.closed;
+        if circuit.closed {
+            p.biome = CIRCUIT;
+        }
+        p.biome.road_width = circuit.width.clamp(3.0, 12.0);
+        p.biome.road_surface = circuit.surface;
+        p.points = circuit.points.into_iter().map(SplinePoint::new).collect();
+        let count = p.points.len();
+        let km = circuit.length_m / 1000.0;
+        let kind = if circuit.closed { "Circuit fermé" } else { "Tracé" };
+        self.replace(p, None);
+        self.doc = Document::new(self.project().clone(), None, false, self.doc.revision());
+        self.settings.base_map = BaseMap::Osm;
+        self.notify(
+            NoticeKind::Info,
+            format!(
+                "{kind} « {} » importé ({km:.2} km, {count} pts) — téléchargez la zone pour le relief et le décor.",
+                circuit.name
+            ),
+        );
+    }
+
     /// Le point inséré ne modifie ni la largeur ni le revêtement existants.
     fn insert_at(&mut self, distance: f32) {
         let Some(preview) = self.preview.as_ref().filter(|p| p.revision == self.doc.revision())
@@ -492,6 +556,7 @@ impl Editor {
         self.hover = None;
         self.preview = None;
         self.jobs.clear();
+        self.osm_circuits.clear();
         self.route_queue.clear();
         self.fit_pending = true;
         self.view.center = mercator(self.project().origin);
@@ -637,13 +702,21 @@ impl Editor {
                 }
             }
             Ok(Output::Route { path, from, to }) => {
+                let default_surface = self.project().biome.road_surface;
                 let points = &self.project().points;
                 if points.last().map(|p| p.pos) != Some(from) {
                     // Le tracé a changé pendant la recherche : point simple.
                     return self.edit(Edit::AppendPoints(vec![SplinePoint::new(to)]));
                 }
                 let last = points[points.len() - 1];
-                let new = path.into_iter().map(|pos| SplinePoint { pos, ..last });
+                let new = path.into_iter().map(|pt| {
+                    let surface = match pt.surface {
+                        Some(s) if s != default_surface => Some(s),
+                        Some(_) => None,
+                        None => last.surface,
+                    };
+                    SplinePoint { pos: pt.pos, surface, ..last }
+                });
                 if points.len() == 1 {
                     self.edit(Edit::SetPoints(new.collect()));
                     self.selection = Selection::Point(self.project().points.len() - 1);
@@ -660,6 +733,23 @@ impl Editor {
                 let points = restyle(self.project(), &path);
                 self.edit(Edit::SetPoints(points));
                 self.selection = Selection::None;
+            }
+            Ok(Output::Circuits(list)) => {
+                if list.is_empty() {
+                    self.notify(
+                        NoticeKind::Warning,
+                        "Aucun circuit OSM (highway=raceway) trouvé dans un rayon de 4 km autour de la carte.",
+                    );
+                } else if list.len() == 1 {
+                    self.import_osm_circuit(list.into_iter().next().unwrap());
+                } else {
+                    let n = list.len();
+                    self.osm_circuits = list;
+                    self.notify(
+                        NoticeKind::Info,
+                        format!("{n} circuits OSM trouvés — choisissez celui à importer dans le panneau Tracé."),
+                    );
+                }
             }
             Ok(Output::Export { target, report }) => {
                 let mo = report.bytes.div_ceil(1_000_000);
@@ -841,17 +931,22 @@ pub fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
-/// Nouveau tracé dont chaque point reprend les propriétés de l'ancien point le plus proche.
-fn restyle(project: &TrackProject, path: &[LatLon]) -> Vec<SplinePoint> {
+/// Nouveau tracé dont chaque point reprend les propriétés de l'ancien point le plus proche,
+/// tout en appliquant le revêtement OSM détecté sur les chemins/pistes si aucun revêtement
+/// manuel n'avait été fixé.
+fn restyle(project: &TrackProject, path: &[geo_osm::SnappedPoint]) -> Vec<SplinePoint> {
     let proj = project.projection();
+    let default_surface = project.biome.road_surface;
     let old: Vec<_> = project.points.iter().map(|p| (proj.to_local(p.pos), *p)).collect();
     let mut out: Vec<_> = path
         .iter()
-        .map(|pos| {
-            let [x, z] = proj.to_local(*pos);
+        .map(|pt| {
+            let [x, z] = proj.to_local(pt.pos);
             let gap = |q: &[f32; 2]| (q[0] - x).hypot(q[1] - z);
             let near = old.iter().min_by(|a, b| gap(&a.0).total_cmp(&gap(&b.0)));
-            SplinePoint { pos: *pos, ..near.map(|n| n.1).unwrap_or_default() }
+            let base = near.map(|n| n.1).unwrap_or_default();
+            let surface = base.surface.or_else(|| pt.surface.filter(|&s| s != default_surface));
+            SplinePoint { pos: pt.pos, surface, ..base }
         })
         .collect();
     if project.closed {

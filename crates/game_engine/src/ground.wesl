@@ -302,7 +302,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let trod = smoothstep(0.72, 0.98, abs(2.0 * fract(level) - 1.0)) * smoothstep(0.05, 0.16, slant) * smoothstep(-0.2, 0.4, broad + 0.4 * medium);
     let bald = smoothstep(0.62, 0.95, 0.55 * noise(q / 4.6 + 31.0) + 0.45 * fine + 0.45 * wide);
     let worn = max(0.55 * trod * veil, 0.8 * bald) * mix(1.0, 0.55, lush) * smoothstep(0.35, 0.05, max(rock, field));
-    if worn > 0.02 {
+    if worn > 0.02 && distance < 350.0 {
         var soil = flat_layer(DIRT, 3.0, spot);
         soil.color *= vec3(1.25, 1.16, 1.02);
         ground = blend(ground, soil, clamp(worn + 0.4 * (soil.height - ground.height), 0.0, 1.0) * smoothstep(0.02, 0.2, worn));
@@ -345,53 +345,55 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     if params.options.x > 0.5 {
         let place = (q - params.photo.xy) * params.photo.zw;
-        let uv = clamp(place, vec2(0.0), vec2(1.0));
-        let seen = textureSample(photo, photo_sampler, uv).rgb;
         let margin = min(place, 1.0 - place) / params.photo.zw;
         let inside = min(margin.x, margin.y) + params.options.z * 0.3 * (medium + broad);
         var cover = smoothstep(0.0, params.options.z, inside);
-        // Le grain procédural module la photo, trop grossière de près. Sous l'herbe de la
-        // photo, celui de l'herbe ; ailleurs, celui des cailloux.
-        let light = luminance(seen);
-        let green = smoothstep(0.0, 0.12, (seen.g - max(seen.r * 0.85, seen.b * 0.95)) / max(light, 0.01));
-        var grain = flat_layer(SCREE, 3.0, spot);
-        let grass = flat_layer(GRASS, 3.0, spot);
-        let coarse = 1.0 - smoothstep(0.35, 0.65, green + 0.25 * ragged);
-        grain.color /= 0.163;
-        var turf = grass;
-        turf.color /= vec3(0.058, 0.08, 0.021);
-        grain = blend(turf, grain, coarse);
-        if field > 0.02 {
-            var stubble = flat_layer(FIELD, 5.0, spot);
-            stubble.color /= vec3(0.135, 0.088, 0.048);
-            grain = blend(grain, stubble, smoothstep(0.35, 0.65, field));
+        if cover > 0.01 {
+            let uv = clamp(place, vec2(0.0), vec2(1.0));
+            let seen = textureSample(photo, photo_sampler, uv).rgb;
+            // Le grain procédural module la photo, trop grossière de près. Sous l'herbe de la
+            // photo, celui de l'herbe ; ailleurs, celui des cailloux.
+            let light = luminance(seen);
+            let green = smoothstep(0.0, 0.12, (seen.g - max(seen.r * 0.85, seen.b * 0.95)) / max(light, 0.01));
+            var grain = flat_layer(SCREE, 3.0, spot);
+            let grass = flat_layer(GRASS, 3.0, spot);
+            let coarse = 1.0 - smoothstep(0.35, 0.65, green + 0.25 * ragged);
+            grain.color /= 0.163;
+            var turf = grass;
+            turf.color /= vec3(0.058, 0.08, 0.021);
+            grain = blend(turf, grain, coarse);
+            if field > 0.02 {
+                var stubble = flat_layer(FIELD, 5.0, spot);
+                stubble.color /= vec3(0.135, 0.088, 0.048);
+                grain = blend(grain, stubble, smoothstep(0.35, 0.65, field));
+            }
+            let tone = clamp(luminance(grain.color), 0.25, 2.4);
+            let close = 1.0 - smoothstep(25.0, 260.0, distance);
+            // Tout près, un peu de la couleur propre de la texture évite l'aplat.
+            let hue = clamp(grain.color / max(luminance(grain.color), 0.05), vec3(0.6), vec3(1.6));
+            var painted = seen * mix(1.0, tone, mix(0.35, 0.95, close)) * mix(vec3(1.0), hue, 0.35 * close);
+            painted *= 1.0 + 0.1 * patchy;
+            // Chaume : blond pâle, que la correction de la photo pousserait vers l'orange.
+            let blond = smoothstep(0.35, 0.65, field) * smoothstep(-0.02, 0.06, (seen.r - seen.g) / max(light, 0.01));
+            painted = mix(painted, vec3(1.24, 1.0, 0.60) * 1.45 * luminance(painted), 0.8 * blond);
+            // Bord de route : la photo y montre souvent la chaussée réelle, seul le vert compte.
+            if along_road {
+                cover *= (1.0 - coarse) * smoothstep(0.4, 1.4, abs(in.uv.x + 40.0) - in.uv.y);
+            }
+            // Sur une pente, la photo vue du dessus s'étire : la pierre reste visible.
+            let stony = smoothstep(0.35, 0.65, max(rock, scree) + 0.2 * ragged);
+            let steep = 1.0 - smoothstep(0.74, 0.86, normal.y);
+            cover *= 1.0 - max(stony * (1.0 - smoothstep(80.0, 250.0, distance)), 0.9 * steep);
+            // Une photo d'été ne montre pas la neige que le projet demande.
+            cover *= 1.0 - 0.85 * smoothstep(0.4, 0.7, snow);
+            // Une photo aérienne est voilée : assombrie et ravivée, elle cesse de paraître blanche.
+            painted = max(mix(vec3(luminance(painted)), painted, 1.18) * 0.78, vec3(0.0));
+            // Les prés y sont ternis par la brume : ils retrouvent leur vert.
+            painted = mix(painted, max(mix(vec3(luminance(painted)), painted, 1.45), vec3(0.0)) * vec3(0.98, 1.16, 0.72), green * lush * (1.0 - blond));
+            var shown = grain;
+            shown.color = painted;
+            ground = blend(ground, shown, cover);
         }
-        let tone = clamp(luminance(grain.color), 0.25, 2.4);
-        let close = 1.0 - smoothstep(25.0, 260.0, distance);
-        // Tout près, un peu de la couleur propre de la texture évite l'aplat.
-        let hue = clamp(grain.color / max(luminance(grain.color), 0.05), vec3(0.6), vec3(1.6));
-        var painted = seen * mix(1.0, tone, mix(0.35, 0.95, close)) * mix(vec3(1.0), hue, 0.35 * close);
-        painted *= 1.0 + 0.1 * patchy;
-        // Chaume : blond pâle, que la correction de la photo pousserait vers l'orange.
-        let blond = smoothstep(0.35, 0.65, field) * smoothstep(-0.02, 0.06, (seen.r - seen.g) / max(light, 0.01));
-        painted = mix(painted, vec3(1.24, 1.0, 0.60) * 1.45 * luminance(painted), 0.8 * blond);
-        // Bord de route : la photo y montre souvent la chaussée réelle, seul le vert compte.
-        if along_road {
-            cover *= (1.0 - coarse) * smoothstep(0.4, 1.4, abs(in.uv.x + 40.0) - in.uv.y);
-        }
-        // Sur une pente, la photo vue du dessus s'étire : la pierre reste visible.
-        let stony = smoothstep(0.35, 0.65, max(rock, scree) + 0.2 * ragged);
-        let steep = 1.0 - smoothstep(0.74, 0.86, normal.y);
-        cover *= 1.0 - max(stony * (1.0 - smoothstep(80.0, 250.0, distance)), 0.9 * steep);
-        // Une photo d'été ne montre pas la neige que le projet demande.
-        cover *= 1.0 - 0.85 * smoothstep(0.4, 0.7, snow);
-        // Une photo aérienne est voilée : assombrie et ravivée, elle cesse de paraître blanche.
-        painted = max(mix(vec3(luminance(painted)), painted, 1.18) * 0.78, vec3(0.0));
-        // Les prés y sont ternis par la brume : ils retrouvent leur vert.
-        painted = mix(painted, max(mix(vec3(luminance(painted)), painted, 1.45), vec3(0.0)) * vec3(0.98, 1.16, 0.72), green * lush * (1.0 - blond));
-        var shown = grain;
-        shown.color = painted;
-        ground = blend(ground, shown, cover);
     }
 
     pbr.material.base_color = vec4(ground.color, 1.0);

@@ -122,6 +122,8 @@ pub struct Chunk {
 /// Archétype de végétation ou d'accessoire, niveaux de détail compris.
 pub struct Model {
     pub lods: Vec<Lod>,
+    /// `false` sur les petits cailloux/graviers décoratifs pour ne pas encombrer les cascades d'ombres.
+    pub cast_shadow: bool,
 }
 
 pub struct Lod {
@@ -139,6 +141,7 @@ pub struct Cell {
     pub merged: Vec<(Coat, Mesh, Aabb)>,
     /// Vide si l'archétype n'a qu'un niveau de détail.
     pub instances: Vec<(usize, Instance)>,
+    pub cast_shadow: bool,
 }
 
 impl Plugin for LoadingPlugin {
@@ -242,6 +245,7 @@ struct Shape<'a> {
     /// Famille aux mêmes portées et aux mêmes matières lointaines, dont les sujets partagent
     /// leurs cases : arbres à trois niveaux, blocs, pierres.
     club: Option<u8>,
+    cast_shadow: bool,
 }
 
 struct Tier<'a> {
@@ -256,11 +260,16 @@ impl<'a> Shape<'a> {
             parts: l.parts.iter().map(|(id, m)| (Coat::World(*id), m)).collect(),
         };
         let far = a.lods.last();
+        let name = a.name.as_str();
+        let cast_shadow = name != "stone"
+            && !name.starts_with("flower")
+            && !name.starts_with("grass");
         Self {
             lods: a.lods.iter().map(stage).collect(),
             club: far
                 .is_some_and(|l| l.parts.iter().all(|p| p.0 == MaterialId::TreeFar))
                 .then_some(0),
+            cast_shadow,
         }
     }
 
@@ -275,6 +284,7 @@ impl<'a> Shape<'a> {
             lods: lods.collect(),
             // Un fichier aux niveaux incomplets fait case à part.
             club: (p.category == Category::Trees && count == 3).then_some(0),
+            cast_shadow: true,
         }
     }
 
@@ -403,7 +413,7 @@ fn build(
         .into_par_iter()
         .map(|i| {
             if replaced.get(i) == Some(&true) {
-                return Model { lods: Vec::new() };
+                return Model { lods: Vec::new(), cast_shadow: false };
             }
             let mut start = 0.0;
             let lods = shapes[i]
@@ -420,7 +430,7 @@ fn build(
                     lod
                 })
                 .collect();
-            Model { lods }
+            Model { lods, cast_shadow: shapes[i].cast_shadow }
         })
         .collect();
 
@@ -677,6 +687,7 @@ fn grass_cells(
                 far: GRASS[tier].0 * reach + 0.5 * spread,
                 merged: vec![(Coat::World(MaterialId::GrassBlades), mesh, aabb)],
                 instances: Vec::new(),
+                cast_shadow: false,
             }
         })
         .collect()
@@ -745,8 +756,9 @@ fn split_cells(
                     (id, mesh, aabb)
                 })
                 .collect();
+            let cast_shadow = instances.iter().any(|(model, _)| shapes[*model].cast_shadow);
             let instances = if near > 0.0 { instances } else { Vec::new() };
-            Cell { center, near, far: far + 0.5 * spread, merged, instances }
+            Cell { center, near, far: far + 0.5 * spread, merged, instances, cast_shadow }
         })
         .collect()
 }

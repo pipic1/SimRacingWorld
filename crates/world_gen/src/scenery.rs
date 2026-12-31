@@ -348,6 +348,10 @@ impl Scenery<'_, '_> {
         );
 
         // Virages et talus visibles : rubalise et spectateurs le long de la spéciale.
+        // En mode circuit fermé, les dégagements sont habillés par `circuit_furniture()`.
+        if relief.main.closed {
+            return;
+        }
         let mut last = f32::MIN;
         let mut zones = 0;
         let mut busy = Vec::new();
@@ -433,6 +437,65 @@ impl Scenery<'_, '_> {
             busy.push(mid);
         }
         self.balconies([start + 60.0, finish - 60.0], &busy, &mut rng);
+    }
+
+    /// Mobilier dédié aux circuits fermés : panneaux de freinage 150/100/50 m et murs de pneus
+    /// (`tire_stack`) à l'extérieur des virages serrés.
+    pub fn circuit_furniture(&mut self) {
+        let relief = self.site.relief;
+        if !relief.main.closed {
+            return;
+        }
+        let nodes = &relief.main.nodes;
+        if nodes.len() < 12 {
+            return;
+        }
+        let total = nodes.last().map_or(0.0, |n| n.dist);
+        let index_wrap = |d: f32| {
+            let d = d.rem_euclid(total.max(1.0));
+            nodes.partition_point(|n| n.dist < d).min(nodes.len() - 1)
+        };
+        let mut last_bend_end = -1e6f32;
+        for (range, turn) in bends(nodes).into_iter().filter(|(_, t)| t.abs() > 1.0 / 45.0) {
+            let entry_dist = nodes[range.start].dist;
+            let exit_dist = nodes[range.end - 1].dist;
+            let outer = -turn.signum();
+
+            // Panneaux de freinage 150 / 100 / 50 m sur l'approche dégagée, face au pilote.
+            let straight = entry_dist - last_bend_end;
+            for (board, back) in [("brake_150", 150.0f32), ("brake_100", 100.0), ("brake_50", 50.0)] {
+                if straight < back + 20.0 {
+                    continue;
+                }
+                let node = &nodes[index_wrap(entry_dist - back)];
+                let p = self.beside(node, outer * (self.edge(node) + 1.45));
+                if let Some((y, slope)) = self.free(p, 0.8, 0.15)
+                    && slope < 0.75
+                {
+                    let yaw = heading([-node.forward[0], -node.forward[1]]);
+                    self.push(board, p, y, yaw, 1.0);
+                    self.site.block(p, p, 0.6);
+                }
+            }
+
+            // Mur de pneus continu côté extérieur du virage (jusqu'à 16 piles espacées de 1,35 m).
+            let span_len = (exit_dist - entry_dist).clamp(8.0, 28.0);
+            let count = ((span_len / 1.35).floor() as usize).clamp(4, 16);
+            for k in 0..count {
+                let d = entry_dist + (k as f32 + 0.5) * (span_len / count as f32);
+                let node = &nodes[index_wrap(d)];
+                let p = self.beside(node, outer * (self.edge(node) + 1.85));
+                if let Some((y, slope)) = self.free(p, 0.9, 0.15)
+                    && slope < 0.70
+                    && (-1.2..2.0).contains(&(y - node.pos[1]))
+                {
+                    let yaw = heading(inward(node, outer));
+                    self.push("tire_stack", p, y, yaw, 1.0);
+                    self.site.block(p, p, 0.75);
+                }
+            }
+            last_bend_end = exit_dist;
+        }
     }
 
     /// Public en surplomb : rubalise et petits groupes en haut des talus, face à la route.

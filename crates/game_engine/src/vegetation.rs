@@ -308,7 +308,7 @@ fn harvest(
                     let mut coat = |near: f32| {
                         let params = LeafParams {
                             wind: vec4(entry.category.sway(), near, near, texels),
-                            glow: vec4(1.08, 1.0, 0.42, 0.13),
+                            glow: vec4(0.96, 1.02, 0.48, 0.12),
                         };
                         let extension = LeafCoat { params };
                         Skin::Leaf(leaves.add(LeafMaterial { base: m.clone(), extension }))
@@ -316,7 +316,18 @@ fn harvest(
                     (coat(1.0), coat(0.0))
                 }
             } else {
-                m.reflectance = 0.12;
+                // Les écorces glTF brutes sont très sombres en sous-bois : léger relèvement
+                // pour garder le grain du tronc lisible à l'ombre sans soleil direct.
+                let base = m.base_color.to_linear();
+                let lift = if entry.category == Category::Trees { 1.38 } else { 1.15 };
+                m.base_color = Color::linear_rgba(
+                    base.red * lift,
+                    base.green * lift * 0.99,
+                    base.blue * lift * 0.97,
+                    base.alpha,
+                );
+                m.perceptual_roughness = m.perceptual_roughness.clamp(0.74, 0.94);
+                m.reflectance = 0.14;
                 let plain = Skin::Plain(standard.add(m));
                 (plain.clone(), plain)
             };

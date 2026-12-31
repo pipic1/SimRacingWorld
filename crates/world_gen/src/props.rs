@@ -732,6 +732,30 @@ fn vehicle_far(half: V3, belt: f32, cabin: [f32; 2], coat: V3) -> Parts {
     vec![(MaterialId::WhitePaint, m)]
 }
 
+/// Panneau de freinage circuit (3, 2 ou 1 barre noire FIA sur fond blanc, monté sur deux pieds).
+fn brake_board(bars: usize) -> Parts {
+    let mut paint = MeshData::default();
+    let mut metal = MeshData::default();
+    let white = [0.92, 0.92, 0.90];
+    let black = [0.03, 0.03, 0.035];
+    let red = [0.76, 0.045, 0.035];
+    let post = [0.32, 0.34, 0.36];
+    // Deux montants légers.
+    for sx in [-0.28f32, 0.28] {
+        cube(&mut metal, [sx, 0.48, 0.0], [0.025, 0.50, 0.025], post);
+    }
+    // Panneau blanc principal (face avant vers +Z) + liseré rouge en haut.
+    cube(&mut paint, [0.0, 1.02, 0.0], [0.46, 0.36, 0.022], white);
+    cube(&mut paint, [0.0, 1.34, 0.024], [0.45, 0.035, 0.008], red);
+    // Barres noires horizontales FIA (3 = 150 m, 2 = 100 m, 1 = 50 m).
+    let span = 0.44f32;
+    for k in 0..bars {
+        let y = 1.02 + ((k as f32 + 0.5) / bars as f32 - 0.5) * span;
+        cube(&mut paint, [0.0, y, 0.026], [0.35, 0.048, 0.008], black);
+    }
+    vec![(MaterialId::WhitePaint, paint), (MaterialId::Metal, metal)]
+}
+
 /// Spectateurs ; les enfants sont les mêmes à plus petite échelle.
 pub const FANS: [&str; 12] = [
     "fan_a", "fan_b", "fan_c", "fan_d", "fan_e", "fan_f", "fan_g", "fan_h", "fan_i", "fan_j",
@@ -842,6 +866,9 @@ pub fn library() -> Vec<Model> {
         1.0,
     ));
     out.push(model("tape_post", vec![(130.0, tape_post())], None, 1.0));
+    for (name, bars) in [("brake_150", 3), ("brake_100", 2), ("brake_50", 1)] {
+        out.push(model(name, vec![(260.0, brake_board(bars))], Some((0.45, 1.3)), 0.95));
+    }
 
     let glb = |bytes: &'static [u8]| embedded(bytes);
     let car = include_bytes!("../assets/models/parked_car.glb");

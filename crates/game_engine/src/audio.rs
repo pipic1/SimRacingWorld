@@ -58,10 +58,12 @@ impl Plugin for AudioPlugin {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync(
     stage: Res<Stage>,
     frozen: Res<Frozen>,
     paused: Res<Paused>,
+    intro: Res<crate::intro::Intro>,
     mute: Res<AudioMute>,
     settings: Res<Settings>,
     openness: Option<Res<crate::openness::OpennessField>>,
@@ -112,7 +114,7 @@ fn sync(
         frame.reverb = enclosure;
         frame.engine_gain = settings.master * settings.engine;
         frame.effects_gain = settings.master * settings.effects;
-        frame.active = !frozen.0 && !paused.0 && !mute.0;
+        frame.active = !frozen.0 && !paused.0 && !mute.0 && !intro.is_overview();
     }
 }
 

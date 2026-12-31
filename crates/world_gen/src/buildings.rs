@@ -199,26 +199,34 @@ impl Site<'_> {
     }
 }
 
-/// Retire les bâtiments qui empiètent sur la spéciale ou sur une route.
+/// Retire uniquement les bâtiments réellement traversés par l'axe d'une route.
+/// Les maisons de village accolées au bord de chaussée sont conservées (leur façade
+/// est recalée juste au bord dans [`build`] si le cadastre OSM déborde légèrement).
 pub fn usable(relief: &Relief, b: &Building) -> bool {
     let mid = [(b.ring.min[0] + b.ring.max[0]) * 0.5, (b.ring.min[1] + b.ring.max[1]) * 0.5];
     let reach = dist2(b.ring.min, b.ring.max) * 0.5 + 12.0;
-    let clear = |path: &crate::path::Path, margin: f32| {
+    let clear = |path: &crate::path::Path, center_margin: f32, lane_frac: f32| {
         if !path.may_reach(mid, reach) {
             return true;
         }
+        // L'axe central ne doit pas traverser franchement l'intérieur du bâtiment.
+        let center_ok = path
+            .nearest(mid, reach)
+            .is_none_or(|h| b.ring.sdf([h.node.pos[0], h.node.pos[2]]) > -center_margin);
+        if !center_ok {
+            return false;
+        }
+        // Aucun mur ne doit barrer plus de la moitié de la chaussée.
         b.ring.edges().all(|(a, c)| {
-            let n = (dist2(a, c) / 1.5).ceil() as usize;
+            let n = (dist2(a, c) / 1.5).ceil().max(1.0) as usize;
             (0..n).all(|k| {
                 let t = k as f32 / n as f32;
                 let p = [lerp(a[0], c[0], t), lerp(a[1], c[1], t)];
-                path.nearest(p, 16.0).is_none_or(|h| h.gap - h.node.half > margin)
+                path.nearest(p, 16.0).is_none_or(|h| h.gap > h.node.half * lane_frac)
             })
-        }) && path
-            .nearest(mid, reach)
-            .is_none_or(|h| b.ring.sdf([h.node.pos[0], h.node.pos[2]]) > 0.0)
+        })
     };
-    clear(&relief.main, 0.6) && relief.roads.iter().all(|r| clear(r, 0.0))
+    clear(&relief.main, 0.35, 0.45) && relief.roads.iter().all(|r| clear(r, 0.85, 0.20))
 }
 
 pub fn build(
@@ -234,16 +242,43 @@ pub fn build(
         let altitude = ground.terrain(mid[0], mid[1]).map_or(0.0, |g| g.height);
         let road = relief.main.nearest(mid, DETAIL_REACH);
         let style = Style::for_building(b, altitude, road.is_some(), &mut rng);
-        let rect = Rect::fit(&b.ring);
+        // Si une maison accolée frôle ou mord légèrement sur la chaussée (décalage cadastre/spline),
+        // on recule doucement ses sommets au ras du bord avant de calculer le toit, pour garder
+        // murs et toiture parfaitement alignés sans obstruer la voie.
+        let mut raw = b.ring.ring.clone();
+        let mut nudged = false;
+        for p in &mut raw {
+            if let Some(h) = relief.main.nearest(*p, 14.0) {
+                let wanted = h.node.half + 0.16;
+                if h.gap < wanted {
+                    let sign = if h.lateral >= 0.0 { 1.0 } else { -1.0 };
+                    let push = wanted - h.gap;
+                    p[0] += h.node.right[0] * sign * push;
+                    p[1] += h.node.right[1] * sign * push;
+                    nudged = true;
+                }
+            }
+        }
+        let Some(poly) = Polygon::new(raw) else { continue };
+        if poly.signed_area().abs() < 2.5 {
+            continue;
+        }
+        let rect = Rect::fit(&poly).filter(|r| {
+            !nudged
+                || [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().all(|(sx, sy)| {
+                    let p = r.at(sx * r.half[0], sy * r.half[1]);
+                    relief.main.nearest(p, 14.0).is_none_or(|h| h.gap >= h.node.half + 0.12)
+                })
+        });
         // Contour dans le sens horaire vu du dessus : l'extérieur est à gauche.
         let mut ring = match &rect {
             Some(r) => {
                 let [u, v] = r.half;
                 vec![r.at(-u, -v), r.at(u, -v), r.at(u, v), r.at(-u, v)]
             }
-            None => b.ring.ring.clone(),
+            None => poly.ring.clone(),
         };
-        if b.ring.signed_area() < 0.0 && rect.is_none() {
+        if poly.signed_area() < 0.0 && rect.is_none() {
             ring.reverse();
         }
         let heights: Vec<f32> =

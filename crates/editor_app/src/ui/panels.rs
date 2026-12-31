@@ -48,15 +48,39 @@ fn track(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
         out.push(Command::Edit(Edit::Reverse));
     }
 
-    section(ui, "Routes existantes");
+    section(ui, "Routes, chemins & circuits OSM");
     let mut settings = ed.settings.clone();
     if toggle(ui, &mut settings.follow_roads, "Suivre les routes en traçant").changed() {
         out.push(Command::Configure(settings.clone()));
     }
-    let idle = ready && !ed.is_busy(JobKind::Route);
+    hint(ui, "Inclut routes, circuits (raceway) et chemins de randonnée (spéciales terre).");
+    let busy = ed.is_busy(JobKind::Route);
     let snap = format!("{}  Recaler tout le tracé", icon::MAGNET);
-    if wide_button(ui, &snap, idle).clicked() {
+    if wide_button(ui, &snap, ready && !busy).clicked() {
         out.push(Command::SnapTrack);
+    }
+    let find_circuit = format!("{}  Importer un circuit OSM ici", icon::FLAG_CHECKERED);
+    if wide_button(ui, &find_circuit, !busy).clicked() {
+        out.push(Command::FindOsmCircuits);
+    }
+    let charade = format!("{}  Pin : Circuit de Charade (OSM)", icon::MAP_PIN);
+    if wide_button(ui, &charade, !busy).clicked() {
+        out.push(Command::OpenCharade);
+    }
+    if !ed.osm_circuits.is_empty() {
+        hint(ui, "Circuits OSM détectés autour de la carte :");
+        for circuit in &ed.osm_circuits {
+            let km = circuit.length_m / 1000.0;
+            let shape = if circuit.closed { "fermé" } else { "ouvert" };
+            let label = format!(
+                "{}  ·  {km:.2} km · {} ({shape})",
+                circuit.name,
+                circuit.surface.label()
+            );
+            if wide_button(ui, &label, true).clicked() {
+                out.push(Command::ImportOsmCircuit(circuit.clone()));
+            }
+        }
     }
 
     section(ui, "Couleur de la route");

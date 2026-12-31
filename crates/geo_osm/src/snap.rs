@@ -4,13 +4,21 @@
 use crate::{
     Config, GeoError, cache,
     geom::{dist, lerp, project_on_segment},
-    http,
+    http, overpass,
 };
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap},
 };
-use track_core::{FeatureKind, LatLon, MapFeature, Projection};
+use track_core::{FeatureKind, LatLon, MapFeature, Projection, SurfaceType};
+
+/// Point recalé sur une route, un circuit ou un chemin de randonnée, avec son revêtement OSM.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnappedPoint {
+    pub pos: LatLon,
+    pub surface: Option<SurfaceType>,
+    pub width: Option<f32>,
+}
 
 /// Distance maximale entre un point de passage et une route embarquée.
 const SNAP_RADIUS_M: f32 = 80.0;
@@ -20,26 +28,80 @@ const OFFSET_COST: f32 = 4.0;
 /// Aller-retour plus court que cela (point posé dans une impasse) : supprimé.
 const MAX_SPUR_M: f32 = 150.0;
 
-/// Itinéraire suivant les routes et passant près de chaque point, converti en points
-/// de contrôle. Pour un circuit fermé, répéter le premier point à la fin.
+/// Itinéraire suivant les routes, circuits (`raceway`) et chemins de randonnée (`track`, `path`,
+/// `bridleway`, `footway`), converti en points de contrôle.
 pub fn snap_route(
     cfg: &Config,
     features: &[MapFeature],
     waypoints: &[LatLon],
 ) -> Result<Vec<LatLon>, GeoError> {
+    Ok(snap_route_styled(cfg, features, waypoints)?.into_iter().map(|p| p.pos).collect())
+}
+
+/// Variante de [`snap_route`] qui conserve aussi le revêtement et la largeur OSM détectés
+/// (pratique pour les chemins de randonnée en terre et les circuits `raceway`).
+pub fn snap_route_styled(
+    cfg: &Config,
+    features: &[MapFeature],
+    waypoints: &[LatLon],
+) -> Result<Vec<SnappedPoint>, GeoError> {
     if waypoints.len() < 2 || waypoints.iter().any(|p| !p.is_valid()) {
         return Err(GeoError::Invalid("il faut au moins deux points valides"));
     }
     let proj = Projection::new(waypoints[0]);
-    let path = match route_on_graph(&proj, features, waypoints) {
-        Some(path) => path,
-        None => osrm_route(cfg, waypoints)?.iter().map(|p| proj.to_local(*p)).collect(),
-    };
+    let fetched: Vec<MapFeature>;
+    let (path, active_features): (Vec<[f32; 2]>, &[MapFeature]) =
+        if let Some(path) = route_on_graph(&proj, features, waypoints) {
+            (path, features)
+        } else {
+            // Interroge Overpass (routes + circuits `raceway` + chemins de randonnée) avant OSRM,
+            // car OSRM ignore les circuits et les sentiers.
+            fetched = overpass::fetch_routable_ways(cfg, waypoints).unwrap_or_default();
+            if let Some(path) = route_on_graph(&proj, &fetched, waypoints) {
+                (path, &fetched)
+            } else {
+                let osrm = osrm_route(cfg, waypoints)?
+                    .iter()
+                    .map(|p| proj.to_local(*p))
+                    .collect();
+                (osrm, &[])
+            }
+        };
     let points = control_points(&path);
     if points.len() < 2 {
         return Err(GeoError::NoRoute);
     }
-    Ok(points.into_iter().map(|p| proj.to_latlon(p)).collect())
+    let styled = points
+        .into_iter()
+        .map(|p| {
+            let (surface, width) = nearest_road_style(&proj, active_features, p);
+            SnappedPoint { pos: proj.to_latlon(p), surface, width }
+        })
+        .collect();
+    Ok(styled)
+}
+
+/// Retrouve le revêtement et la largeur de la voie OSM la plus proche d'un point recalé.
+fn nearest_road_style(
+    proj: &Projection,
+    features: &[MapFeature],
+    p: [f32; 2],
+) -> (Option<SurfaceType>, Option<f32>) {
+    let mut best: Option<(f32, SurfaceType, f32)> = None;
+    for f in features {
+        let FeatureKind::Road { width, surface } = f.kind else { continue };
+        let pts: Vec<[f32; 2]> = f.geometry.iter().map(|g| proj.to_local(*g)).collect();
+        for w in pts.windows(2) {
+            let (_, d) = project_on_segment(p, w[0], w[1]);
+            if d < 18.0 && best.is_none_or(|b| d < b.0) {
+                best = Some((d, surface, width));
+            }
+        }
+    }
+    match best {
+        Some((_, s, w)) => (Some(s), Some(w)),
+        None => (None, None),
+    }
 }
 
 struct Edge {

@@ -155,7 +155,7 @@ fn ign_rge_alti(
                     let url = format!(
                         "{base}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap\
 &LAYERS=ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES&STYLES=&CRS=EPSG:4326\
-&BBOX={:.6},{:.6},{:.6},{:.6}&WIDTH={bw}&HEIGHT={bh}&FORMAT=image/x-bil;bits=32",
+&BBOX={:.8},{:.8},{:.8},{:.8}&WIDTH={bw}&HEIGHT={bh}&FORMAT=image/x-bil;bits=32",
                         se.lat, nw.lon, nw.lat, se.lon
                     );
                     let res = ign_bil_chunk(cfg, &url, bw, bh);
@@ -197,7 +197,112 @@ fn ign_rge_alti(
             }
         }
     }
+    // Le WMS-R IGN en `image/x-bil;bits=32` rééchantillonne au plus proche voisin, ce qui
+    // crée des marches d'escalier et des stries horizontales/verticales sur les pentes.
+    clean_ign_grid(&mut heights, nx, nz);
     Ok(TerrainGrid { min: area.min, cell, nx: nx as u32, nz: nz as u32, heights })
+}
+
+/// Supprime les marches d'escalier (plus proche voisin du WMS-R IGN) et les stries de
+/// rééchantillonnage tout en préservant les plans d'eau plats et le relief réel.
+fn clean_ign_grid(heights: &mut [f32], nx: usize, nz: usize) {
+    if nx < 3 || nz < 3 {
+        return;
+    }
+    // 1) Reconstruit des pentes continues à travers les paliers dupliqués (2 à 6 pixels identiques).
+    let mut line = vec![0.0f32; nx.max(nz)];
+    let mut anchors: Vec<(f32, f32)> = Vec::with_capacity(nx.max(nz));
+    for z in 0..nz {
+        let row = &mut heights[z * nx..(z + 1) * nx];
+        destaircase_line(row, &mut anchors);
+    }
+    for x in 0..nx {
+        for z in 0..nz {
+            line[z] = heights[z * nx + x];
+        }
+        destaircase_line(&mut line[..nz], &mut anchors);
+        for z in 0..nz {
+            heights[z * nx + x] = line[z];
+        }
+    }
+    // 2) Passe-bas gaussien séparable (4 passes [1,2,1]/4, σ ≈ 1,41 maille) pour effacer les
+    // sauts résiduels de phase (+2/+3 pixels) et les raccords de tuiles 512×512.
+    smooth_binomial(heights, nx, nz, 4);
+}
+
+fn destaircase_line(vals: &mut [f32], anchors: &mut Vec<(f32, f32)>) {
+    const FLAT_EPS: f32 = 1e-4;
+    const MAX_STAIR_RUN: usize = 6;
+    let n = vals.len();
+    if n < 3 {
+        return;
+    }
+    anchors.clear();
+    let mut i = 0;
+    while i < n {
+        let v = vals[i];
+        let mut j = i + 1;
+        while j < n && (vals[j] - v).abs() <= FLAT_EPS {
+            j += 1;
+        }
+        let len = j - i;
+        if len <= MAX_STAIR_RUN {
+            anchors.push((0.5 * (i + j - 1) as f32, v));
+        } else {
+            // Long plateau réel (lac, plaine) : reste plat à l'intérieur.
+            anchors.push((i as f32 + 1.0, v));
+            anchors.push(((j - 1) as f32 - 1.0, v));
+        }
+        i = j;
+    }
+    if anchors.len() < 2 {
+        return;
+    }
+    let mut seg = 0usize;
+    for (k, out) in vals.iter_mut().enumerate() {
+        let x = k as f32;
+        if x <= anchors[0].0 {
+            *out = anchors[0].1;
+            continue;
+        }
+        while seg + 1 < anchors.len() && x > anchors[seg + 1].0 {
+            seg += 1;
+        }
+        if seg + 1 >= anchors.len() {
+            *out = anchors[anchors.len() - 1].1;
+        } else {
+            let (x0, y0) = anchors[seg];
+            let (x1, y1) = anchors[seg + 1];
+            let t = ((x - x0) / (x1 - x0).max(1e-6)).clamp(0.0, 1.0);
+            *out = y0 + (y1 - y0) * t;
+        }
+    }
+}
+
+fn smooth_binomial(heights: &mut [f32], nx: usize, nz: usize, passes: usize) {
+    let mut tmp = vec![0.0f32; nx * nz];
+    for _ in 0..passes {
+        for z in 0..nz {
+            let row = z * nx;
+            tmp[row] = heights[row];
+            tmp[row + nx - 1] = heights[row + nx - 1];
+            for x in 1..nx - 1 {
+                tmp[row + x] =
+                    (heights[row + x - 1] + 2.0 * heights[row + x] + heights[row + x + 1]) * 0.25;
+            }
+        }
+        for x in 0..nx {
+            heights[x] = tmp[x];
+            heights[(nz - 1) * nx + x] = tmp[(nz - 1) * nx + x];
+        }
+        for z in 1..nz - 1 {
+            let row = z * nx;
+            for x in 0..nx {
+                heights[row + x] =
+                    (tmp[row - nx + x] + 2.0 * tmp[row + x] + tmp[row + nx + x]) * 0.25;
+            }
+        }
+    }
 }
 
 fn ign_bil_chunk(cfg: &Config, url: &str, bw: usize, bh: usize) -> Result<Vec<f32>, GeoError> {
@@ -680,5 +785,39 @@ mod tests {
         let decoded = decode_bil_f32(&bytes, 2, 2).unwrap();
         assert_eq!(decoded, samples);
         assert!(decode_bil_f32(&bytes[..12], 2, 2).is_err());
+    }
+
+    #[test]
+    fn ign_cleaning_removes_nearest_neighbor_staircase_and_keeps_lakes_flat() {
+        // Pente constante échantillonnée sur une grille 5 m puis relue au plus proche voisin à 2,1 m.
+        let (nx, nz) = (48, 48);
+        let cell = 2.1f32;
+        let mut heights = vec![0.0f32; nx * nz];
+        for z in 0..nz {
+            for x in 0..nx {
+                let sx = ((x as f32 * cell) / 5.0).round() * 5.0;
+                let sz = ((z as f32 * cell) / 5.0).round() * 5.0;
+                heights[z * nx + x] = 300.0 + 0.25 * sx + 0.35 * sz;
+            }
+        }
+        clean_ign_grid(&mut heights, nx, nz);
+        let expected_dx = 0.25 * cell;
+        let expected_dz = 0.35 * cell;
+        for z in 6..nz - 6 {
+            for x in 6..nx - 6 {
+                let dx = (heights[z * nx + x + 1] - heights[z * nx + x - 1]) * 0.5;
+                let dz = (heights[(z + 1) * nx + x] - heights[(z - 1) * nx + x]) * 0.5;
+                assert!((dx - expected_dx).abs() < 0.06, "strie X à ({x},{z}) : {dx} vs {expected_dx}");
+                assert!((dz - expected_dz).abs() < 0.06, "strie Z à ({x},{z}) : {dz} vs {expected_dz}");
+            }
+        }
+        // Un lac plat de 20×20 cellules reste parfaitement plat en son centre.
+        let mut lake = vec![250.0f32; 24 * 24];
+        clean_ign_grid(&mut lake, 24, 24);
+        for z in 4..20 {
+            for x in 4..20 {
+                assert!((lake[z * 24 + x] - 250.0).abs() < 1e-4);
+            }
+        }
     }
 }

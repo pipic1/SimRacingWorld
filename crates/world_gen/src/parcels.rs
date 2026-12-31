@@ -303,10 +303,10 @@ pub fn ashes(barriers: &mut Barriers, run: &[Post], seed: u64, along_wall: bool)
                 _ => "hawthorn",
             };
             let end = smoothstep(0.0, 6.0, i.min(n - 1 - i) as f32);
-            put(model, side, lerp(0.72, 1.0, end) * (0.82 + 0.34 * r(3)), r(4));
+            put(model, side, lerp(0.68, 0.95, end) * (0.76 + 0.30 * r(3)), r(4));
             // Par bouquets, puis de longs bouts de haie nue.
             let grove = noise(seed ^ 0xBB, w[0].p, 70.0, 2, 1.0);
-            wait = lerp(24.0, 4.5, smoothstep(-0.35, 0.35, grove)) * (0.6 + 0.8 * r(5));
+            wait = lerp(34.0, 11.0, smoothstep(-0.35, 0.35, grove)) * (0.7 + 0.8 * r(5));
         }
         if along_wall && r(6) < 0.22 {
             let model = ["bush_a", "bush_b", "bush_c"][(r(7) * 3.0) as usize % 3];

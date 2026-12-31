@@ -5,7 +5,7 @@
 use crate::Quality;
 use crate::camera::{CameraKind, CameraRig, GameCamera};
 use crate::exposure::Shade;
-use crate::stage::{Stage, Tick};
+use crate::stage::{Frozen, Stage, Tick};
 use bevy::asset::embedded_asset;
 use bevy::camera::{CameraOutputMode, Exposure, Hdr, RenderTarget, Viewport};
 use bevy::core_pipeline::Skybox;
@@ -123,7 +123,8 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) -> Around {
         Projection::Perspective(PerspectiveProjection {
             fov: std::f32::consts::FRAC_PI_2,
             near: BLIND,
-            far: 150_000.0,
+            // Le décor reflété sur la peinture se lit dans les 900 m (le Skybox reste à l'infini).
+            far: 900.0,
             ..default()
         }),
     ));
@@ -132,12 +133,14 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) -> Around {
 
 /// Tourne la caméra d'un quart à chaque image. En vue pilote elle s'efface une image sur deux
 /// devant le rétroviseur.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn look_around(
     mut commands: Commands,
     stage: Res<Stage>,
     rig: Res<CameraRig>,
     quality: Res<Quality>,
+    frozen: Res<Frozen>,
+    intro: Res<crate::intro::Intro>,
     watcher: Option<Single<(Entity, &mut Watcher, &mut Camera, &mut Transform)>>,
     main: Single<
         (&Skybox, &EnvironmentMapLight, &Exposure, &DistanceFog),
@@ -151,7 +154,13 @@ fn look_around(
         let (sky, ambient, exposure, fog) = main.into_inner();
         commands.entity(entity).insert((sky.clone(), ambient.clone(), *exposure, fog.clone()));
     }
-    let rest = *quality < Quality::High || rig.kind() == CameraKind::Cockpit;
+    // En pare-chocs (carrosserie invisible) ou pendant l'overview haute altitude, pas de capture.
+    if intro.is_blocking() || rig.kind() == CameraKind::Bumper {
+        camera.is_active = false;
+        return;
+    }
+    // En High, 1 face toutes les 2 images divise par deux le coût GPU des reflets (sauf capture).
+    let rest = !frozen.0 && (*quality < Quality::Ultra || rig.kind() == CameraKind::Cockpit);
     let ready = *quality != Quality::Low && state.wait == 0;
     state.wait = if ready && rest { 1 } else { 0 };
     camera.is_active = ready;

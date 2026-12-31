@@ -19,7 +19,7 @@ const MAX_TREES: usize = 60_000;
 const MAX_TUFTS: f32 = 200_000.0;
 const MAX_STONES: f32 = 90_000.0;
 const MAX_CLUMPS: f32 = 90_000.0;
-const CELL: f32 = CHUNK_SIZE / 26.0;
+const CELL: f32 = CHUNK_SIZE / 22.0;
 /// Distance à la spéciale au-delà de laquelle le décor n'a plus de collision.
 const COLLIDER_REACH: f32 = 120.0;
 
@@ -217,21 +217,33 @@ fn scatter(
         let timber = smoothstep(limit + 40.0, limit - 200.0, g.height);
         let scrub = smoothstep(limit + 260.0, limit, g.height);
         let seen = cover.seen(p);
-        let dense = 0.62 + 0.34 * biome.forest_density;
+        let has_osm_forests = !cover.forests.is_empty();
+        let dense = 0.50 + 0.34 * biome.forest_density;
         let chance = match forest {
-            // Clairière ou coupe visible dans un bois de la carte.
+            // Clairière, coupe ou lisière dégagée visible sur la photo dans un bois OSM.
             Some(_) if seen.is_some_and(|s| s.straw > 0.5) => 0.0,
-            Some(_) => dense,
+            Some(_) => match seen {
+                Some(s) => dense * smoothstep(0.22, 0.52, s.wood),
+                None => dense,
+            },
             None if seen.is_some() => {
-                let sparse = 0.004 * biome.forest_density * timber;
-                (dense * cover.woods(&climate, p, g.height, slope, CELL)).max(sparse)
+                // Photo satellite présente : on ne plante que là où le couvert arboré est vu.
+                let quiet = meadows.iter().any(|m| m.near(p, 0.0) && m.sdf(p) < 0.0);
+                let sat = cover.woods(&climate, p, g.height, slope, CELL);
+                if quiet { dense * sat * 0.5 } else { dense * sat }
             }
             None if biome.forest_density <= 0.0 => 0.0,
             None => {
-                let core = climate.forest(p, g.height, slope, CELL) * 0.68;
-                let sparse = 0.012 * biome.forest_density * timber;
                 let quiet = meadows.iter().any(|m| m.near(p, 0.0) && m.sdf(p) < 0.0);
-                if quiet { sparse * 0.3 } else { core.max(sparse) }
+                let sparse = 0.008 * biome.forest_density * timber;
+                if quiet {
+                    sparse * 0.25
+                } else if has_osm_forests {
+                    // OSM cartographie déjà les bois : ne pas inventer de forêts procédurales ailleurs.
+                    (climate.forest(p, g.height, slope, CELL) * 0.14).max(sparse * 0.5)
+                } else {
+                    (climate.forest(p, g.height, slope, CELL) * 0.56).max(sparse)
+                }
             }
         };
         let in_residential = residential.iter().any(|m| m.near(p, 0.0) && m.sdf(p) < 0.0);
@@ -241,11 +253,13 @@ fn scatter(
         } else {
             chance
         };
-        let undergrowth = 0.22
+        // Avec photo ou forêts OSM, ne pas inventer de buissons/jeunes arbres hors zones boisées.
+        let open_factor = if seen.is_some() || has_osm_forests { 0.0 } else { 0.08 };
+        let undergrowth = 0.14
             * biome.undergrowth_density
-            * if chance > 0.2 { 1.0 } else { 0.12 }
+            * if chance > 0.18 { 1.0 } else { open_factor }
             * scrub
-            * if in_residential { 0.12 } else { 1.0 };
+            * if in_residential { 0.10 } else { 1.0 };
         let draw = r.unit();
         if draw > chance + undergrowth {
             continue;
@@ -341,7 +355,7 @@ fn scatter(
         } else if gap < 8.0 && r.unit() < 0.55 {
             // Lisière de la route : jeunes sujets sous les grands arbres.
             young
-        } else if broad && r.unit() < 0.12 {
+        } else if broad && r.unit() < 0.16 {
             // Les houppiers larges réclament plus de place.
             continue;
         } else {
@@ -364,7 +378,7 @@ fn scatter(
             draw: r.unit(),
         });
     }
-    understory(site, cover, &climate, &line, min, &mut out);
+    understory(site, cover, &forests, &climate, &line, min, &mut out);
     out
 }
 
@@ -373,12 +387,13 @@ fn scatter(
 fn understory(
     site: &Site,
     cover: &LandCover,
+    forests: &[(&Polygon, LeafKind)],
     climate: &Climate,
     line: &[V2],
     min: V2,
     out: &mut Vec<Candidate>,
 ) {
-    const STEP: f32 = 3.2;
+    const STEP: f32 = 3.8;
     const REACH: f32 = 115.0;
     let biome = &site.relief.project.biome;
     let seed = site.relief.project.seed;
@@ -418,49 +433,63 @@ fn understory(
         }
         let up = g.normal[1].max(0.05);
         let slope = [-g.normal[0] / up, -g.normal[2] / up];
-        let wood = if inside(&cover.forests) {
-            1.0
-        } else {
-            cover.woods(climate, p, g.height, slope, STEP)
+        let forest_leaf = forests
+            .iter()
+            .filter(|(f, _)| f.near(p, 0.0) && f.sdf(p) < 0.0)
+            .map(|(_, l)| *l)
+            .min_by_key(|leaf| *leaf == LeafKind::Mixed);
+        let seen = cover.seen(p);
+        let wood = match forest_leaf {
+            Some(_) => seen.map_or(1.0, |s| smoothstep(0.22, 0.52, s.wood)),
+            None => cover.woods(climate, p, g.height, slope, STEP),
         };
         // Beaucoup de petits blocs, quelques gros.
         let block = 0.35 + 1.5 * size.powi(3);
         let low = g.height < 1500.0;
         let rubble = fbm(seed ^ 0x3B0C, p[0] / 13.0, p[1] / 13.0, 0, 2);
         let (model, scale) = if wood > 0.5 {
-            if what > 0.62 * biome.undergrowth_density + 0.06 {
+            let cap = 0.28 * biome.undergrowth_density + 0.03;
+            if what > cap {
                 continue;
             }
             let edge = smoothstep(16.0, 4.0, gap);
-            match keep_share(what, 0.62 * biome.undergrowth_density + 0.06) {
-                v if low && v < 0.10 + 0.10 * edge => ("hawthorn", 0.55 + 0.5 * size),
-                v if low && v < 0.24 + 0.12 * edge => ("hazel", 0.5 + 0.55 * size),
-                v if v < 0.42 => ("spruce_young", 0.35 + 0.9 * size),
-                v if v < 0.56 => ("beech_young", 0.4 + 0.8 * size),
-                v if v < 0.66 => ("bush_a", 0.5 + 0.6 * size),
-                v if v < 0.76 => ("bush_c", 0.5 + 0.6 * size),
+            let needle = forest_leaf == Some(LeafKind::Needleleaved);
+            let broad = forest_leaf == Some(LeafKind::Broadleaved);
+            match keep_share(what, cap) {
+                v if !needle && low && v < 0.08 + 0.08 * edge => ("hawthorn", 0.55 + 0.5 * size),
+                v if !needle && low && v < 0.16 + 0.08 * edge => ("hazel", 0.5 + 0.55 * size),
+                v if !broad && v < 0.30 => ("spruce_young", 0.35 + 0.9 * size),
+                v if !needle && v < 0.40 => ("beech_young", 0.4 + 0.8 * size),
+                v if v < 0.58 => ("bush_a", 0.5 + 0.6 * size),
+                v if v < 0.74 => ("bush_c", 0.5 + 0.6 * size),
                 // Blocs moussus : par amas aussi, jamais isolés.
-                v if v < 0.93 && rubble < 0.12 => continue,
-                v if v < 0.93 => (ROCK, block),
+                v if v < 0.92 && rubble < 0.12 => continue,
+                v if v < 0.92 => (ROCK, block),
                 v if v < 0.95 => ("stump", 0.8 + 0.5 * size),
                 v if v < 0.975 => ("log_a", 0.8 + 0.5 * size),
                 _ => ("log_b", 0.8 + 0.5 * size),
             }
         } else {
-            // Buissons, groupés par taches ; la pierre n'affleure qu'en amas, sur la lande.
+            // Hors bois : si photo satellite, pré OSM ou forêts OSM présents, ne pas inventer de
+            // bosquets ou d'arbres dans les prairies dégagées.
             let patch = fbm(seed ^ 0x57E, p[0] / 26.0, p[1] / 26.0, 0, 2);
             let scrub = fbm(seed ^ 0x5C2B, p[0] / 34.0, p[1] / 34.0, 0, 2);
             let stones = 0.16 * smoothstep(0.30, 0.42, patch);
-            let bushes = biome.undergrowth_density
-                * (0.30 * smoothstep(0.02, 0.34, scrub) + 0.022)
-                * smoothstep(climate.timber_line() + 250.0, climate.timber_line(), g.height);
+            let invent_bushes = seen.is_none()
+                && cover.forests.is_empty()
+                && !inside(&cover.meadows);
+            let bushes = if invent_bushes {
+                biome.undergrowth_density
+                    * (0.18 * smoothstep(0.08, 0.38, scrub) + 0.012)
+                    * smoothstep(climate.timber_line() + 250.0, climate.timber_line(), g.height)
+            } else {
+                0.0
+            };
             match what {
                 v if v < stones => (ROCK, 0.8 * block),
                 v if v < stones + bushes => match (v - stones) / bushes {
-                    v if low && v < 0.22 => ("hawthorn", 0.35 + 0.45 * size),
-                    v if low && v < 0.36 => ("hazel", 0.35 + 0.4 * size),
-                    v if v < 0.62 => ("bush_a", 0.45 + 0.7 * size),
-                    v if v < 0.84 => ("bush_b", 0.5 + 0.7 * size),
+                    v if v < 0.42 => ("bush_a", 0.45 + 0.7 * size),
+                    v if v < 0.78 => ("bush_b", 0.5 + 0.7 * size),
                     _ => ("bush_c", 0.4 + 0.5 * size),
                 },
                 _ => continue,
@@ -681,8 +710,12 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
             let count = (tufts + rng.unit()) as usize;
             let bank = node.at(sec, side * (node.half + 9.0));
             let at = [bank[0], bank[2]];
-            let woody = cover.forests.iter().any(|f| f.near(at, 0.0) && f.sdf(at) < 0.0)
-                || cover.woods(&climate, at, bank[1], [0.0; 2], 8.0) > 0.4;
+            let in_forest = cover.forests.iter().any(|f| f.near(at, 0.0) && f.sdf(at) < 0.0);
+            let woody = if in_forest {
+                cover.seen(at).is_none_or(|s| s.wood > 0.28)
+            } else {
+                cover.woods(&climate, at, bank[1], [0.0; 2], 8.0) > 0.4
+            };
             for _ in 0..count {
                 let o = 0.35 + 11.0 * rng.unit().powi(2);
                 // Herbe rase au bord, hautes herbes et fougères en retrait.
@@ -717,7 +750,14 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 }
             }
             // Broussailles : le talus se referme derrière les hautes herbes.
-            if rng.unit() < lush * if woody { 0.16 } else { 0.05 } {
+            let bush_rate = if woody {
+                0.14
+            } else if cover.seen(at).is_some() {
+                0.0
+            } else {
+                0.03
+            };
+            if rng.unit() < lush * bush_rate {
                 let (l, yaw) = (node.half + rng.range(3.2, 9.0), rng.range(0.0, TAU));
                 let model = ["bush_b", "bush_a", "bush_c"][(rng.unit() * 3.0) as usize];
                 put(model, l, 0.0, yaw, rng.range(0.55, 1.15), 0.7);

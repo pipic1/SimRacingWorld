@@ -17,15 +17,21 @@ pub const MARGIN_M: f32 = 500.0;
 pub const MAX_AREA_KM2: f32 = 400.0;
 const TREE_ROW_SPACING_M: f32 = 8.0;
 
+/// Classes `highway` importées : routes, circuits (`raceway`), pistes (`track`)
+/// et chemins de randonnée (`path`, `bridleway`, `footway`).
+const HIGHWAY_REGEX: &str = "^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassified|residential|living_street|service|raceway|track|path|bridleway|footway|road)$";
+
 /// Requête pour l'emprise `area` (repère local de `origin`).
 pub fn build_query(origin: LatLon, area: &Rect) -> String {
     let proj = Projection::new(origin);
     let (nw, se) = (proj.to_latlon(area.min), proj.to_latlon(area.max));
     format!(
         "[out:json][timeout:90][maxsize:134217728][bbox:{:.5},{:.5},{:.5},{:.5}];(\
-way[\"highway\"~\"^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassified|residential|living_street|service|track|road)$\"][\"area\"!=\"yes\"];\
+way[\"highway\"~\"{HIGHWAY_REGEX}\"][\"area\"!=\"yes\"][\"footway\"!~\"^(sidewalk|crossing)$\"][\"indoor\"!=\"yes\"];\
 way[\"building\"];\
+way[\"building:part\"];\
 relation[\"type\"=\"multipolygon\"][\"building\"];\
+relation[\"type\"=\"multipolygon\"][\"building:part\"];\
 way[\"barrier\"~\"^(hedge|wall|dry_stone_wall|retaining_wall|fence)$\"];\
 way[\"landuse\"~\"^(forest|farmland|orchard|vineyard|meadow|grass|reservoir|residential|commercial|industrial|retail)$\"];\
 relation[\"type\"=\"multipolygon\"][\"landuse\"~\"^(forest|farmland|orchard|vineyard|meadow|grass|reservoir|residential|commercial|industrial|retail)$\"];\
@@ -41,6 +47,242 @@ way[\"waterway\"~\"^(river|stream|canal|ditch|drain|riverbank)$\"];\
 );out geom qt;",
         se.lat, nw.lon, nw.lat, se.lon
     )
+}
+
+/// Circuit automobile/rallycross/karting extrait d'OpenStreetMap (`highway=raceway`).
+#[derive(Debug, Clone)]
+pub struct OsmCircuit {
+    pub name: String,
+    pub points: Vec<LatLon>,
+    pub width: f32,
+    pub surface: SurfaceType,
+    pub length_m: f32,
+    pub closed: bool,
+}
+
+/// Télécharge uniquement le graphe routier/pistes/circuits/chemins autour de `waypoints`
+/// pour permettre le recalage avant même le téléchargement complet du décor 3D.
+pub fn fetch_routable_ways(cfg: &Config, waypoints: &[LatLon]) -> Result<Vec<MapFeature>, GeoError> {
+    if waypoints.is_empty() {
+        return Ok(Vec::new());
+    }
+    let origin = waypoints[0];
+    let proj = Projection::new(origin);
+    let mut min = [f32::MAX; 2];
+    let mut max = [f32::MIN; 2];
+    for p in waypoints {
+        let q = proj.to_local(*p);
+        for k in 0..2 {
+            min[k] = min[k].min(q[k]);
+            max[k] = max[k].max(q[k]);
+        }
+    }
+    let span = (max[0] - min[0]).hypot(max[1] - min[1]);
+    let margin = (0.25 * span).clamp(350.0, 1500.0);
+    let area = Rect {
+        min: [min[0] - margin, min[1] - margin],
+        max: [max[0] + margin, max[1] + margin],
+    };
+    if area.area_km2() > MAX_AREA_KM2 {
+        return Err(GeoError::AreaTooLarge(area.area_km2(), MAX_AREA_KM2));
+    }
+    let (nw, se) = (proj.to_latlon(area.min), proj.to_latlon(area.max));
+    let query = format!(
+        "[out:json][timeout:30][maxsize:33554432][bbox:{:.5},{:.5},{:.5},{:.5}];(\
+way[\"highway\"~\"{HIGHWAY_REGEX}\"][\"area\"!=\"yes\"][\"footway\"!~\"^(sidewalk|crossing)$\"][\"indoor\"!=\"yes\"];\
+);out geom qt;",
+        se.lat, nw.lon, nw.lat, se.lon
+    );
+    let entry = cache::Entry {
+        category: "overpass_ways",
+        key: &query,
+        ttl: cache::DAY * 7,
+        check: check_reply,
+    };
+    let form = format!("data={}", percent_encode(&query));
+    let bytes = cache::get_or_fetch(cfg, entry, || {
+        http::with_retries(cfg, &cfg.endpoints.overpass, 2, |url| {
+            let reply = http::post(cfg, url, "application/x-www-form-urlencoded", &form, 35)?;
+            check_reply(&reply)?;
+            Ok(reply)
+        })
+    })?;
+    let mut temp = TrackProject::new("route", origin);
+    temp.points = waypoints.iter().map(|p| track_core::SplinePoint::new(*p)).collect();
+    parse(&bytes, &temp, &area)
+}
+
+/// Recherche les circuits OSM (`highway=raceway`) autour de `center` dans un rayon `radius_m`.
+pub fn fetch_circuits(
+    cfg: &Config,
+    center: LatLon,
+    radius_m: f32,
+) -> Result<Vec<OsmCircuit>, GeoError> {
+    if !center.is_valid() {
+        return Err(GeoError::Invalid("position invalide"));
+    }
+    let r = radius_m.clamp(300.0, 12_000.0).round() as u32;
+    let query = format!(
+        "[out:json][timeout:30][maxsize:16777216];(\
+way(around:{r},{:.5},{:.5})[\"highway\"=\"raceway\"][\"area\"!=\"yes\"];\
+);out geom qt;",
+        center.lat, center.lon
+    );
+    let entry = cache::Entry {
+        category: "overpass_circuits",
+        key: &query,
+        ttl: cache::DAY * 7,
+        check: check_reply,
+    };
+    let form = format!("data={}", percent_encode(&query));
+    let bytes = cache::get_or_fetch(cfg, entry, || {
+        http::with_retries(cfg, &cfg.endpoints.overpass, 2, |url| {
+            let reply = http::post(cfg, url, "application/x-www-form-urlencoded", &form, 35)?;
+            check_reply(&reply)?;
+            Ok(reply)
+        })
+    })?;
+    parse_circuits(&bytes, center)
+}
+
+/// Assemble les tronçons `highway=raceway` d'une réponse Overpass en circuits exploitables.
+pub fn parse_circuits(bytes: &[u8], center: LatLon) -> Result<Vec<OsmCircuit>, GeoError> {
+    let reply = read_reply(bytes)?;
+    let proj = Projection::new(center);
+    struct Seg {
+        width: f32,
+        surface: SurfaceType,
+        pts: Vec<Vertex>,
+    }
+    let mut groups: HashMap<String, Vec<Seg>> = HashMap::new();
+    for e in reply.elements.iter().filter(|e| e.kind == "way") {
+        if e.tags.get("highway").map(String::as_str) != Some("raceway") {
+            continue;
+        }
+        // Écarte les voies de stands pour ne pas brouiller la boucle principale.
+        let service = e.tags.get("service").map(String::as_str).unwrap_or("");
+        let sub = e.tags.get("raceway").map(String::as_str).unwrap_or("");
+        if matches!(service, "pit_lane" | "pitlane" | "parking_aisle")
+            || matches!(sub, "pit_lane" | "pitlane")
+        {
+            continue;
+        }
+        let pts: Vec<Vertex> = e
+            .geometry
+            .iter()
+            .flatten()
+            .map(|c| LatLon::new(c.lat, c.lon))
+            .filter(LatLon::is_valid)
+            .map(|p| Vertex::new(&proj, p))
+            .collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        let name = e
+            .tags
+            .get("name")
+            .or_else(|| e.tags.get("alt_name"))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Circuit OSM #{}", e.id));
+        let width = road_width("raceway", &e.tags);
+        let surface = road_surface("raceway", &e.tags);
+        groups.entry(name).or_default().push(Seg { width, surface, pts });
+    }
+
+    let mut circuits: Vec<(OsmCircuit, f32)> = Vec::new();
+    for (group_name, segs) in groups {
+        let width = segs.iter().map(|s| s.width).sum::<f32>() / segs.len() as f32;
+        let surface = segs[0].surface;
+        let chains = stitch_chains(segs.into_iter().map(|s| s.pts).collect());
+        let multi = chains.len() > 1;
+        for (idx, (raw, closed)) in chains.into_iter().enumerate() {
+            let mut local: Vec<[f32; 2]> = raw.iter().map(|v| v.xz).collect();
+            local.dedup_by(|a, b| geom::dist(*a, *b) < 0.25);
+            if local.len() < 3 {
+                continue;
+            }
+            let length_m: f32 = local.windows(2).map(|w| geom::dist(w[0], w[1])).sum::<f32>()
+                + if closed { geom::dist(local[local.len() - 1], local[0]) } else { 0.0 };
+            if length_m < 180.0 {
+                continue;
+            }
+            let ctrl = if closed {
+                let mut looped = local.clone();
+                looped.push(local[0]);
+                let mut c = crate::snap::control_points(&looped);
+                if c.len() > 3 && geom::dist(c[0], c[c.len() - 1]) < 5.0 {
+                    c.pop();
+                }
+                c
+            } else {
+                crate::snap::control_points(&local)
+            };
+            if ctrl.len() < 3 {
+                continue;
+            }
+            let d_center = ctrl.iter().map(|p| p[0].hypot(p[1])).fold(f32::MAX, f32::min);
+            let name = if multi { format!("{group_name} ({})", idx + 1) } else { group_name.clone() };
+            let points = ctrl.into_iter().map(|p| proj.to_latlon(p)).collect();
+            circuits.push((
+                OsmCircuit { name, points, width, surface, length_m, closed },
+                d_center,
+            ));
+        }
+    }
+    // Boucles fermées les plus longues et proches en premier (ex. grand circuit avant karting).
+    circuits.sort_by(|(a, da), (b, db)| {
+        b.closed
+            .cmp(&a.closed)
+            .then_with(|| b.length_m.total_cmp(&a.length_m))
+            .then_with(|| da.total_cmp(db))
+    });
+    Ok(circuits.into_iter().map(|(c, _)| c).collect())
+}
+
+/// Raccorde les tronçons partageant une extrémité (< 1,5 m) en boucles fermées ou lignes continues.
+fn stitch_chains(mut parts: Vec<Vec<Vertex>>) -> Vec<(Vec<Vertex>, bool)> {
+    const SNAP: f32 = 1.5;
+    let mut out = Vec::new();
+    parts.retain(|p| p.len() >= 2);
+    while let Some(mut chain) = parts.pop() {
+        loop {
+            let start = chain[0].xz;
+            let end = chain[chain.len() - 1].xz;
+            if chain.len() >= 4 && geom::dist(start, end) <= SNAP {
+                chain.pop();
+                out.push((chain, true));
+                break;
+            }
+            // Cherche un tronçon qui prolonge la fin ou le début de la chaîne.
+            if let Some(k) = parts.iter().position(|p| {
+                geom::dist(p[0].xz, end) <= SNAP || geom::dist(p[p.len() - 1].xz, end) <= SNAP
+            }) {
+                let mut next = parts.swap_remove(k);
+                if geom::dist(next[0].xz, end) > SNAP {
+                    next.reverse();
+                }
+                chain.extend(next.into_iter().skip(1));
+                continue;
+            }
+            if let Some(k) = parts.iter().position(|p| {
+                geom::dist(p[0].xz, start) <= SNAP || geom::dist(p[p.len() - 1].xz, start) <= SNAP
+            }) {
+                let mut prev = parts.swap_remove(k);
+                if geom::dist(prev[prev.len() - 1].xz, start) > SNAP {
+                    prev.reverse();
+                }
+                prev.pop();
+                prev.extend(chain);
+                chain = prev;
+                continue;
+            }
+            let closed = chain.len() >= 4 && geom::dist(start, end) <= 12.0;
+            out.push((chain, closed));
+            break;
+        }
+    }
+    out
 }
 
 /// Télécharge et convertit les éléments autour du tracé de `project`.
@@ -272,10 +514,10 @@ impl Collector<'_> {
 
     fn area(&mut self, id: i64, kind: FeatureKind, ring: Vec<Vertex>, holes: &[Vec<Vertex>]) {
         if let FeatureKind::Building { .. } = kind {
-            // Un bâtiment ne se coupe pas : gardé entier ou pas du tout.
+            // Un bâtiment ne se coupe pas : gardé entier (y compris petites annexes accolées >= 3 m²).
             let ring = geom::simplify_ring(&ring, 0.2);
             if ring.iter().all(|v| self.area.contains(v.xz))
-                && geom::signed_area(&ring).abs() >= 6.0
+                && geom::signed_area(&ring).abs() >= 3.0
             {
                 self.push(id, kind, &ring);
             }
@@ -350,12 +592,18 @@ fn classify(tags: &HashMap<String, String>) -> Option<FeatureKind> {
         return None;
     }
     if let Some(class) = tag("highway") {
+        if class == "steps"
+            || tag("indoor") == Some("yes")
+            || matches!(tag("footway"), Some("sidewalk" | "crossing"))
+        {
+            return None;
+        }
         return Some(FeatureKind::Road {
             width: road_width(class, tags),
             surface: road_surface(class, tags),
         });
     }
-    if tag("building").is_some_and(|v| v != "no") {
+    if tag("building").or_else(|| tag("building:part")).is_some_and(|v| v != "no") {
         return Some(building(tags));
     }
     match tag("barrier") {
@@ -420,13 +668,16 @@ fn road_width(class: &str, tags: &HashMap<String, String>) -> f32 {
     let lanes = || tags.get("lanes")?.parse::<f32>().ok().map(|n| n * 3.0);
     let default = match class {
         "motorway" => 10.5,
+        "raceway" => 10.0,
         "trunk" => 9.0,
         "primary" => 7.0,
         "secondary" => 6.2,
         "tertiary" => 5.6,
         "residential" | "living_street" => 5.0,
         "service" => 3.5,
-        "track" => 2.8,
+        "track" | "bridleway" => 3.0,
+        "path" => 2.8,
+        "footway" => 2.6,
         c if c.ends_with("_link") => 5.0,
         _ => 4.8,
     };
@@ -453,12 +704,13 @@ fn road_surface(class: &str, tags: &HashMap<String, String>) -> SurfaceType {
         ("track", Some("grade4")) => Dirt,
         ("track", Some("grade5")) => Grass,
         ("track", _) => Gravel,
+        ("path" | "bridleway" | "footway", _) => Dirt,
         _ => Asphalt,
     }
 }
 
 fn building(tags: &HashMap<String, String>) -> FeatureKind {
-    let class = tags.get("building").map_or("yes", String::as_str);
+    let class = tags.get("building").or_else(|| tags.get("building:part")).map_or("yes", String::as_str);
     let level_count = |k: &str| tags.get(k)?.trim().parse::<f32>().ok();
     let from_levels = level_count("building:levels")
         .map(|n| n * 3.0 + level_count("roof:levels").unwrap_or(0.0) * 2.0);
@@ -610,8 +862,8 @@ fn cap(features: Vec<MapFeature>, project: &TrackProject) -> Vec<MapFeature> {
     };
     const FAMILIES: usize = 7;
     let family = |k: &FeatureKind| match k {
-        FeatureKind::Road { .. } => (0, 4_000),
-        FeatureKind::Building { .. } => (1, 6_000),
+        FeatureKind::Road { .. } => (0, 6_000),
+        FeatureKind::Building { .. } => (1, 10_000),
         FeatureKind::Tree => (2, 15_000),
         FeatureKind::Hedge | FeatureKind::Wall { .. } | FeatureKind::Fence { .. } => (3, 4_000),
         FeatureKind::Parking | FeatureKind::Residential => (4, 2_000),
@@ -693,5 +945,80 @@ mod tests {
             classify(&map(&[("barrier", "fence"), ("fence_type", "wood")])),
             Some(FeatureKind::Wall { .. })
         ));
+    }
+
+    #[test]
+    fn classifies_raceway_trails_and_building_parts() {
+        let map = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
+        };
+        assert_eq!(
+            classify(&map(&[("highway", "raceway")])),
+            Some(FeatureKind::Road { width: 10.0, surface: SurfaceType::Asphalt })
+        );
+        assert_eq!(
+            classify(&map(&[("highway", "raceway"), ("surface", "gravel")])),
+            Some(FeatureKind::Road { width: 10.0, surface: SurfaceType::Gravel })
+        );
+        assert_eq!(
+            classify(&map(&[("highway", "path")])),
+            Some(FeatureKind::Road { width: 2.8, surface: SurfaceType::Dirt })
+        );
+        assert_eq!(
+            classify(&map(&[("highway", "bridleway")])),
+            Some(FeatureKind::Road { width: 3.0, surface: SurfaceType::Dirt })
+        );
+        assert_eq!(
+            classify(&map(&[("highway", "footway")])),
+            Some(FeatureKind::Road { width: 2.6, surface: SurfaceType::Dirt })
+        );
+        assert_eq!(classify(&map(&[("highway", "footway"), ("footway", "sidewalk")])), None);
+        assert!(matches!(
+            classify(&map(&[("building:part", "yes")])),
+            Some(FeatureKind::Building { .. })
+        ));
+    }
+
+    #[test]
+    fn stitches_raceway_ways_into_closed_circuit_excluding_pit_lane() {
+        let json = br#"{
+          "elements": [
+            {
+              "type": "way", "id": 1,
+              "tags": { "highway": "raceway", "name": "Circuit de Charade", "width": "9" },
+              "geometry": [
+                {"lat": 45.7470, "lon": 3.0380},
+                {"lat": 45.7490, "lon": 3.0410},
+                {"lat": 45.7480, "lon": 3.0440}
+              ]
+            },
+            {
+              "type": "way", "id": 2,
+              "tags": { "highway": "raceway", "name": "Circuit de Charade", "width": "9" },
+              "geometry": [
+                {"lat": 45.7480, "lon": 3.0440},
+                {"lat": 45.7450, "lon": 3.0420},
+                {"lat": 45.7470, "lon": 3.0380}
+              ]
+            },
+            {
+              "type": "way", "id": 3,
+              "tags": { "highway": "raceway", "service": "pit_lane", "name": "Circuit de Charade" },
+              "geometry": [
+                {"lat": 45.7471, "lon": 3.0382},
+                {"lat": 45.7485, "lon": 3.0402}
+              ]
+            }
+          ]
+        }"#;
+        let circuits = parse_circuits(json, LatLon::new(45.747, 3.040)).unwrap();
+        assert_eq!(circuits.len(), 1);
+        let c = &circuits[0];
+        assert_eq!(c.name, "Circuit de Charade");
+        assert!(c.closed);
+        assert_eq!(c.width, 9.0);
+        assert_eq!(c.surface, SurfaceType::Asphalt);
+        assert!(c.length_m > 900.0);
+        assert!(c.points.len() >= 4);
     }
 }

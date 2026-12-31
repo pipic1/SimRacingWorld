@@ -94,10 +94,12 @@ fn read(colors: &[V3], width: usize, cell: f32) -> Vec<[f32; 4]> {
             let (l, wide) = (n[0].max(1e-4), a[0].max(1e-4));
             let red = n[2] / l;
             let grain = (a[1] - a[0] * a[0]).max(0.0).sqrt() / wide;
-            let dark = smoothstep(0.68, 0.45, l / open);
+            let dark = smoothstep(0.48, 0.26, l / open);
             // Dans un bois, les cimes éclairées restent entourées d'ombres.
-            let mass = smoothstep(0.75, 0.5, wide / open) * smoothstep(0.12, 0.25, grain);
-            let wood = (dark.max(mass) - 2.0 * red.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let mass = smoothstep(0.62, 0.38, wide / open) * smoothstep(0.16, 0.30, grain);
+            // Un houppier reste plus vert que rouge : écarte sols bruns, asphalte et ombres neutres.
+            let green = smoothstep(-0.04, 0.06, -red);
+            let wood = (dark.max(mass) * green).clamp(0.0, 1.0);
             // Paille et terre sont jaunes ; une carrière ou un toit tire sur le mauve.
             let yellow = smoothstep(0.07, 0.15, (tones[k][1] - tones[k][2]) / wide);
             // Moyenne élargie : la compression de la photo mite les teintes par blocs.

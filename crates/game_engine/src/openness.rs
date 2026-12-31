@@ -129,7 +129,10 @@ pub fn bake(world: &World, bounced: bool) -> Openness {
         });
     }
 
-    let data: Vec<u8> = map.open.iter().map(|v| (v.max(0.22) * 255.0).round() as u8).collect();
+    // Avec les volumes d'irradiance actifs (`bounced`), l'ombre de voûte est déjà calculée :
+    // on garde un plancher plus haut pour ne pas cumuler deux assombrissements sous les arbres.
+    let floor = if bounced { 0.48 } else { 0.24 };
+    let data: Vec<u8> = map.open.iter().map(|v| (v.max(floor) * 255.0).round() as u8).collect();
     // Sous-échantillonnage ≤ 128×128 pour les requêtes audio O(1) (≤ 16 KiB).
     let ds = UVec2::new(size.x.min(128), size.y.min(128));
     let mut samples = Vec::with_capacity((ds.x * ds.y) as usize);

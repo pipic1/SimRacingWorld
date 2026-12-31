@@ -2961,7 +2961,6 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "clap",
- "epaint_default_fonts",
  "glam",
  "half",
  "libloading",

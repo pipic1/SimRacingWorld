@@ -135,9 +135,15 @@ fn content(ui: &mut Ui, dialog: Dialog, ed: &mut Editor, out: &mut Vec<Command>)
             title(ui, "Nouveau projet");
             field(ui, "Nom", &mut name);
             field(ui, "Latitude, longitude", &mut place);
-            if ui.button(format!("{}  Centre de la carte", icon::CROSSHAIR)).clicked() {
-                place = coordinates(ed);
-            }
+            ui.horizontal(|ui| {
+                if ui.button(format!("{}  Centre de la carte", icon::CROSSHAIR)).clicked() {
+                    place = coordinates(ed);
+                }
+                if ui.button(format!("{}  Circuit de Charade", icon::MAP_PIN)).clicked() {
+                    name = "Circuit de Charade".into();
+                    place = format!("{:.4}, {:.4}", CHARADE.lat, CHARADE.lon);
+                }
+            });
             let origin = parse_place(&place);
             if origin.is_none() {
                 let p = Palette::current(ui);

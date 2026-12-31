@@ -204,15 +204,17 @@ fn credits(project: &TrackProject) -> String {
     parts.join(" · ")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drive(
     time: Res<Time<Fixed>>,
     auto: Res<AutoDrive>,
     frozen: Res<Frozen>,
     paused: Res<Paused>,
+    intro: Res<crate::intro::Intro>,
     mut driver: ResMut<Driver>,
     mut stage: ResMut<Stage>,
 ) {
-    if frozen.0 || paused.0 {
+    if frozen.0 || paused.0 || intro.is_blocking() {
         return;
     }
     if std::mem::take(&mut driver.reset) {

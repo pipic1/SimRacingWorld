@@ -144,9 +144,13 @@ fn global_keys(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     paused: Res<Paused>,
+    intro: Res<crate::intro::Intro>,
     mut settings: ResMut<Settings>,
     mut driver: ResMut<Driver>,
 ) {
+    if intro.is_blocking() {
+        return;
+    }
     // `BrowserBack` est le bouton Retour d'Android.
     if keys.any_just_pressed([KeyCode::Escape, KeyCode::BrowserBack])
         || pads.iter().any(|p| p.just_pressed(GamepadButton::Start))

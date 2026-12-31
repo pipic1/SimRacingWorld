@@ -49,6 +49,9 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let root = mesh_functions::get_world_from_local(in.instance_index)[3].xz;
     color = vec4(color.rgb * mix(vec3(1.0), plant_tint(root), params.wind.z), color.a);
 }
+    // Volume naturel du houppier même par ciel couvert : dessous plus frais/ombreux, cime ouverte.
+    let crown_depth = mix(0.70, 1.04, smoothstep(-0.65, 0.75, pbr.world_normal.y));
+    pbr.diffuse_occlusion *= crown_depth;
     pbr.material.base_color = color;
 
     var out: FragmentOutput;
@@ -59,7 +62,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         let sun = &lights.directional_lights[0];
         let against = pow(max(dot(-pbr.V, (*sun).direction_to_light.xyz), 0.0), 3.0);
         if (against > 0.01) {
-            var lit = 1.0;
+            var lit = 0.55;
             if ((pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u) {
                 let view_z = dot(vec4<f32>(
                     view.view_from_world[0].z,
@@ -67,11 +70,14 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
                     view.view_from_world[2].z,
                     view.view_from_world[3].z,
                 ), in.world_position);
-                lit = shadows::fetch_directional_shadow(
-                    0u, in.world_position, pbr.world_normal, view_z, in.position.xy);
+                // Au-delà de 75 m, évite un second lookup PCF de shadow map sur chaque feuille.
+                if (view_z > -75.0) {
+                    lit = shadows::fetch_directional_shadow(
+                        0u, in.world_position, pbr.world_normal, view_z, in.position.xy);
+                }
             }
-            // La face vue est à l'ombre de son propre houppier : un peu de jour y filtre.
-            let through = against * mix(0.2, 1.0, lit) * params.glow.w;
+            // La face vue est à l'ombre de son propre houppier : faible diffusion sans lueur jaune plate.
+            let through = against * mix(0.04, 1.0, lit) * params.glow.w;
             let gain = (*sun).color.rgb * view.exposure * params.glow.rgb;
             out.color = vec4(out.color.rgb + color.rgb * gain * through, out.color.a);
         }

@@ -85,7 +85,6 @@ impl Plugin for ScenePlugin {
             .init_resource::<GroundTextures>()
             .init_resource::<Flora>()
             .init_resource::<Settling>()
-            .init_resource::<crate::srwchunk::UploadBudget>()
             .add_systems(Startup, spawn_sun)
             .add_systems(PreUpdate, receive)
             .add_systems(Update, refresh_flora.in_set(Tick::Show));
@@ -147,6 +146,7 @@ fn receive(
     mut notice: ResMut<Notice>,
     mut materials: ResMut<Materials>,
     mut flora: ResMut<Flora>,
+    mut intro: ResMut<crate::intro::Intro>,
     stage: Option<Res<Stage>>,
     roots: Query<Entity, With<WorldRoot>>,
     mut sun: Single<(&mut DirectionalLight, &mut Transform, Entity), With<Sun>>,
@@ -240,13 +240,14 @@ fn receive(
     {
         stone.extension.params = rock::params(&project.biome);
     }
+    let has_satellite = aerial.is_some();
     if let Some(arrays) = &soil_textures.0 {
         let photo = aerial.map(|a| (images.add(a.albedo), a.min, a.size));
         let material =
             soils.add(ground::material(arrays, photo, open_sky, *quality > Quality::Low));
         for (mesh, aabb, origin) in ground {
             // Le relief est lisse à l'échelle des ombres portées : l'y inscrire doublerait
-            // le coût des cascades pour de l'acné sur les pentes rasantes.
+            // le coût des cascades pour de l'acné sur les pentes rasantes (réservé à Ultra).
             let mut ground_entity = commands.spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(material.clone()),
@@ -254,8 +255,7 @@ fn receive(
                 aabb,
                 ChildOf(root),
             ));
-            // En qualité haute, les talus portent leurs ombres par soleil rasant.
-            if *quality < Quality::High {
+            if *quality < Quality::Ultra {
                 ground_entity.insert(NotShadowCaster);
             }
         }
@@ -361,7 +361,9 @@ fn receive(
                     // Les plantes modelées gardent vent et teinte propre jusqu'à la fusion.
                     let own = matches!(id, Coat::Plant(..));
                     let skin = if k == 0 || own { near_skin.clone() } else { far_skin.clone() };
-                    let no_shadow = shadowless(id) || (k > 0 && id.is_foliage());
+                    let no_shadow = !model.cast_shadow
+                        || shadowless(id)
+                        || (k > 0 && id.is_foliage());
                     parts.push((skin, no_shadow, (Mesh3d(meshes.add(mesh)), aabb, range.clone())));
                 }
             }
@@ -370,7 +372,7 @@ fn receive(
         .collect();
     flora.cells = cells
         .into_iter()
-        .map(|Cell { center, near, far, merged, instances }| {
+        .map(|Cell { center, near, far, merged, instances, cast_shadow }| {
             let at = Transform::from_translation(center);
             let parent = commands.spawn((at, Visibility::default(), ChildOf(root))).id();
             for (id, mesh, aabb) in merged {
@@ -385,7 +387,7 @@ fn receive(
                     ChildOf(parent),
                 ));
                 skin_of(id).1.dress(&mut entity);
-                if shadowless(id) || matches!(id, Coat::Plant(..)) {
+                if !cast_shadow || shadowless(id) || matches!(id, Coat::Plant(..)) {
                     entity.insert(NotShadowCaster);
                 }
             }
@@ -410,6 +412,8 @@ fn receive(
     let mut next = Stage::new(world, &project);
     if let Some(old) = &stage {
         next.resume(old);
+    } else {
+        intro.start_overview(&next.world, has_satellite);
     }
     commands.insert_resource(next);
 }
@@ -479,16 +483,29 @@ fn material(id: MaterialId, set: TextureSet, images: &mut Assets<Image>) -> Stan
 
 /// Remplace le maillage fusionné des cases proches par des instances partageant les
 /// maillages d'archétypes (mémoire GPU bornée), en un seul passage de recherche.
+#[allow(clippy::too_many_arguments)]
 fn refresh_flora(
     mut commands: Commands,
     camera: Single<&Transform, With<GameCamera>>,
     mut flora: ResMut<Flora>,
     mut settling: ResMut<Settling>,
     frozen: Res<Frozen>,
+    intro: Res<crate::intro::Intro>,
     mut shown: Query<&mut Visibility>,
+    mut last_eye: Local<Option<Vec3>>,
 ) {
-    let mut budget = if frozen.0 { usize::MAX } else { 1 };
     let eye = camera.translation;
+    if !frozen.0 && !settling.0 && last_eye.is_some_and(|p| eye.distance_squared(p) < 4.0) {
+        return;
+    }
+    *last_eye = Some(eye);
+    let mut budget = if frozen.0 {
+        usize::MAX
+    } else if intro.is_transition() {
+        3
+    } else {
+        1
+    };
     let Flora { models, cells, root } = flora.as_mut();
     let Some(root) = *root else { return };
     settling.0 = false;
@@ -499,13 +516,14 @@ fn refresh_flora(
             if c.instances.is_empty() {
                 continue;
             }
-            let gap = eye.distance(c.center);
+            let gap_sq = eye.distance_squared(c.center);
             // Hystérésis : une voiture à l'arrêt sur la limite ne fait pas clignoter la case.
-            let wanted = gap < c.near + if c.detail.is_some() { 12.0 } else { 0.0 };
+            let limit = c.near + if c.detail.is_some() { 12.0 } else { 0.0 };
+            let wanted = gap_sq < limit * limit;
             if wanted != c.detail.is_some() {
                 pending += 1;
-                if best.is_none_or(|(_, d)| gap < d) {
-                    best = Some((idx, gap));
+                if best.is_none_or(|(_, d)| gap_sq < d) {
+                    best = Some((idx, gap_sq));
                 }
             }
         }

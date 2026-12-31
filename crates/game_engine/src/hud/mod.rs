@@ -599,6 +599,7 @@ fn arrange(
     settings: Res<Settings>,
     paused: Res<Paused>,
     photo: Res<Photo>,
+    intro: Res<crate::intro::Intro>,
     touch: Res<TouchUi>,
     window: Single<&Window>,
     scale: Res<UiScale>,
@@ -624,7 +625,7 @@ fn arrange(
             Part::Notes => announced,
             _ => true,
         };
-        let show = stage.is_some() && level && room && !photo.active;
+        let show = stage.is_some() && level && room && !photo.active && !intro.is_blocking();
         visible.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(mut transform) = transform {
             // Entre les deux mains : à gauche des boutons de droite, un peu réduit.

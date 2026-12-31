@@ -16,14 +16,14 @@ type Section = Vec<V2>;
 
 fn trimmed_section() -> Section {
     vec![
-        [0.40, -0.25],
-        [0.44, 0.5],
-        [0.43, 1.52],
-        [0.35, 1.66],
-        [-0.35, 1.66],
-        [-0.43, 1.52],
-        [-0.44, 0.5],
-        [-0.40, -0.25],
+        [0.33, -0.22],
+        [0.37, 0.42],
+        [0.36, 1.20],
+        [0.29, 1.32],
+        [-0.29, 1.32],
+        [-0.36, 1.20],
+        [-0.37, 0.42],
+        [-0.33, -0.22],
     ]
 }
 
@@ -50,7 +50,7 @@ fn wild_section(w: f32, h: f32, lean: f32) -> Section {
 fn body(sections: &[Section], light: f32) -> MeshData {
     let mut mesh = MeshData::default();
     let n = sections.len() - 1;
-    let shade = |y: f32| [light * lerp(0.42, 1.0, smoothstep(-0.1, 1.3, y)); 3];
+    let shade = |y: f32| [light * lerp(0.42, 1.0, smoothstep(-0.1, 1.0, y)); 3];
     let x = |k: usize| lerp(-HALF, HALF, k as f32 / n as f32);
     // Longueur développée de la première section : elle vaut pour toutes, à peu de chose près.
     let mut along = vec![0.0];
@@ -129,7 +129,7 @@ fn twigs(rng: &mut Rng, sections: &[Section], t: &Twigs) -> MeshData {
         let size = rng.range(t.size[0], t.size[1]);
         let center = add([lerp(-HALF, HALF, u), y, z], scale(out, 0.03));
         let base = add(center, scale(up, -0.45 * size));
-        let light = rng.range(0.78, 1.22) * lerp(0.5, 1.0, smoothstep(0.0, 1.2, y));
+        let light = rng.range(0.78, 1.22) * lerp(0.5, 1.0, smoothstep(0.0, 0.9, y));
         let warm = rng.range(-0.08, 0.10);
         let c = [t.tint[0] * light * (1.0 + warm), t.tint[1] * light, t.tint[2] * light];
         let normal = normalize(add(out, [0.0, 0.35, 0.0]));
@@ -168,16 +168,17 @@ pub fn trimmed(seed: u64, count: usize) -> Parts {
     join(body(&sections, 1.0), leaf)
 }
 
-/// Haie de bocage : bombée, irrégulière ; les bouts ont tous la même coupe.
+/// Haie de bocage : bombée, irrégulière, hauteur champêtre (~1,0 à 1,35 m) ; les bouts ont
+/// tous la même coupe.
 pub fn wild(seed: u64, slices: usize, count: usize) -> Parts {
     let mut rng = Rng::new(seed);
-    let end = wild_section(0.74, 1.85, 0.0);
+    let end = wild_section(0.50, 1.12, 0.0);
     let mut inner = Vec::new();
     for _ in 0..5 {
         inner.push(wild_section(
-            rng.range(0.66, 0.98),
-            rng.range(1.65, 2.3),
-            rng.range(-0.16, 0.16),
+            rng.range(0.44, 0.64),
+            rng.range(0.96, 1.36),
+            rng.range(-0.10, 0.10),
         ));
     }
     let mut sections = vec![end.clone()];
@@ -186,8 +187,8 @@ pub fn wild(seed: u64, slices: usize, count: usize) -> Parts {
     sections.push(end);
     let sprigs = Twigs {
         count,
-        size: if count > 60 { [0.36, 0.68] } else { [0.60, 1.0] },
-        lift: 0.55,
+        size: if count > 60 { [0.26, 0.46] } else { [0.42, 0.70] },
+        lift: 0.44,
         tiles: &[BEECH, LOBED, BIRCH, BEECH],
         tint: [1.0, 1.16, 0.76],
     };

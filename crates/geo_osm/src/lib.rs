@@ -17,7 +17,8 @@ pub mod tiles;
 pub use area::{AreaData, Progress, Stage, download_area};
 pub use config::{Config, Endpoints, in_france_metro};
 pub use geom::Rect;
-pub use snap::snap_route;
+pub use overpass::{OsmCircuit, fetch_circuits};
+pub use snap::{SnappedPoint, snap_route, snap_route_styled};
 pub use tiles::TileSource;
 
 pub const OSM_ATTRIBUTION: &str = "© OpenStreetMap contributors (ODbL)";

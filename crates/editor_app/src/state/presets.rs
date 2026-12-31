@@ -1,6 +1,24 @@
 use track_core::{BiomeSettings, ShoulderKind, SunPreset, SurfaceType};
 
-pub const PRESETS: [(&str, BiomeSettings); 6] = [
+pub const CIRCUIT: BiomeSettings = BiomeSettings {
+    road_width: 9.5,
+    road_surface: SurfaceType::Asphalt,
+    road_wear: 0.14,
+    shoulder: ShoulderKind::Gravel,
+    shoulder_width: 2.0,
+    forest_density: 0.45,
+    broadleaf_ratio: 0.55,
+    undergrowth_density: 0.30,
+    hedge_density: 0.0,
+    wall_density: 0.0,
+    guardrails: true,
+    dryness: 0.22,
+    sun: SunPreset::Morning,
+    snow_line: 2200.0,
+    fog: 0.06,
+};
+
+pub const PRESETS: [(&str, BiomeSettings); 7] = [
     (
         "Volcans d'Auvergne",
         BiomeSettings {
@@ -121,4 +139,5 @@ pub const PRESETS: [(&str, BiomeSettings); 6] = [
             fog: 0.05,
         },
     ),
+    ("Circuit", CIRCUIT),
 ];

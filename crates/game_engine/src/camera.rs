@@ -111,6 +111,10 @@ impl CameraRig {
         self.transform
     }
 
+    pub fn fov(&self) -> f32 {
+        self.fov
+    }
+
     /// Reprend la voiture sans balayage, après une caméra libre.
     pub fn recenter(&mut self) {
         self.snap = true;
@@ -228,7 +232,7 @@ impl CameraRig {
 impl CameraRig {
     /// La vue à afficher : le regard du pilote et, en poursuite, un décentrage vers
     /// l'intérieur du virage, du roulis et des secousses.
-    fn view(&self, stage: &Stage) -> Transform {
+    pub fn view(&self, stage: &Stage) -> Transform {
         let mut view = self.transform;
         let t = self.clock * std::f32::consts::TAU;
         let jolt = vec2(
@@ -310,9 +314,9 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         };
         let grading = ColorGrading {
             global,
-            shadows: ColorGradingSection { gamma: 1.00, gain: 0.88, ..default() },
+            shadows: ColorGradingSection { gamma: 1.00, gain: 0.93, ..default() },
             midtones: ColorGradingSection { gamma: 1.02, gain: 1.00, ..default() },
-            highlights: ColorGradingSection { gamma: 1.00, gain: 1.05, ..default() },
+            highlights: ColorGradingSection { gamma: 1.00, gain: 1.04, ..default() },
         };
         camera.insert((Tonemapping::AgX, grading));
     }
@@ -365,11 +369,12 @@ fn veil(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn follow(
+pub(crate) fn follow(
     mut commands: Commands,
     time: Res<Time>,
     stage: Res<Stage>,
     photo: Res<crate::menu::Photo>,
+    intro: Res<crate::intro::Intro>,
     settings: Res<Settings>,
     quality: Res<Quality>,
     mut rig: ResMut<CameraRig>,
@@ -377,6 +382,10 @@ fn follow(
 ) {
     // Le mode photo tient la caméra.
     if photo.active {
+        return;
+    }
+    if intro.is_blocking() {
+        rig.update(0.0, &stage);
         return;
     }
     rig.update(time.delta_secs(), &stage);

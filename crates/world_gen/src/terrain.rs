@@ -57,7 +57,7 @@ impl LandCover {
     /// Part boisée hors des bois de la carte : lue sur la photo, sinon supposée par le climat.
     pub fn woods(&self, climate: &Climate, p: V2, h: f32, gradient: V2, grain: f32) -> f32 {
         match self.seen(p) {
-            Some(seen) => smoothstep(0.35, 0.55, seen.wood),
+            Some(seen) => smoothstep(0.42, 0.66, seen.wood),
             None => climate.forest(p, h, gradient, grain),
         }
     }

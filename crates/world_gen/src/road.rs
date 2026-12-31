@@ -108,8 +108,9 @@ fn grid(path: &Path, cols: &[Column]) -> Vec<Vec<V3>> {
             cols.iter()
                 .map(|c| {
                     let mut l = c.half * node.half + c.offset;
-                    // Lisière cassée : le revêtement déborde par endroits, jamais en retrait.
-                    if node.surface == SurfaceType::Asphalt
+                    // Lisière cassée sur spéciale rallye ; un circuit garde un bord net.
+                    if !path.closed
+                        && node.surface == SurfaceType::Asphalt
                         && c.offset == 0.0
                         && c.half.abs() == 1.0
                     {
@@ -195,6 +196,9 @@ impl Paving<'_> {
             })
             .collect();
         let apex_alpha = |idx: usize, node: &Node, col: usize| -> f32 {
+            if path.closed {
+                return 1.0;
+            }
             let l = cols[col].half * node.half + cols[col].offset;
             let k = curvature[idx];
             // Côté intérieur du virage : `l * k > 0`.
@@ -286,6 +290,147 @@ impl Paving<'_> {
             }
         }
         self.caps(path, &cols, &rows, bank, ground);
+        if path.closed {
+            self.circuit_kerbs(path, &curvature, bank);
+            self.start_grid(path, bank);
+        }
+    }
+
+    /// Vibreurs rouge et blanc en relief aux cordes et sorties de virage d'un circuit.
+    fn circuit_kerbs(&self, path: &Path, curvature: &[f32], bank: &mut MeshBank) {
+        let n = path.nodes.len();
+        if n < 8 {
+            return;
+        }
+        let red = [0.76, 0.045, 0.035];
+        let white = [0.90, 0.90, 0.88];
+        let tile = MaterialId::WhitePaint.tile_size();
+        for side in [-1.0f32, 1.0] {
+            let mut active = vec![false; n];
+            for (i, &k) in curvature.iter().enumerate() {
+                if path.nodes[i].surface != SurfaceType::Asphalt {
+                    continue;
+                }
+                // Corde intérieure : `side * k > 0`.
+                if side * k > 1.0 / 90.0 {
+                    for d in -2isize..=2 {
+                        active[(i as isize + d).rem_euclid(n as isize) as usize] = true;
+                    }
+                }
+                // Sortie extérieure d'un virage prononcé : `side * k < 0`, décalé en aval.
+                if -side * k > 1.0 / 50.0 {
+                    for d in 3isize..=10 {
+                        active[(i as isize + d).rem_euclid(n as isize) as usize] = true;
+                    }
+                }
+            }
+            for i in 0..n {
+                let j = path.next(i);
+                if !(active[i] && active[j]) {
+                    continue;
+                }
+                let (a, b) = (&path.nodes[i], &path.nodes[j]);
+                if a.surface != SurfaceType::Asphalt || b.surface != SurfaceType::Asphalt {
+                    continue;
+                }
+                let color = if ((a.dist / 1.8).floor() as i32).rem_euclid(2) == 0 {
+                    red
+                } else {
+                    white
+                };
+                // Profil incliné : attaque 2,5 cm au bord du bitume, crête 6,5 cm, retour au sol.
+                let profile = [(-0.08, 0.025), (0.35, 0.065), (0.82, 0.015)];
+                let pt = |node: &Node, (off, lift): (f32, f32)| {
+                    let mut p = node.at(&path.section, side * (node.half + off));
+                    p[1] += lift;
+                    p
+                };
+                for w in profile.windows(2) {
+                    let ps = [pt(a, w[0]), pt(a, w[1]), pt(b, w[1]), pt(b, w[0])];
+                    emit_painted_quad(bank, "kerb", ps, color, tile);
+                }
+            }
+        }
+    }
+
+    /// Ligne damier départ/arrivée et 8 cases de grille de départ en quinconce.
+    fn start_grid(&self, path: &Path, bank: &mut MeshBank) {
+        let n = path.nodes.len();
+        if n < 8 || path.nodes[0].surface != SurfaceType::Asphalt {
+            return;
+        }
+        let tile = MaterialId::WhitePaint.tile_size();
+        let white = [0.90, 0.90, 0.88];
+        let black = [0.04, 0.04, 0.045];
+        let lift = 0.016;
+        let sample = |dist: f32| -> (&Node, f32) {
+            let total = path.nodes.last().map_or(1.0, |node| node.dist).max(1.0);
+            let d = dist.rem_euclid(total);
+            let idx = path.nodes.partition_point(|node| node.dist < d).min(n - 1);
+            (&path.nodes[idx], d - path.nodes[idx].dist)
+        };
+        let point_at = |dist: f32, lateral: f32| -> V3 {
+            let (node, along) = sample(dist);
+            let mut p = node.at(&path.section, lateral);
+            p[0] += node.forward[0] * along;
+            p[2] += node.forward[1] * along;
+            p[1] += lift;
+            p
+        };
+        let strip = |bank: &mut MeshBank, d0: f32, d1: f32, l0: f32, l1: f32, color: V3| {
+            let ps = [
+                point_at(d0, l0),
+                point_at(d0, l1),
+                point_at(d1, l1),
+                point_at(d1, l0),
+            ];
+            emit_painted_quad(bank, "start_grid", ps, color, tile);
+        };
+
+        // Ligne damier (2 rangées × 12 carreaux) à l'abscisse 0.
+        let half = (path.nodes[0].half - 0.25).max(1.5);
+        let cols = 12usize;
+        for row in 0..2 {
+            let (d0, d1) = (row as f32 * 0.55 - 0.55, row as f32 * 0.55);
+            for col in 0..cols {
+                let l0 = -half + 2.0 * half * col as f32 / cols as f32;
+                let l1 = -half + 2.0 * half * (col + 1) as f32 / cols as f32;
+                let color = if (row + col).is_multiple_of(2) { white } else { black };
+                strip(bank, d0, d1, l0, l1, color);
+            }
+        }
+
+        // 8 emplacements de grille en quinconce derrière le départ.
+        let total = path.nodes.last().map_or(0.0, |node| node.dist);
+        if total < 80.0 || half < 2.2 {
+            return;
+        }
+        let slot_half_w = (half * 0.34).clamp(0.85, 1.35);
+        let lane_offset = (half * 0.48).clamp(1.25, half - slot_half_w - 0.25);
+        for k in 0..8 {
+            let side = if k % 2 == 0 { -1.0 } else { 1.0 };
+            let center_l = side * lane_offset;
+            let front = -(7.0 + k as f32 * 4.5);
+            let t = 0.16;
+            // Barre avant et deux retours latéraux formant la case de grille FIA.
+            strip(bank, front - t, front, center_l - slot_half_w, center_l + slot_half_w, white);
+            strip(
+                bank,
+                front - 1.35,
+                front,
+                center_l - slot_half_w,
+                center_l - slot_half_w + t,
+                white,
+            );
+            strip(
+                bank,
+                front - 1.35,
+                front,
+                center_l + slot_half_w - t,
+                center_l + slot_half_w,
+                white,
+            );
+        }
     }
 
     fn soften(
@@ -788,6 +933,30 @@ fn emit_rgba(
         n: v.map(|v| v.n),
         surface,
     }));
+}
+
+fn emit_painted_quad(
+    bank: &mut MeshBank,
+    family: &'static str,
+    ps: [V3; 4],
+    color: V3,
+    tile: f32,
+) {
+    let mut quad = ps;
+    let raw_n = cross(sub(quad[1], quad[0]), sub(quad[2], quad[0]));
+    if raw_n[1] < 0.0 {
+        quad.reverse();
+    }
+    let n = cross(sub(quad[1], quad[0]), sub(quad[2], quad[0]));
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if len < 1e-4 {
+        return;
+    }
+    let normal = [n[0] / len, n[1] / len, n[2] / len];
+    let mid = [(quad[0][0] + quad[2][0]) * 0.5, (quad[0][2] + quad[2][2]) * 0.5];
+    let mesh = bank.mesh(family, MaterialId::WhitePaint, PhysicsClass::Visual, chunk_of(mid[0], mid[1]));
+    let verts = quad.map(|p| Vertex { p, n: normal, uv: [p[0] / tile, p[2] / tile], c: color });
+    mesh.push_fan(&verts);
 }
 
 /// Cases achevées, en coordonnées locales.

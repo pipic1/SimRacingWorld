@@ -61,7 +61,10 @@ struct Map {
     sky_lux: Vec3,
 }
 
-const LEAF: Vec3 = Vec3::new(0.055, 0.085, 0.030);
+/// Couleur moyenne réfléchie et transmise par un houppier (transmission foliaire comprise).
+const CANOPY_TRANSMIT: Vec3 = Vec3::new(0.105, 0.155, 0.078);
+/// Part minimale du ciel diffus qui traverse encore les trouées d'une voûte fermée.
+const CANOPY_FLOOR: f32 = 0.20;
 
 fn soil(surface: SurfaceType) -> Vec3 {
     match surface {
@@ -156,8 +159,9 @@ impl Map {
                         let low = base + if h > 3.0 { 0.22 * h } else { 0.0 };
                         spot.leaves = [spot.leaves[0].min(low), spot.leaves[1].max(base + 0.9 * h)];
                         // Un objet plus fin qu'une case arrête d'autant moins de lumière.
+                        // Plafond modéré : une vraie voûte laisse filtrer le ciel entre les feuilles.
                         let filled = (r / CELL).min(1.0).powi(2);
-                        spot.density = (spot.density + 0.8 * filled / r.max(1.0)).min(0.9);
+                        spot.density = (spot.density + 0.48 * filled / r.max(1.0)).min(0.42);
                     } else if r > 0.5 * CELL {
                         spot.solid = spot.solid.max(base + 0.75 * h);
                         spot.paint = vec3(0.32, 0.30, 0.27);
@@ -211,11 +215,14 @@ impl Map {
             }
             if p.y > spot.leaves[0] && p.y < spot.leaves[1] {
                 let kept = (-spot.density * step).exp();
-                let lit = 0.35 * spot.sunlit.max(0.3) * self.sun_lux + 0.4 * self.sky_lux;
-                light += LEAF / PI * lit * through * (1.0 - kept);
-                through *= kept;
-                if through < 0.03 {
-                    return (light, 0.0);
+                // Les houppiers laissent passer un fond de ciel diffus par leurs trouées et
+                // transmettent une lumière verte douce vers les troncs et le sol.
+                let next_through = (through * kept).max(CANOPY_FLOOR.min(through));
+                let absorbed = (through - next_through).max(0.0);
+                if absorbed > 0.0 {
+                    let lit = 0.40 * spot.sunlit.max(0.25) * self.sun_lux + 0.85 * self.sky_lux;
+                    light += CANOPY_TRANSMIT / PI * lit * absorbed;
+                    through = next_through;
                 }
             }
             last = k;
@@ -247,7 +254,7 @@ impl Map {
         // Rebonds suivants, supposés venir du voisinage moyen.
         let mean = lit.iter().map(|l| l.1).sum::<Vec3>() / lit.len() as f32;
         for (spot, (sunlit, glow)) in self.spots.iter_mut().zip(lit) {
-            (spot.sunlit, spot.glow) = (sunlit, glow + 0.5 * spot.soil * mean);
+            (spot.sunlit, spot.glow) = (sunlit, glow + 0.72 * spot.soil * mean);
         }
     }
 

@@ -186,6 +186,7 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         items: Vec::new(),
     };
     scenery.rally_life(start_distance(&line), finish_distance(&line));
+    scenery.circuit_furniture();
     scenery.countryside(&map);
     items.append(&mut scenery.items);
 

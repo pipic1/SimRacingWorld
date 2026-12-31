@@ -49,14 +49,16 @@ pub enum Output {
     Area(Area),
     /// Prolongement du tracé de `from` à `to`.
     Route {
-        path: Vec<LatLon>,
+        path: Vec<geo_osm::SnappedPoint>,
         from: LatLon,
         to: LatLon,
     },
     Snapped {
-        path: Vec<LatLon>,
+        path: Vec<geo_osm::SnappedPoint>,
         revision: u64,
     },
+    /// Circuits OSM (`highway=raceway`) découverts autour de la vue carte.
+    Circuits(Vec<geo_osm::OsmCircuit>),
     Export {
         target: PathBuf,
         report: ExportReport,
@@ -151,9 +153,13 @@ pub fn download(
     Ok(Area { geo: GeoData { terrain, panorama, imagery, features, attributions }, warnings })
 }
 
-pub fn route(geo: &GeoData, waypoints: &[LatLon]) -> Result<Vec<LatLon>, String> {
-    geo_osm::snap_route(&platform::geo_config(), &geo.features, waypoints)
+pub fn route(geo: &GeoData, waypoints: &[LatLon]) -> Result<Vec<geo_osm::SnappedPoint>, String> {
+    geo_osm::snap_route_styled(&platform::geo_config(), &geo.features, waypoints)
         .map_err(|e| e.to_string())
+}
+
+pub fn find_circuits(center: LatLon, radius_m: f32) -> Result<Vec<geo_osm::OsmCircuit>, String> {
+    geo_osm::fetch_circuits(&platform::geo_config(), center, radius_m).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
