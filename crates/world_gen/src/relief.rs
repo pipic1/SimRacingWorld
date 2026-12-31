@@ -286,6 +286,14 @@ fn shape(path: &Path, reach: f32, margin: f32, p: V2, natural: f32, buf: &mut Bu
         let cut = 0.9 * (d - 0.6).max(0.0) + 0.02 * d * d;
         // Raccord adouci en limite de portée.
         let far = smoothstep(0.6 * reach, reach, hit.gap);
+        // Falaise : le déblai se redresse, et la roche fait une bosse derrière la crête.
+        let cliff = n.cliff[(hit.lateral > 0.0) as usize];
+        let (natural, cut) = if cliff > 0.0 {
+            let bump = 2.4 * cliff * smoothstep(0.7, 2.6, natural - y) * smoothstep(14.0, 5.0, d);
+            (natural + bump, lerp(cut, 2.7 * (d - 0.9).max(0.0), cliff))
+        } else {
+            (natural, cut)
+        };
         let y = lerp(natural.clamp(y - fill, y + cut), natural, far);
         let w = (d + 0.3).powi(-3);
         sum += y * w;

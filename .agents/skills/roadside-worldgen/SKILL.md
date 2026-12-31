@@ -34,12 +34,12 @@ description: >-
   - When `self.verges.is_some()` (Bevy engine), `Band::Line` stays `MaterialId::Asphalt` so `tarmac.wesl` renders worn height-blended lines (saving ~38 static meshes). Keep `self.verges.is_none()` emitting `WhitePaint` for Assetto Corsa export compatibility.
 
 ### 3. Vegetation Tiers, Pebbles & Props (`crates/world_gen/src/`)
-- **`models.rs`**: Grass archetypes (`grass_a..f`, `grass_dry` short dry edge tufts, `grass_wall` tall dark wall-anchoring tufts) and 3 low-poly pebble variants (`stone_a`, `stone_b`, `stone_c`).
+- **`models.rs`**: Grass archetypes (`grass_a..f`, `grass_dry` short dry edge tufts, `grass_wall` tall dark wall-anchoring tufts) and pebbles (`stone`, the lightest LODs of the single rock in `rocks.rs`).
 - **`flora.rs::verges()`**:
   - `0–20 cm` from asphalt edge (`margin = -0.1`): sparse short `grass_dry` tufts on gravel lip.
   - `20 cm–1 m`: varied `grass_a`/`b`/`d` (`scale 0.45–1.35`, full random yaw).
   - Wall/hedge base (`site.barrier(p) ∈ 0.06..0.62`): denser, taller `grass_wall`/`grass_c`/`fern`.
-  - Gravel shoulder band: 3D pebbles (`stone_a/b/c`, `scale 0.032–0.095`).
+  - Gravel shoulder band: 3D pebbles (`stone`, `scale 0.032–0.095`).
 - **`barriers.rs` & `textures.rs::metal()`**: Weathered galvanized steel W-beam guardrails (shaded vertex profile, `metallic ~ 0.82`, `roughness ~ 0.45`).
 - **`scenery.rs`**: Embankment rally tape with span UVs `[t0..t1]` and spectators behind bends.
 

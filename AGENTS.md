@@ -23,11 +23,11 @@
    - `albedo` → `Rgba8UnormSrgb` ; `orm` (AO/roughness/metallic) et `normal` → `Rgba8Unorm` linéaire. Ne pas casser cette séparation.
 5. **Shaders `.wesl`** :
    - Embarqués via `embedded_asset!`, uniformes/textures d'extension en `@group(constants::MATERIAL_BIND_GROUP) @binding(100+)`.
-   - Toujours écrire des vecteurs explicites (`vec2(...)`) dans l'arithmétique WGSL.
+   - Toujours écrire des vecteurs explicites (`vec2(...)`) dans l'arithmétique WGSL. Mots réservés à éviter comme noms : `patch`, `meta`, `smooth`… (erreur seulement à l'exécution, matière noire).
    - Sur le maillage asphalte (`road.rs` → `tarmac.wesl`), `VertexOutput.color.a` encode `1.0 - apex_cut` (débordement terre/gravier à l'intérieur des virages serrés ; `1.0` par défaut = aucun débordement).
    - Feuillages `.glb` : `leaf.rs` + `leaf*.wesl`. `plant_tint` existe en Rust et en WESL et les deux calculs doivent rester identiques, sinon la teinte saute quand une plante passe de l'instance à la case fusionnée.
    - Textures glTF : Bevy n'en fait pas les mipmaps, `vegetation.rs` les ajoute (`assets::with_mips`) puis retouche les matériaux pour qu'ils les relient.
-   - Talus (`world_gen/src/banks.rs`) : la roche se pose en masses jointives prises dans la terre, jamais en pierres isolées semées au hasard (demande explicite de l'utilisateur). Les modèles `crag_*` / `rock_*` / `stone_*` y sont remplacés à emprise égale par les scans de `assets/models/{rocks,stones}`.
+   - Talus (`world_gen/src/banks.rs`) : la roche se pose en masses jointives prises dans la terre, jamais en pierres isolées semées au hasard (demande explicite de l'utilisateur). Toute la pierre du décor est **un seul modèle** (`world_gen/src/rocks.rs`, `rock_0..3.glb`, 35 Ko) instancié, tourné et étiré : ne pas ajouter d'autres modèles de roche (demande explicite). Sa matière est triplanaire en espace monde (`rock.wesl`). Là où la roche domine, `cliffs.rs` redresse le déblai (`relief.rs`) et monte une paroi continue de grands blocs imbriqués plutôt qu'un amas.
    - `ground.wesl` : la couche `BANK` (terre des talus) est ajoutée après `ground::LAYERS` dans `loading.rs` ; garder l'ordre des deux côtés.
 6. **Build & Sandbox Windows** :
    - `cargo check -p game_engine -p world_gen -p exporters --tests` fonctionne dans le sandbox (rapide, ~3 s).

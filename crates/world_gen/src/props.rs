@@ -738,7 +738,6 @@ pub const FANS: [&str; 12] = [
     "fan_k", "fan_l",
 ];
 pub const CARS: [&str; 4] = ["car_red", "car_grey", "car_blue", "car_white"];
-pub const CRAGS: [&str; 3] = ["crag_a", "crag_b", "crag_c"];
 pub const FLOWERS: [&str; 3] = ["flowers_yellow", "flowers_purple", "flowers_white"];
 
 pub fn library() -> Vec<Model> {
@@ -861,15 +860,6 @@ pub fn library() -> Vec<Model> {
     out.push(model("service_van", vec![(80.0, glb(van)), (450.0, far)], Some((1.05, 2.4)), 0.0));
     for (name, bytes, reach, body, soft) in [
         (
-            "crag_a",
-            include_bytes!("../assets/models/crag_a.glb").as_slice(),
-            420.0,
-            Some((1.3, 1.6)),
-            0.0,
-        ),
-        ("crag_b", include_bytes!("../assets/models/crag_b.glb"), 420.0, Some((1.2, 2.0)), 0.0),
-        ("crag_c", include_bytes!("../assets/models/crag_c.glb"), 420.0, Some((1.3, 1.1)), 0.0),
-        (
             "service_awning",
             include_bytes!("../assets/models/service_awning.glb").as_slice(),
             420.0,
@@ -951,14 +941,6 @@ pub fn library() -> Vec<Model> {
     }
     for model in &mut out {
         for lod in &mut model.archetype.lods {
-            // Roche fraîchement cassée, plus claire que la patine du terrain.
-            for (_, mesh) in lod.parts.iter_mut().filter(|p| p.0 == MaterialId::Rock) {
-                if model.archetype.name.starts_with("crag") {
-                    mesh.colors
-                        .iter_mut()
-                        .for_each(|c| *c = [c[0] * 1.8, c[1] * 1.75, c[2] * 1.7, 1.0]);
-                }
-            }
             lod.parts = plain(std::mem::take(&mut lod.parts));
         }
     }

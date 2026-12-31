@@ -18,6 +18,8 @@ pub struct Node {
     pub surface: SurfaceType,
     /// Profondeur relative du fossé à gauche et à droite (nulle aux carrefours).
     pub ditch: V2,
+    /// Part de falaise de chaque côté, voir `cliffs.rs`.
+    pub cliff: V2,
 }
 
 /// Profil transversal au-delà de la chaussée.
@@ -115,7 +117,7 @@ impl Node {
         ])
     }
 
-    fn mix(a: &Self, b: &Self, t: f32) -> Self {
+    pub fn mix(a: &Self, b: &Self, t: f32) -> Self {
         let m2 = |u: V2, v: V2| {
             let w = [lerp(u[0], v[0], t), lerp(u[1], v[1], t)];
             let l = w[0].hypot(w[1]).max(1e-6);
@@ -131,6 +133,7 @@ impl Node {
             dist: lerp(a.dist, b.dist, t),
             surface: a.surface,
             ditch: std::array::from_fn(|k| lerp(a.ditch[k], b.ditch[k], t)),
+            cliff: std::array::from_fn(|k| lerp(a.cliff[k], b.cliff[k], t)),
         }
     }
 }
@@ -191,6 +194,7 @@ impl Path {
                 dist: s.distance,
                 surface: s.surface,
                 ditch: [1.0; 2],
+                cliff: [0.0; 2],
             })
             .collect();
         if !line.closed {

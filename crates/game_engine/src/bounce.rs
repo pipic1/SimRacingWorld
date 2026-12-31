@@ -140,12 +140,12 @@ impl Map {
         let max = self.min + self.size.as_vec2() * CELL;
         for batch in &world.batches {
             let (radius, height, leafy, stone) = shapes[batch.archetype];
-            if height < 0.5 || !(leafy || stone) {
+            if (leafy && height < 0.5) || !(leafy || stone) {
                 continue;
             }
             for i in &batch.instances {
                 let (r, h, p) = (radius * i.scale, height * i.scale, vec2(i.pos[0], i.pos[2]));
-                if p.cmplt(self.min).any() || p.cmpgt(max).any() {
+                if h < 0.5 || p.cmplt(self.min).any() || p.cmpgt(max).any() {
                     continue;
                 }
                 let base = i.pos[1];

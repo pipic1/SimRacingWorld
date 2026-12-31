@@ -10,8 +10,6 @@
 //! simplifiés ; feuilles et brindilles sont regroupées par rameau et dessinées sur des cartes.
 //! Chaque sujet donne trois nœuds, `nom_LOD0` à `nom_LOD2` ; le dernier se réduit à deux
 //! silhouettes croisées. Fougères et arbrisseaux n'ont pas de niveau intermédiaire.
-//!
-//! Les roches (`rocks/`, `stones/`) restent de vrais maillages à tous les niveaux.
 
 use rayon::prelude::*;
 use serde_json::{Value, json};
@@ -70,8 +68,6 @@ struct Recipe {
     flat: bool,
     /// Correction de la couleur des feuilles, vers une flore d'Europe.
     tint: V3,
-    /// Roche : triangles de chaque niveau, du plus fin au plus simple. Vide pour une plante.
-    stone: &'static [usize],
 }
 
 const fn tree(out: &'static str, source: &'static str, cards: [usize; 2], tint: V3) -> Recipe {
@@ -85,13 +81,7 @@ const fn tree(out: &'static str, source: &'static str, cards: [usize; 2], tint: 
         atlas: 2048,
         flat: false,
         tint,
-        stone: &[],
     }
-}
-
-/// `atlas` : côté des textures.
-fn stone(out: &'static str, source: &'static str, stone: &'static [usize], atlas: u32) -> Recipe {
-    Recipe { stone, atlas, ..tree(out, source, [0, 0], [1.08, 1.0, 0.87]) }
 }
 
 fn layered(out: &'static str, source: &'static str, cards: [usize; 2], tint: V3) -> Recipe {
@@ -124,10 +114,6 @@ fn recipes() -> Vec<Recipe> {
             ..tree("bushes/bush_low", "shrub_02", [0, 0], plain)
         },
         Recipe { native: Some(900), atlas: 1024, ..tree("ferns/fern", "fern_02", [0, 0], plain) },
-        stone("rocks/rock_warm", "rock_moss_set_01", &[2200, 600, 150], 1024),
-        stone("rocks/rock_grey", "rock_moss_set_02", &[2200, 600, 150], 1024),
-        stone("stones/stone_warm", "rock_moss_set_01", &[180, 60], 256),
-        stone("stones/stone_grey", "rock_moss_set_02", &[180, 60], 256),
     ]
 }
 
@@ -229,27 +215,6 @@ impl Mesh {
         self.compact(&idx)
     }
 
-    /// Simplification fidèle aux coutures de texture, pour une surface fermée comme un bloc.
-    fn reduce(&self, target: usize) -> Mesh {
-        let bytes: &[u8] = meshopt::typed_to_bytes(&self.p);
-        let adapter = meshopt::VertexDataAdapter::new(bytes, 12, 0).expect("sommets");
-        let extra: Vec<[f32; 5]> =
-            (self.n.iter().zip(&self.uv)).map(|(n, t)| [n[0], n[1], n[2], t[0], t[1]]).collect();
-        let idx = meshopt::simplify_with_attributes_and_locks(
-            &self.idx,
-            &adapter,
-            extra.as_flattened(),
-            &[0.3, 0.3, 0.3, 1.5, 1.5],
-            20,
-            &vec![false; self.p.len()],
-            target * 3,
-            1.0,
-            meshopt::SimplifyOptions::None,
-            None,
-        );
-        self.compact(&idx)
-    }
-
     /// Morceaux d'un seul tenant, du plus long au plus court.
     fn pieces(&self) -> Vec<(f32, Vec<u32>)> {
         let mut weld: HashMap<[u32; 3], u32> = HashMap::new();
@@ -308,8 +273,8 @@ struct Loaded {
     subjects: Vec<Source>,
     textures: Vec<Tex>,
     materials: Vec<String>,
-    /// Images de couleur, de relief et d'occlusion, rugosité et métal de chaque matière.
-    files: Vec<[Option<std::path::PathBuf>; 3]>,
+    /// Images de couleur et de relief de chaque matière.
+    files: Vec<[Option<std::path::PathBuf>; 2]>,
 }
 
 fn is_leaf(name: &str) -> bool {
@@ -337,7 +302,7 @@ fn load(dir: &Path, only: &[&str]) -> Loaded {
             })
         };
         let color = file(m.pbr_metallic_roughness().base_color_texture().map(|t| t.texture()))
-            .map(|p| Some(p.with_extension("png")).filter(|q| q.exists()).unwrap_or(p));
+            .map(|p| p.with_extension("png"));
         let normal = file(m.normal_texture().map(|t| t.texture()));
         let tex = color.as_ref().map_or(Tex { w: 1, h: 1, px: vec![[90, 90, 60, 255]] }, |p| {
             let img = image::open(p).unwrap_or_else(|e| panic!("{p:?} : {e}")).into_rgba8();
@@ -351,11 +316,9 @@ fn load(dir: &Path, only: &[&str]) -> Loaded {
             }
             Tex { w, h, px }
         });
-        let matter =
-            file(m.pbr_metallic_roughness().metallic_roughness_texture().map(|t| t.texture()));
         textures.push(tex);
         materials.push(name);
-        files.push([color, normal, matter]);
+        files.push([color, normal]);
     }
     let mut subjects = Vec::new();
     for node in doc.nodes() {
@@ -812,9 +775,6 @@ fn bake(recipe: &Recipe, sources: &Path, out: &Path) {
     let begin = std::time::Instant::now();
     let mut src = load(&sources.join(recipe.source), recipe.nodes);
     src.subjects.sort_by(|a, b| a.name.cmp(&b.name));
-    if !recipe.stone.is_empty() {
-        return bake_stone(recipe, &mut src, out);
-    }
     src.subjects.truncate(4);
     // Feuilles seules : les troncs dessinés sur les silhouettes gardent leur couleur.
     for (tex, name) in src.textures.iter_mut().zip(&src.materials) {
@@ -1120,112 +1080,6 @@ fn jpeg(path: &Path, size: u32, linear: bool) -> Vec<u8> {
     out
 }
 
-/// Couleur d'une roche, ramenée à une clarté et une teinte communes : deux blocs voisins doivent
-/// sembler sortis du même talus. Le contraste et une part des nuances du scan restent.
-fn weathered(source: &Tex, side: u32, tint: V3) -> Vec<u8> {
-    const LIGHT: f32 = 0.155;
-    const HUE: f32 = 0.55;
-    let grey = |c: V3| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-    let n = source.px.len() as f32;
-    let mean = source
-        .px
-        .iter()
-        .fold([0.0; 3], |a, p| add(a, mul([linear(p[0]), linear(p[1]), linear(p[2])], 1.0 / n)));
-    let raw = source
-        .px
-        .iter()
-        .flat_map(|p| {
-            let c = [linear(p[0]), linear(p[1]), linear(p[2])];
-            let l = grey(c).max(1e-4);
-            [0, 1, 2].map(|k| {
-                let own = (c[k] / l) / (mean[k] / grey(mean)).max(1e-3);
-                // Creux moins noirs que sur le scan : l'éclairage du jeu les assombrit déjà.
-                let light = LIGHT * (l / grey(mean)).powf(0.85);
-                let v = light * tint[k] * (1.0 + (own - 1.0) * HUE);
-                (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8
-            })
-        })
-        .collect();
-    let img = image::RgbImage::from_raw(source.w as u32, source.h as u32, raw).expect("image");
-    let img = image::imageops::resize(&img, side, side, image::imageops::Triangle);
-    let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
-        .encode_image(&img)
-        .expect("jpeg");
-    out
-}
-
-/// Pose un bloc : base à zéro, grand axe selon X, face la plus raide et la plus large vers +Z,
-/// rayon horizontal d'un mètre. Le pied, pris dans la terre, est plus sombre.
-fn settle(mesh: &mut Mesh) {
-    let tris: Vec<Tri> = mesh.tris(0).collect();
-    let total: f32 = tris.iter().map(Tri::area).sum();
-    let mid = mul(tris.iter().fold([0.0; 3], |a, t| add(a, mul(t.mid(), t.area()))), 1.0 / total);
-    // Axe principal de la répartition horizontale.
-    let (mut xx, mut zz, mut xz) = (0.0, 0.0, 0.0);
-    for t in &tris {
-        let d = sub(t.mid(), mid);
-        xx += t.area() * d[0] * d[0];
-        zz += t.area() * d[2] * d[2];
-        xz += t.area() * d[0] * d[2];
-    }
-    let mut turn = 0.5 * (2.0 * xz).atan2(xx - zz);
-    let front = |turn: f32| -> f32 {
-        let out = [-turn.sin(), 0.0, turn.cos()];
-        let face = |t: &Tri| {
-            let n = cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
-            0.5 * dot(n, out).max(0.0) * dot(unit(n), out).max(0.0).powi(3)
-        };
-        tris.iter().map(face).sum()
-    };
-    if front(turn + std::f32::consts::PI) > front(turn) {
-        turn += std::f32::consts::PI;
-    }
-    let (s, c) = turn.sin_cos();
-    let spin = |p: V3| [c * p[0] + s * p[2], p[1], -s * p[0] + c * p[2]];
-    mesh.p.iter_mut().for_each(|p| *p = spin(*p));
-    mesh.n.iter_mut().for_each(|n| *n = spin(*n));
-    let edge = |k: usize, f: fn(f32, f32) -> f32, z: f32| mesh.p.iter().map(|p| p[k]).fold(z, f);
-    let at = |k: usize| 0.5 * (edge(k, f32::min, f32::MAX) + edge(k, f32::max, f32::MIN));
-    let base = [at(0), edge(1, f32::min, f32::MAX), at(2)];
-    let radius = mesh.p.iter().map(|p| (p[0] - base[0]).hypot(p[2] - base[2])).fold(0.0, f32::max);
-    mesh.p.iter_mut().for_each(|p| *p = mul(sub(*p, base), 1.0 / radius));
-    let top = mesh.p.iter().map(|p| p[1]).fold(0.0, f32::max);
-    mesh.c = (mesh.p.iter())
-        .map(|p| {
-            let t = (p[1] / (0.45 * top)).clamp(0.0, 1.0);
-            let t = t * t * (3.0 - 2.0 * t);
-            [0.66, 0.57, 0.47].map(|soil| soil + (1.0 - soil) * t)
-        })
-        .collect();
-}
-
-fn bake_stone(recipe: &Recipe, src: &mut Loaded, out: &Path) {
-    let mut nodes = Vec::new();
-    for s in &mut src.subjects {
-        for (_, _, mesh) in &mut s.parts {
-            settle(mesh);
-        }
-        for (level, target) in recipe.stone.iter().enumerate() {
-            let prims = s
-                .parts
-                .iter()
-                .map(|(m, _, mesh)| Prim { material: *m, mesh: mesh.reduce(*target) })
-                .collect();
-            nodes.push((format!("{}_LOD{level}", s.name), prims));
-        }
-    }
-    let path = out.join(format!("{}.glb", recipe.out));
-    std::fs::create_dir_all(path.parent().expect("dossier")).expect("dossier");
-    let size = write(&path, recipe, &nodes, src, &image::RgbaImage::new(1, 1));
-    println!("{} : {} Ko", recipe.out, size / 1024);
-    for (name, prims) in &nodes {
-        let n: usize = prims.iter().map(|p| p.mesh.idx.len() / 3).sum();
-        let top = prims.iter().flat_map(|p| &p.mesh.p).map(|p| p[1]).fold(0.0, f32::max);
-        println!("  {name:<32} {n:>6} triangles, hauteur {top:.2}");
-    }
-}
-
 fn write(
     path: &Path,
     recipe: &Recipe,
@@ -1284,28 +1138,16 @@ fn write(
                 {"baseColorTexture": t, "metallicFactor": 0.0, "roughnessFactor": 0.75}}));
             continue;
         }
-        let [color, normal, matter] = &src.files[m];
-        let rock = !recipe.stone.is_empty();
-        let side = if rock { recipe.atlas } else { 512 };
+        let [color, normal] = &src.files[m];
         let mut mat = json!({"name": name, "pbrMetallicRoughness":
             {"metallicFactor": 0.0, "roughnessFactor": 0.92}});
         if let Some(p) = color {
-            let bytes = if rock {
-                weathered(&src.textures[m], side, recipe.tint)
-            } else {
-                jpeg(p, side, false)
-            };
+            let bytes = jpeg(p, 512, false);
             mat["pbrMetallicRoughness"]["baseColorTexture"] =
                 texture(&mut bin, &bytes, "image/jpeg");
         }
         if let Some(p) = normal.as_ref().filter(|p| p.exists()) {
-            mat["normalTexture"] = texture(&mut bin, &jpeg(p, side, true), "image/jpeg");
-        }
-        if let Some(p) = matter.as_ref().filter(|p| rock && side > 256 && p.exists()) {
-            let t = texture(&mut bin, &jpeg(p, side / 2, true), "image/jpeg");
-            mat["pbrMetallicRoughness"]["roughnessFactor"] = json!(1.0);
-            mat["pbrMetallicRoughness"]["metallicRoughnessTexture"] = t.clone();
-            mat["occlusionTexture"] = t;
+            mat["normalTexture"] = texture(&mut bin, &jpeg(p, 512, true), "image/jpeg");
         }
         materials.push(mat);
     }

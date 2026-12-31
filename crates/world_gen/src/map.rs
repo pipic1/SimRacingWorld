@@ -314,6 +314,7 @@ impl Path {
                     dist,
                     surface,
                     ditch: [1.0; 2],
+                    cliff: [0.0; 2],
                 }
             })
             .collect();

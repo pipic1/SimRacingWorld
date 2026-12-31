@@ -5,9 +5,12 @@
 //! puis des petits comblent les joints, tous enfoncés et couchés selon la pente. Ailleurs, le
 //! talus reste de terre, avec quelques pierres affleurantes.
 
+use crate::cliffs::{Cliffs, vein};
 use crate::flora::Placement;
-use crate::geom::{V2, smoothstep};
+use crate::geom::{V2, V3, add, lerp, normalize, scale, smoothstep};
 use crate::noise::{Rng, fbm, mix};
+use crate::path::Node;
+use crate::rocks::{self, ROCK, STONE};
 use crate::site::Site;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -17,11 +20,10 @@ use std::f32::consts::TAU;
 pub struct Set {
     pub item: Placement,
     pub tilt: V2,
+    /// Étirement exact ; à défaut, tiré de la position comme pour toute plante.
+    pub stretch: Option<V3>,
 }
 
-/// Rayon horizontal des modèles `crag_*` et `stone_*` à l'échelle 1 (m).
-const CRAG: f32 = 2.2;
-const STONE: f32 = 1.0;
 /// En deçà, un bloc est une pierre sans collision, au modèle plus simple.
 const SMALL: f32 = 0.42;
 /// Blocs et pierres au plus, sur l'ensemble de la spéciale.
@@ -37,6 +39,8 @@ struct Cut {
     tall: f32,
     /// Part de roche : négative pour un talus de terre.
     rock: f32,
+    /// Paroi continue : ni blocs ni touffes dans sa pente.
+    cliff: bool,
 }
 
 /// Centre et rayon d'un bloc.
@@ -85,40 +89,45 @@ impl Packed {
     }
 }
 
-fn cuts(site: &Site) -> Vec<Cut> {
+/// Talus montant au droit d'un nœud : distances du pied et de la crête à l'emprise, dénivelé.
+pub fn profile(site: &Site, n: &Node, side: f32) -> Option<[f32; 3]> {
+    let sec = &site.relief.main.section;
+    let edge = n.half + sec.extra();
+    let probe = |away: f32| {
+        let q = n.at(sec, side * (edge + away));
+        site.ground.terrain(q[0], q[2]).filter(|g| g.height > n.pos[1] + 0.15)
+    };
+    let heights: Vec<Option<f32>> = (0..28)
+        .map(|k| probe(0.5 + 0.5 * k as f32))
+        .map(|g| g.filter(|g| g.normal[1] < 0.87).map(|g| g.height))
+        .collect();
+    let first = heights.iter().position(Option::is_some).filter(|k| *k <= 14)?;
+    let steep: Vec<f32> = heights[first..].iter().map_while(|h| *h).collect();
+    let tall = steep[steep.len() - 1] - steep[0];
+    let foot = 0.5 + 0.5 * first as f32;
+    (tall >= 0.7).then_some([foot, foot + 0.5 * steep.len() as f32, tall])
+}
+
+fn cuts(site: &Site, cliffs: &Cliffs) -> Vec<Cut> {
     let path = &site.relief.main;
     let seed = site.relief.project.seed;
     let mut out = Vec::new();
-    for node in 0..path.segments() {
-        let n = &path.nodes[node];
+    for (node, n) in path.nodes.iter().enumerate().take(path.segments()) {
         for side in [-1.0f32, 1.0] {
-            let edge = n.half + path.section.extra();
-            let probe = |away: f32| {
-                let q = n.at(&path.section, side * (edge + away));
-                site.ground.terrain(q[0], q[2]).filter(|g| g.height > n.pos[1] + 0.15)
-            };
-            let heights: Vec<Option<f32>> = (0..28)
-                .map(|k| probe(0.5 + 0.5 * k as f32))
-                .map(|g| g.filter(|g| g.normal[1] < 0.87).map(|g| g.height))
-                .collect();
-            let Some(first) = heights.iter().position(Option::is_some) else { continue };
-            let steep: Vec<f32> = heights[first..].iter().map_while(|h| *h).collect();
-            let run = 0.5 * steep.len() as f32;
-            let tall = steep[steep.len() - 1] - steep[0];
-            if tall < 0.7 || first > 14 {
-                continue;
-            }
-            let along = fbm(seed ^ 0xC4A6, n.dist / 47.0, side * 9.0, 0, 2);
+            let Some([foot, crest, tall]) = profile(site, n, side) else { continue };
+            let run = crest - foot;
+            let along = vein(seed, n.dist, side);
             // Une paroi haute et raide est plus souvent rocheuse.
-            let bias = 0.10 + 0.05 * (tall - 2.0).clamp(-1.0, 4.0) + 0.2 * (tall / run - 0.8);
+            let bias = 0.02 + 0.04 * (tall - 2.0).clamp(-1.0, 4.0) + 0.2 * (tall / run - 0.8);
             out.push(Cut {
                 node,
                 side,
-                foot: 0.5 + 0.5 * first as f32,
+                foot,
                 run,
                 tall,
                 // Même la paroi la plus rocheuse garde ses coulées de terre.
-                rock: (0.9 * along + bias).min(0.22),
+                rock: (0.9 * along + bias).min(0.14),
+                cliff: cliffs.at(node, side),
             });
         }
     }
@@ -126,10 +135,10 @@ fn cuts(site: &Site) -> Vec<Cut> {
 }
 
 /// Garnit les talus. `lush` : densité d'herbe, nulle dans un pays nu.
-pub fn dress(site: &Site, lush: f32) -> Vec<Set> {
+pub fn dress(site: &Site, cliffs: &Cliffs, lush: f32) -> Vec<Set> {
     let path = &site.relief.main;
     let seed = site.relief.project.seed;
-    let cuts = cuts(site);
+    let cuts = cuts(site, cliffs);
     let mut rng = Rng::new(mix(seed ^ 0xBA9C));
     let mut packed = Packed::default();
     let mut out = Vec::new();
@@ -161,39 +170,33 @@ pub fn dress(site: &Site, lush: f32) -> Vec<Set> {
     let bed = |p: V2, r: f32, sunk: f32, rng: &mut Rng| {
         let g = site.ground.terrain(p[0], p[1])?;
         let n = g.normal;
-        let lie = 0.62;
-        let tilt = [
-            lie * n[2].atan2(n[1]) + rng.range(-0.12, 0.12),
-            -lie * n[0].asin() + rng.range(-0.12, 0.12),
-        ];
+        let jitter = [rng.range(-0.13, 0.13), 0.0, rng.range(-0.13, 0.13)];
+        let up = normalize(add([0.62 * n[0], lerp(1.0, n[1], 0.62), 0.62 * n[2]], jitter));
         // La face la plus franche regarde vers l'aval ; petites pierres tournées au hasard.
         let flat = n[0].hypot(n[2]) < 0.15 || r < SMALL;
         let yaw = if flat { rng.range(0.0, TAU) } else { n[0].atan2(n[2]) + rng.range(-0.5, 0.5) };
-        let model = if r < SMALL {
-            ["stone_a", "stone_b", "stone_c"][(rng.unit() * 3.0) as usize % 3]
-        } else {
-            crate::props::CRAGS[(rng.unit() * 3.0) as usize % 3]
-        };
-        let scale = r / if r < SMALL { STONE } else { CRAG };
-        let deep = sunk * r;
-        let pos = [p[0] - n[0] * deep, g.height - n[1] * deep, p[1] - n[2] * deep];
-        Some((Set { item: Placement { model, pos, yaw, scale }, tilt }, [p[0], g.height, p[1]]))
+        let size = [rng.range(1.6, 2.4), rng.range(1.1, 1.8), rng.range(1.5, 2.1)].map(|s| s * r);
+        let at = [p[0], g.height, p[1]];
+        let mid = add(at, scale(n, 0.24 * size[1] - sunk * r));
+        let model = if r < SMALL { STONE } else { ROCK };
+        let turn = (rng.unit() * 24.0) as u32 % 24;
+        Some((rocks::lay(model, mid, rocks::frame(up, rocks::heading(yaw)), size, turn), at))
     };
 
     // Du plus gros au plus petit : masse exigée, rayons, tirages par m², enfoncement et écart.
     for (need, sizes, tries, sunk, tight) in [
-        (0.12, [1.10, 2.10], 5.0, 0.13, 0.31),
-        (0.00, [0.50, 1.00], 12.0, 0.10, 0.36),
-        (-0.10, [0.20, 0.42], 14.0, 0.10, 0.50),
-        (-0.20, [0.07, 0.17], 12.0, 0.08, 0.62),
+        (0.16, [0.80, 1.35], 4.0, 0.13, 0.36),
+        (0.06, [0.42, 0.75], 6.0, 0.10, 0.36),
+        (0.00, [0.20, 0.42], 5.0, 0.10, 0.50),
+        (-0.05, [0.07, 0.17], 5.0, 0.08, 0.62),
     ] {
-        for cut in &cuts {
+        for cut in cuts.iter().filter(|c| !c.cliff) {
             for _ in 0..(tries * 2.0 * cut.run * thin + rng.unit()) as usize {
                 let (p, mass, _) = spot(cut, &mut rng, -0.04, 1.0);
                 let draw = rng.unit();
                 // Hors des masses, de rares pierres affleurent encore dans la terre.
                 let tiny = sizes[1] < 0.2;
-                if mass < need && !(tiny && draw < 0.12) {
+                if mass < need && !(tiny && draw < 0.06) {
                     continue;
                 }
                 let r = (sizes[0] + (sizes[1] - sizes[0]) * draw * draw).min(0.62 * cut.tall);
@@ -202,7 +205,7 @@ pub fn dress(site: &Site, lush: f32) -> Vec<Set> {
                 }
                 let Some((set, at)) = bed(p, r, sunk, &mut rng) else { continue };
                 // Un bloc moyen ne traîne jamais seul : il prolonge un plus gros.
-                let loner = sizes[0] < 1.0 && !tiny && !packed.joined(at, r);
+                let loner = sizes[0] < 0.8 && !tiny && !packed.joined(at, r);
                 if loner || !packed.free(at, r, tight) {
                     continue;
                 }
@@ -213,10 +216,10 @@ pub fn dress(site: &Site, lush: f32) -> Vec<Set> {
     }
 
     // Éboulis : au pied de la roche seulement, de plus en plus fin vers la route.
-    for cut in cuts.iter().filter(|c| c.rock > -0.05) {
+    for cut in cuts.iter().filter(|c| c.cliff || c.rock > -0.02) {
         let node = &path.nodes[cut.node];
         let edge = node.half + path.section.extra();
-        let much = smoothstep(-0.05, 0.35, cut.rock) * thin;
+        let much = if cut.cliff { 0.45 } else { smoothstep(-0.02, 0.30, cut.rock) } * thin;
         for _ in 0..(11.0 * much + rng.unit()) as usize {
             let back = rng.unit().powf(1.6);
             let away = cut.foot + 0.35 - 1.5 * back;
@@ -238,7 +241,8 @@ pub fn dress(site: &Site, lush: f32) -> Vec<Set> {
     // Herbes : rares dans la roche, accrochées aux joints, retombantes sur la crête.
     let thin = thin.max(0.35) * lush;
     for cut in &cuts {
-        for _ in 0..(10.0 * 2.0 * cut.run * thin + rng.unit()) as usize {
+        let slope = if cut.cliff { 0.0 } else { 10.0 };
+        for _ in 0..(slope * 2.0 * cut.run * thin + rng.unit()) as usize {
             let (p, mass, up) = spot(cut, &mut rng, 0.0, 1.0);
             let tuft = fbm(seed ^ 0x97A5, p[0] / 2.6, p[1] / 2.6, 0, 2);
             let share =
@@ -263,7 +267,7 @@ pub fn dress(site: &Site, lush: f32) -> Vec<Set> {
             out.extend(sprout(site, &packed, &clear, p, model, scale, &mut rng));
         }
         // Arbrisseaux de crête, et quelques-uns pris dans la pente.
-        let crest = rng.unit() < 0.7;
+        let crest = cut.cliff || rng.unit() < 0.7;
         if rng.unit() < 0.8 * thin {
             let (low, high) = if crest { (0.95, 1.0 + 1.6 / cut.run) } else { (0.35, 0.9) };
             let (p, mass, _) = spot(cut, &mut rng, low, high);
@@ -294,16 +298,16 @@ fn sprout(
     // L'herbe part un peu dans le sens de la pente, puis retombe.
     let tilt = [0.35 * g.normal[2].atan2(g.normal[1]), -0.35 * g.normal[0].asin()];
     let item = Placement { model, pos, yaw: rng.range(0.0, TAU), scale };
-    Some(Set { item, tilt })
+    Some(Set { item, tilt, stretch: None })
 }
 
 /// Retire les petites plantes prises sous un bloc.
 pub fn uncover(items: &mut Vec<Placement>, set: &[Set]) {
     let mut packed = Packed::default();
-    for s in set.iter().filter(|s| s.item.model.starts_with("crag")) {
-        packed.add(s.item.pos, s.item.scale * CRAG);
+    for s in set.iter().filter(|s| s.item.model == ROCK) {
+        packed.add(s.item.pos, s.item.scale);
     }
-    let small = ["grass", "fern", "flower", "bush", "stone", "rock", "mossy"];
+    let small = ["grass", "fern", "flower", "bush", "stone", "rock"];
     items.retain(|p| !small.iter().any(|k| p.model.starts_with(k)) || packed.free(p.pos, 0.0, 0.7));
 }
 
@@ -325,7 +329,7 @@ mod tests {
     #[test]
     fn plants_under_a_block_go() {
         let at = |model, x: f32| Placement { model, pos: [x, 0.0, 0.0], yaw: 0.0, scale: 1.0 };
-        let block = Set { item: at("crag_a", 0.0), tilt: [0.0; 2] };
+        let block = Set { item: at(ROCK, 0.0), tilt: [0.0; 2], stretch: None };
         let mut items = vec![at("grass_b", 0.4), at("grass_b", 4.0), at("spruce_a", 0.4)];
         uncover(&mut items, &[block]);
         assert_eq!(items.iter().map(|p| p.model).collect::<Vec<_>>(), ["grass_b", "spruce_a"]);

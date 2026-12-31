@@ -1,7 +1,7 @@
 //! Modèles répétés : arbres, haies, rochers et accessoires de bord de route.
 
 use crate::foliage::{self, SHRUB};
-use crate::geom::{V2, V3, Vertex, add, cross, dot, lerp, normalize, scale, smoothstep, sub};
+use crate::geom::{V2, V3, Vertex, add, cross, dot, lerp, normalize, scale, sub};
 use crate::noise::{Rng, fbm};
 use crate::trees;
 use crate::{Archetype, ArchetypeLod, MaterialId, MeshData};
@@ -51,7 +51,7 @@ pub fn card(mesh: &mut MeshData, base: V3, right: V3, up: V3, n: V3, c: [V3; 2])
 }
 
 /// Bloc de basalte : icosaèdre subdivisé, déformé et facetté.
-fn boulder(seed: u64, subdivisions: usize, squash: f32, blocky: bool) -> Parts {
+fn boulder(seed: u64, subdivisions: usize, squash: f32) -> Parts {
     let g = (1.0 + 5.0f32.sqrt()) * 0.5;
     let ico: Vec<V3> = [
         [-1.0, g, 0.0],
@@ -105,22 +105,13 @@ fn boulder(seed: u64, subdivisions: usize, squash: f32, blocky: bool) -> Parts {
     }
     // Plans de cassure : des méplats et des arêtes, comme un bloc éclaté.
     let mut rng = Rng::new(seed ^ 0xB10C);
-    let mut cuts: Vec<(V3, f32)> = (0..7)
+    let cuts: Vec<(V3, f32)> = (0..7)
         .map(|_| {
             let dir = [rng.range(-1.0, 1.0), rng.range(-0.5, 1.0), rng.range(-1.0, 1.0)];
             (normalize(dir), rng.range(0.34, 0.5))
         })
         .collect();
-    if blocky {
-        // Diaclases à peu près perpendiculaires : un pavé irrégulier, aux coins cassés.
-        for k in 0..6 {
-            let mut dir = [0.0f32; 3].map(|_| rng.range(-0.24, 0.24));
-            dir[k / 2] = if k % 2 == 0 { 1.0 } else { -1.0 };
-            cuts.push((normalize(dir), rng.range(0.33, 0.43)));
-        }
-        cuts.iter_mut().take(7).for_each(|(_, d)| *d += 0.1);
-    }
-    let radius = if blocky { 0.74 } else { 0.55 };
+    let radius = 0.55;
     let mut mesh = MeshData::default();
     let tile = MaterialId::Rock.tile_size() * 0.5;
     for t in tris {
@@ -186,44 +177,6 @@ fn stump(seed: u64, sides: u32) -> Parts {
     crate::trees::tube(&mut wood, &pts, &[r * 1.7, r * 1.15, r], sides, |_| [0.9, 0.88, 0.8]);
     disc(&mut wood, pts[2], [0.0, 1.0, 0.0], r, sides as usize, [2.0, 1.6, 1.1]);
     vec![(MaterialId::Bark, wood)]
-}
-
-/// Affleurement : gros blocs fracturés, serrés les uns contre les autres. L'axe X suit le
-/// talus ; `detail` va de 0 (lointain) à 3.
-fn outcrop(seed: u64, detail: usize) -> Parts {
-    let mut rng = Rng::new(seed ^ 0xC4A6);
-    let mut mesh = MeshData::default();
-    // Centre, taille et part du détail de chaque bloc.
-    let mut blocks = vec![([0.0, 0.0, 0.0], [1.05, 0.95, 0.85], 0)];
-    if detail > 0 {
-        for side in [-1.0f32, 1.0] {
-            let at = [side * rng.range(0.55, 0.75), rng.range(-0.25, 0.05), rng.range(-0.1, 0.2)];
-            let s = rng.range(0.55, 0.8);
-            blocks.push((at, [s * 1.15, s * rng.range(0.8, 1.05), s], 1));
-        }
-        let at = [rng.range(-0.3, 0.3), rng.range(0.28, 0.42), -0.3];
-        blocks.push((at, [0.75, 0.5, 0.6], 1));
-    }
-    for (k, (at, size, less)) in blocks.into_iter().enumerate() {
-        let part = boulder(seed + 7 * k as u64, detail.saturating_sub(less), 1.0, true);
-        let shade = rng.range(1.35, 1.8);
-        let (sin, cos) = rng.range(-0.35f32, 0.35).sin_cos();
-        for (_, block) in part {
-            for t in block.indices.as_chunks::<3>().0 {
-                let v = t.map(|i| i as usize);
-                let ps = v.map(|i| {
-                    let p = block.positions[i];
-                    let p = [p[0] * size[0], (p[1] - 0.18) * size[1], p[2] * size[2]];
-                    add([p[0] * cos - p[2] * sin, p[1], p[0] * sin + p[2] * cos], at)
-                });
-                // Le pied, pris dans la terre, est plus sombre.
-                let low = ps.iter().map(|p| p[1]).sum::<f32>() / 3.0;
-                let c = shade * (0.62 + 0.38 * ((low + 0.3) / 0.45).clamp(0.0, 1.0));
-                mesh.push_facet(&ps, &v.map(|i| block.uvs[i]), [c, c * 0.985, c * 0.95]);
-            }
-        }
-    }
-    vec![(MaterialId::Rock, mesh)]
 }
 
 /// Disque horizontal ou face ronde, centré, orienté selon l'axe donné.
@@ -341,49 +294,15 @@ pub fn library(span: f32) -> Vec<Model> {
             vec![(32.0, trimmed(seed, 130)), (90.0, trimmed(seed, 34)), (450.0, trimmed(seed, 0))];
         out.push(model(name, lods, None, 0.75));
     }
-    for (name, seed, squash) in [("rock_a", 330, 0.8), ("rock_b", 331, 1.05)] {
-        let lods =
-            vec![(60.0, boulder(seed, 2, squash, false)), (260.0, boulder(seed, 1, squash, false))];
-        out.push(model(name, lods, Some((0.52, 0.65)), 0.0));
-    }
+    out.extend(crate::rocks::library());
     for (name, seed) in [("log_a", 380), ("log_b", 381)] {
         out.push(model(name, vec![(35.0, log(seed, 9)), (110.0, log(seed, 5))], None, 0.0));
     }
     out.push(model("stump", vec![(35.0, stump(384, 11)), (90.0, stump(384, 5))], None, 0.0));
-    // Affleurements des talus, plantés à mi-corps dans la pente.
-    for (name, seed) in [("crag_a", 350), ("crag_b", 361), ("crag_c", 372)] {
-        let lods =
-            vec![(35.0, outcrop(seed, 3)), (110.0, outcrop(seed, 2)), (380.0, outcrop(seed, 0))];
-        out.push(model(name, lods, Some((0.5, 0.5)), 0.0));
-    }
-    // Cailloux des talus et de l'accotement gravier (3 variantes low-poly, sans collision).
-    for (name, seed, squash) in [("stone_a", 340, 0.55), ("stone_b", 341, 0.8), ("stone_c", 342, 0.36)] {
-        let lods =
-            vec![(30.0, boulder(seed, 1, squash, false)), (80.0, boulder(seed, 0, squash, false))];
-        out.push(model(name, lods, None, 0.0));
-    }
-    // Pierres coiffées de mousse : petits murets et blocs des sous-bois.
-    for (name, seed, squash) in [("mossy_a", 344, 0.55), ("mossy_b", 346, 0.68)] {
-        let stone = |fine| {
-            let mut parts = boulder(seed, fine, squash, false);
-            for mesh in parts.iter_mut().map(|p| &mut p.1) {
-                for ((c, n), p) in mesh.colors.iter_mut().zip(&mesh.normals).zip(&mesh.positions) {
-                    // Elle tient sur le dessus et descend par langues.
-                    let patch = 0.35 * fbm(seed ^ 0x3055, p[0] * 3.1, p[2] * 3.1 + p[1], 0, 2);
-                    let grown = smoothstep(0.05, 0.6, n[1] + patch);
-                    for (c, moss) in c.iter_mut().zip(crate::barriers::MOSS) {
-                        *c *= lerp(1.0, moss, grown);
-                    }
-                }
-            }
-            parts
-        };
-        out.push(model(name, vec![(35.0, stone(2)), (120.0, stone(0))], None, 0.0));
-    }
     // Pierres de couronnement des murets, vues de loin comme un faîte irrégulier.
     for (name, seed, squash) in [("coping_a", 344, 0.5), ("coping_b", 345, 0.62)] {
         let lods =
-            vec![(35.0, boulder(seed, 1, squash, false)), (120.0, boulder(seed, 0, squash, false))];
+            vec![(35.0, boulder(seed, 1, squash)), (120.0, boulder(seed, 0, squash))];
         out.push(model(name, lods, None, 0.0));
     }
     out.push(model(

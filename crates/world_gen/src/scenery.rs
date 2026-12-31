@@ -163,7 +163,7 @@ impl Scenery<'_, '_> {
         &mut self,
         nodes: &[Node],
         side: f32,
-        offset: f32,
+        offset: impl Fn(&Node) -> f32,
         count: usize,
         rng: &mut Rng,
     ) -> usize {
@@ -175,7 +175,7 @@ impl Scenery<'_, '_> {
             let t = (k as f32 - rng.unit()) / count as f32 * 2.0 % 1.0;
             let node = &nodes[((t * nodes.len() as f32) as usize).min(nodes.len() - 1)];
             let group = 1 + (rng.unit() * 2.8) as usize;
-            let back = offset + 2.4 * rng.unit().powi(5);
+            let back = offset(node) + 2.4 * rng.unit().powi(5);
             for g in 0..group {
                 let l = side * (self.edge(node) + back + rng.range(0.0, 0.22));
                 let along = (g as f32 - group as f32 * 0.5) * 0.62 + rng.range(-0.1, 0.1);
@@ -302,7 +302,7 @@ impl Scenery<'_, '_> {
                     }
                 }
                 let span = &nodes[index(zone[0])..=index(zone[1])];
-                self.crowd(span, side, 2.6, 13, &mut rng);
+                self.crowd(span, side, |_| 2.6, 13, &mut rng);
             }
             let node = &nodes[index(d + if k == 0 { 6.0 } else { 9.0 })];
             for side in [-1.0f32, 1.0] {
@@ -339,7 +339,7 @@ impl Scenery<'_, '_> {
         ];
         if let Some((i, side, offset)) = self.best_row([start - 40.0, start + 420.0], &park, 3) {
             let zone = &nodes[i..(i + 14).min(nodes.len())];
-            self.crowd(zone, side, (offset - 3.0).max(2.4), 5, &mut rng);
+            self.crowd(zone, side, |_| (offset - 3.0).max(2.4), 5, &mut rng);
         }
         self.best_row(
             [start + 20.0, start + 420.0],
@@ -350,6 +350,7 @@ impl Scenery<'_, '_> {
         // Virages et talus visibles : rubalise et spectateurs le long de la spéciale.
         let mut last = f32::MIN;
         let mut zones = 0;
+        let mut busy = Vec::new();
         let list: Vec<_> = bends(nodes).into_iter().filter(|(_, t)| t.abs() > 1.0 / 55.0).collect();
         for (range, turn) in list {
             let mid = nodes[(range.start + range.end) / 2].dist;
@@ -382,7 +383,7 @@ impl Scenery<'_, '_> {
                 continue;
             }
             let count = 14 + (rng.unit() * 12.0) as usize;
-            self.crowd(span, side, 2.95, count, &mut rng);
+            self.crowd(span, side, |_| 2.95, count, &mut rng);
             for w in rail.windows(2).filter(|w| dist2(w[0], w[1]) < 5.0) {
                 // Clairière : aucun arbre au milieu du public.
                 let d = inward(
@@ -429,6 +430,76 @@ impl Scenery<'_, '_> {
                 );
             }
             (last, zones) = (mid, zones + 1);
+            busy.push(mid);
+        }
+        self.balconies([start + 60.0, finish - 60.0], &busy, &mut rng);
+    }
+
+    /// Public en surplomb : rubalise et petits groupes en haut des talus, face à la route.
+    fn balconies(&mut self, [from, to]: [f32; 2], busy: &[f32], rng: &mut Rng) {
+        // Nœuds d'une loge (une trentaine de mètres).
+        const WIDE: usize = 15;
+        const GAP: f32 = 130.0;
+        let relief = self.site.relief;
+        let nodes = &relief.main.nodes;
+        let crest = |s: &Self, n: &Node, side: f32| {
+            let [_, crest, tall] = crate::banks::profile(s.site, n, side)?;
+            if !(1.3..7.0).contains(&tall) {
+                return None;
+            }
+            // De la place pour se tenir debout derrière la rubalise.
+            let flat = [0.9f32, 1.7, 2.5].iter().all(|d| {
+                let p = s.beside(n, side * (s.edge(n) + crest + d));
+                s.free(p, 1.5, 0.3).is_some_and(|(y, slope)| slope < 0.68 && y > n.pos[1] + 1.2)
+            });
+            flat.then_some(crest)
+        };
+        let mut found: Vec<(f32, usize, f32)> = Vec::new();
+        for side in [-1.0f32, 1.0] {
+            let open: Vec<bool> = nodes.iter().map(|n| crest(self, n, side).is_some()).collect();
+            for (i, w) in open.windows(WIDE).enumerate().step_by(2) {
+                let mid = nodes[i + WIDE / 2].dist;
+                let share = w.iter().filter(|o| **o).count() as f32 / WIDE as f32;
+                if share > 0.6 && (from..to).contains(&mid) {
+                    found.push((share + 0.25 * rng.unit(), i, side));
+                }
+            }
+        }
+        found.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut taken: Vec<f32> = Vec::new();
+        for (_, i, side) in found {
+            let mid = nodes[i + WIDE / 2].dist;
+            if taken.len() >= MAX_ZONES
+                || taken.iter().any(|d| (d - mid).abs() < GAP)
+                || busy.iter().any(|d| (d - mid).abs() < 45.0)
+            {
+                continue;
+            }
+            taken.push(mid);
+            let span = &nodes[i..i + WIDE];
+            let rough: Vec<Option<f32>> = span.iter().map(|n| crest(self, n, side)).collect();
+            let known = |k: usize| {
+                let near = &rough[k.saturating_sub(2)..(k + 3).min(WIDE)];
+                near.iter().flatten().copied().reduce(f32::max)
+            };
+            // Rubalise sans à-coups : la crête la plus en retrait des nœuds voisins.
+            let (row, line): (Vec<Node>, Vec<f32>) =
+                (0..WIDE).filter_map(|k| Some((span[k], known(k)?))).unzip();
+            let extra = relief.main.section.extra();
+            let at = |n: &Node| {
+                line[row.partition_point(|m| m.dist < n.dist).min(row.len() - 1)]
+            };
+            let rail = self.tape(&row, |n| side * (n.half + extra + at(n) + 0.75));
+            if rail.len() < 3 {
+                continue;
+            }
+            let count = 9 + (rng.unit() * 8.0) as usize;
+            self.crowd(&row, side, |n| at(n) + 1.25, count, rng);
+            // Les arbres restent, mais derrière eux.
+            for w in rail.windows(2).filter(|w| dist2(w[0], w[1]) < 5.0) {
+                let d = inward(&row[row.len() / 2], side);
+                self.site.block(plus(w[0], d, -0.9), plus(w[1], d, -0.9), 1.0);
+            }
         }
     }
 

@@ -13,6 +13,7 @@ mod aerial;
 mod backdrop;
 mod barriers;
 mod buildings;
+mod cliffs;
 mod flora;
 mod foliage;
 mod gardens;
@@ -30,6 +31,7 @@ mod props;
 mod relief;
 mod road;
 mod roadside;
+mod roots;
 mod scanned;
 mod scenery;
 mod site;
@@ -43,7 +45,7 @@ mod types;
 mod water;
 
 pub use ground::GroundIndex;
-pub use scanned::{bank_soil, scanned};
+pub use scanned::{bank_soil, rock_face, scanned};
 pub use types::*;
 
 use barriers::Barriers;
@@ -102,6 +104,9 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     let mut relief = Relief::new(project, Path::main(&line, section));
     map.shape(&mut relief);
     let cover = &map.cover;
+    let homes: Vec<_> =
+        map.buildings.iter().map(|b| &b.ring).chain(&cover.residential).collect();
+    cliffs::plan(&mut relief, &homes);
 
     let leaves = terrain::build(&relief, cover);
     let decoded_aerial =
@@ -158,6 +163,8 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         }
     }
     structures::build(&mut site, &relief, &mut bank, &mut colliders);
+    let lush = flora::lushness(biome);
+    let cliffs = cliffs::build(&site, lush, &mut colliders);
     let mut items = Vec::new();
     let mut barriers = Barriers {
         site: &mut site,
@@ -226,12 +233,17 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
         left < auto || p.model != "start_arch" || !arches.iter().any(near)
     });
     items.append(&mut placed);
-    let banks = banks::dress(&site, flora::lushness(biome));
+    let mut banks = banks::dress(&site, &cliffs, lush);
+    banks.retain(|s| !cliffs.covers(&relief.main, [s.item.pos[0], s.item.pos[2]]));
+    items.retain(|p| !cliffs.covers(&relief.main, [p.pos[0], p.pos[2]]));
     banks::uncover(&mut items, &banks);
+    world.meshes.extend(roots::build(&site, &items, &cliffs).into_meshes());
     let span = span(&world.line.sample_at(world.start_distance()));
     let models = models::library(span);
     let solid = items.iter().chain(banks.iter().map(|s| &s.item));
     flora::colliders(&site, &models, solid, span, &mut world.colliders);
+    banks.extend(cliffs.blocks);
+    banks.extend(cliffs.tufts);
     world.batches = flora::batches(&models, &items, &banks);
     world.archetypes = models.into_iter().map(|m| m.archetype).collect();
     Ok(world)

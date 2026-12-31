@@ -9,6 +9,7 @@ use crate::loading::{Built, Cell, Coat, Loader, News};
 use crate::sky::{GLOW_EXPONENT, Sky};
 use crate::stage::{Frozen, Stage, Tick};
 use crate::tape::{self, TapeMaterial};
+use crate::rock::{self, RockMaterial};
 use crate::tarmac::{self, Tarmac, TarmacMaterial};
 use crate::vegetation::Skins;
 use crate::{bounce, clouds};
@@ -154,11 +155,11 @@ fn receive(
     mut images: ResMut<Assets<Image>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
     mut windy: ResMut<Assets<FoliageMaterial>>,
-    (mut soils, mut soil_textures, quality, mut roads, mut tapes, device, skins): (
+    (mut soils, mut soil_textures, quality, (mut roads, mut rocks), mut tapes, device, skins): (
         ResMut<Assets<GroundMaterial>>,
         ResMut<GroundTextures>,
         Res<Quality>,
-        ResMut<Assets<TarmacMaterial>>,
+        (ResMut<Assets<TarmacMaterial>>, ResMut<Assets<RockMaterial>>),
         ResMut<Assets<TapeMaterial>>,
         Res<RenderDevice>,
         Res<Skins>,
@@ -190,6 +191,10 @@ fn receive(
         materials.0 = sets
             .into_iter()
             .map(|(id, set)| {
+                if id == MaterialId::Rock && *quality > Quality::Low {
+                    let s = Skin::Rock(rocks.add(rock::material(set, &mut images)));
+                    return (id, (s.clone(), s));
+                }
                 let base = material(id, set, &mut images);
                 if id == MaterialId::Asphalt && *quality > Quality::Low {
                     let tarmac = TarmacMaterial { base, extension: Tarmac::default() };
@@ -229,6 +234,11 @@ fn receive(
         let widths = world.line.samples.iter().map(|s| s.width);
         road.extension.params = tarmac::params(&project, widths, open_sky.1);
         road.extension.open_sky = Some(open_sky.0.clone());
+    }
+    if let Some((Skin::Rock(handle), _)) = materials.0.get(&MaterialId::Rock)
+        && let Some(mut stone) = rocks.get_mut(handle)
+    {
+        stone.extension.params = rock::params(&project.biome);
     }
     if let Some(arrays) = &soil_textures.0 {
         let photo = aerial.map(|a| (images.add(a.albedo), a.min, a.size));

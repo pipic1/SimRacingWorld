@@ -1,5 +1,4 @@
-//! Végétation et roches modelées : `.glb` lus dans `assets/models/vegetation/{trees,bushes,ferns}`
-//! et `assets/models/{rocks,stones}`.
+//! Végétation modelée : `.glb` lus dans `assets/models/vegetation/{trees,bushes,ferns}`.
 //!
 //! Tout fichier déposé dans un de ces dossiers est pris en compte, sans liste à tenir. Un nœud
 //! `nom_LOD0`, `nom_LOD1`… décrit un niveau de détail ; un fichier sans ces suffixes forme un
@@ -30,22 +29,16 @@ pub enum Category {
     Trees,
     Bushes,
     Ferns,
-    /// Blocs et affleurements.
-    Rocks,
-    /// Pierres et cailloux, vus de près seulement.
-    Stones,
 }
 
 impl Category {
-    const ALL: [Self; 5] = [Self::Trees, Self::Bushes, Self::Ferns, Self::Rocks, Self::Stones];
+    const ALL: [Self; 3] = [Self::Trees, Self::Bushes, Self::Ferns];
 
     fn folder(self) -> &'static str {
         match self {
             Self::Trees => "vegetation/trees",
             Self::Bushes => "vegetation/bushes",
             Self::Ferns => "vegetation/ferns",
-            Self::Rocks => "rocks",
-            Self::Stones => "stones",
         }
     }
 
@@ -56,8 +49,6 @@ impl Category {
             Self::Trees => world_gen::trees::RANGES,
             Self::Bushes => [35.0, 90.0, 260.0],
             Self::Ferns => [26.0, 50.0, 85.0],
-            Self::Rocks => [24.0, 70.0, 420.0],
-            Self::Stones => [16.0, 40.0, 90.0],
         }
     }
 
@@ -67,8 +58,6 @@ impl Category {
             Self::Trees => 9.0,
             Self::Bushes => 1.6,
             Self::Ferns => 0.5,
-            // Sans effet sur une matière minérale.
-            Self::Rocks | Self::Stones => 1.0,
         }
     }
 }
@@ -105,8 +94,6 @@ impl Pack {
             }
             "bush" => (Category::Bushes, false),
             "fern" => (Category::Ferns, false),
-            "crag" | "rock" | "mossy" => (Category::Rocks, false),
-            "stone" => (Category::Stones, false),
             _ => return Vec::new(),
         };
         let mut pool: Vec<usize> =
@@ -117,10 +104,6 @@ impl Pack {
                 *pool = some;
             }
         };
-        if matches!(category, Category::Rocks | Category::Stones) {
-            // Un bloc se cale contre ses voisins : seule son emprise compte.
-            return pool.into_iter().map(|i| (i, radius / self.plants[i].radius)).collect();
-        }
         if category == Category::Trees {
             narrow(&mut pool, &|p| p.file.starts_with("conifer") == conifer);
             if conifer {
@@ -312,7 +295,6 @@ fn harvest(
             };
             mip(&m.base_color_texture, if leafy { Mips::Leaves } else { Mips::Color });
             mip(&m.normal_map_texture, Mips::Normal);
-            mip(&m.occlusion_texture, Mips::Matter);
             if *quality == Quality::Low {
                 m.normal_map_texture = None;
             }
@@ -519,25 +501,10 @@ mod tests {
         assert_eq!(who("fern", 0.6), [5]);
         // Catégorie vide ou modèle sans rapport : le procédural reste.
         assert!(who("bush_a", 1.5).is_empty());
-        assert!(who("crag_a", 1.0).is_empty());
+        assert!(who("rock", 1.0).is_empty());
         assert!(who("log_a", 1.0).is_empty());
         let (_, fit) = pack.stand_ins("spruce_a", 22.0, 3.3)[0];
         assert!((fit - 0.99).abs() < 0.01, "largeur bornée : {fit}");
-    }
-
-    #[test]
-    fn rocks_fit_by_footprint() {
-        let pack = Pack {
-            plants: vec![
-                plant(Category::Rocks, "rock", 0.8),
-                plant(Category::Stones, "stone", 0.8),
-            ],
-            leafy: Vec::new(),
-        };
-        // Rayon du lot : 0,2 m ; la hauteur ne compte pas.
-        assert_eq!(pack.stand_ins("crag_b", 9.0, 2.0), [(0, 10.0)]);
-        assert_eq!(pack.stand_ins("stone_c", 0.3, 1.0), [(1, 5.0)]);
-        assert!(pack.stand_ins("coping_a", 0.3, 1.0).is_empty());
     }
 
     #[test]

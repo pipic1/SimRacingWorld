@@ -274,12 +274,7 @@ impl<'a> Shape<'a> {
         Self {
             lods: lods.collect(),
             // Un fichier aux niveaux incomplets fait case à part.
-            club: match p.category {
-                Category::Trees if count == 3 => Some(0),
-                Category::Rocks if count == 3 => Some(1),
-                Category::Stones if count == 2 => Some(2),
-                _ => None,
-            },
+            club: (p.category == Category::Trees && count == 3).then_some(0),
         }
     }
 
@@ -474,11 +469,14 @@ fn build(
         let bank = detailed.then(|| world_gen::bank_soil(size)).flatten();
         soils.extend(bank.or_else(|| soils.last().cloned()));
         ground_textures = Some(Arrays::new(&soils, detailed));
+        let face = detailed.then(|| world_gen::rock_face(size)).flatten();
         MaterialId::ALL
             .par_iter()
             .map(|&id| {
                 // La planche des arbres lointains montre une soixantaine de vues.
                 let source = match ground::LAYERS.iter().position(|l| *l == id) {
+                    // Les blocs ont leur propre roche, fracturée ; le sol garde sa patine.
+                    _ if id == MaterialId::Rock && face.is_some() => face.clone().unwrap(),
                     Some(k) => soils[k].clone(),
                     None if id == MaterialId::TreeFar => {
                         world_gen::textures::synthesize(id, 2 * size, project.seed)

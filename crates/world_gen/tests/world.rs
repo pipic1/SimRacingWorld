@@ -248,10 +248,19 @@ fn nothing_stands_on_the_road() {
                     let gap = gap_to_edge(&w, i.pos[0], i.pos[2]);
                     assert!(gap > if tree { 1.0 } else { 0.1 }, "{} à {gap} m", a.name);
                 }
-                let lift = i.pos[1] - w.ground(i.pos[0], i.pos[2]).height;
+                let ground = w.ground(i.pos[0], i.pos[2]);
+                let lift = i.pos[1] - ground.height;
                 // Les pierres de couronnement reposent sur un muret, le reste au sol.
-                let stone = a.name.starts_with("coping") || a.name.starts_with("mossy");
-                let (low, high) = if stone { (-0.2, 1.5) } else { (-0.8, 0.8) };
+                let stone = a.name.starts_with("coping") || a.name == "stone";
+                // Une falaise est montée en avant de la pente : ses vires portent de l'herbe.
+                let tuft = a.name.starts_with("grass") || a.name == "fern";
+                let (low, high) = match () {
+                    // Origine au centre du bloc.
+                    _ if a.name == "rock" => (-3.5, 2.5),
+                    _ if tuft && ground.normal[1] < 0.87 => (-0.8, 2.5),
+                    _ if stone => (-0.3, 1.5),
+                    _ => (-0.8, 0.8),
+                };
                 assert!((low..high).contains(&lift), "{} à {lift} m du sol", a.name);
                 assert!((i.pos[0] - b.center[0]).abs() <= CHUNK_SIZE * 0.5 + 0.1);
             }

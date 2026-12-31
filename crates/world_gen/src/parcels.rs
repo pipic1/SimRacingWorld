@@ -263,7 +263,7 @@ fn cairn(barriers: &mut Barriers, at: V2, seed: u64) {
         if barriers.site.main_outside(p) < 3.0 || barriers.site.road_outside(p) < 1.0 {
             continue;
         }
-        let model = if r(0x300 + k) < 0.5 { "rock_a" } else { "rock_b" };
+        let model = crate::rocks::ROCK;
         let pile = 0.35 * (1.0 - d / 1.5);
         let pos = [p[0], g.height - 0.08 + pile, p[1]];
         let scale = 0.35 + 0.5 * r(0x400 + k);

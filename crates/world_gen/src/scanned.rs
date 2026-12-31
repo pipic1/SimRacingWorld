@@ -69,6 +69,22 @@ pub fn bank_soil(size: u32) -> Option<PbrTextures> {
     }
 }
 
+/// Roche fracturée des blocs et des falaises, plus franche que la patine du terrain.
+pub fn rock_face(size: u32) -> Option<PbrTextures> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = size;
+        None
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut out = read(scan!("cliff"), size)?;
+        recolor(&mut out.albedo, [0.178, 0.156, 0.126], 0.55);
+        dull(&mut out.orm);
+        Some(out)
+    }
+}
+
 /// Pierre, terre et gravier secs : mats, sans aucun reflet.
 fn dull(orm: &mut [u8]) {
     for p in orm.as_chunks_mut::<4>().0 {

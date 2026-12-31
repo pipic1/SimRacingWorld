@@ -3,6 +3,7 @@
 use crate::Quality;
 use crate::impostor::ImpostorMaterial;
 use crate::leaf::LeafMaterial;
+use crate::rock::RockMaterial;
 use crate::tarmac::TarmacMaterial;
 use bevy::asset::embedded_asset;
 use bevy::ecs::system::EntityCommands;
@@ -59,6 +60,7 @@ pub enum Skin {
     Windy(Handle<FoliageMaterial>),
     Leaf(Handle<LeafMaterial>),
     Tarmac(Handle<TarmacMaterial>),
+    Rock(Handle<RockMaterial>),
     #[allow(dead_code)]
     Impostor(Handle<ImpostorMaterial>),
 }
@@ -70,6 +72,7 @@ impl Skin {
             Self::Windy(m) => entity.insert(MeshMaterial3d(m.clone())),
             Self::Leaf(m) => entity.insert(MeshMaterial3d(m.clone())),
             Self::Tarmac(m) => entity.insert(MeshMaterial3d(m.clone())),
+            Self::Rock(m) => entity.insert(MeshMaterial3d(m.clone())),
             Self::Impostor(m) => entity.insert(MeshMaterial3d(m.clone())),
         };
     }

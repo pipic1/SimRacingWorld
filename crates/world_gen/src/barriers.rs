@@ -131,7 +131,10 @@ impl Barriers<'_, '_> {
             while i < n {
                 let r = hash2(seed ^ 61, block, which);
                 let len = 12 + (hash2(seed ^ 62, block, which) * 24.0) as usize;
-                let kind = if r < biome.wall_density {
+                let cliff = path.nodes[i].cliff[which as usize] > crate::cliffs::LEAST;
+                let kind = if cliff {
+                    Kind::None
+                } else if r < biome.wall_density {
                     Kind::Wall
                 } else if r < biome.wall_density + biome.hedge_density
                     && path.nodes[i].pos[1] < hedge_top
@@ -238,8 +241,7 @@ impl Barriers<'_, '_> {
                 let model = match (r(0) < 0.5, r(3) < damp * if low { 1.1 } else { 0.25 }) {
                     (true, false) => "coping_a",
                     (false, false) => "coping_b",
-                    (true, true) => "mossy_a",
-                    (false, true) => "mossy_b",
+                    (_, true) => crate::rocks::STONE,
                 };
                 // Un petit muret a perdu des pierres : certaines gisent à son pied.
                 let side = if r(4) < 0.5 { -1.0 } else { 1.0 };

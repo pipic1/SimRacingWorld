@@ -4,6 +4,7 @@ use crate::banks::Set;
 use crate::geom::{Polygon, V2, chunk_of, smoothstep};
 use crate::landscape::Climate;
 use crate::models::Model;
+use crate::rocks::{ROCK, STONE};
 use crate::noise::{Rng, fbm, hash2, mix};
 use crate::site::Site;
 use crate::terrain::{LandCover, nearby};
@@ -440,10 +441,7 @@ fn understory(
                 v if v < 0.76 => ("bush_c", 0.5 + 0.6 * size),
                 // Blocs moussus : par amas aussi, jamais isolés.
                 v if v < 0.93 && rubble < 0.12 => continue,
-                v if v < 0.93 && block < 0.75 => {
-                    (if v < 0.85 { "mossy_a" } else { "mossy_b" }, 1.25 * block)
-                }
-                v if v < 0.93 => (if v < 0.85 { "rock_a" } else { "rock_b" }, block),
+                v if v < 0.93 => (ROCK, block),
                 v if v < 0.95 => ("stump", 0.8 + 0.5 * size),
                 v if v < 0.975 => ("log_a", 0.8 + 0.5 * size),
                 _ => ("log_b", 0.8 + 0.5 * size),
@@ -457,7 +455,7 @@ fn understory(
                 * (0.30 * smoothstep(0.02, 0.34, scrub) + 0.022)
                 * smoothstep(climate.timber_line() + 250.0, climate.timber_line(), g.height);
             match what {
-                v if v < stones => (if size < 0.5 { "rock_a" } else { "rock_b" }, 0.8 * block),
+                v if v < stones => (ROCK, 0.8 * block),
                 v if v < stones + bushes => match (v - stones) / bushes {
                     v if low && v < 0.22 => ("hawthorn", 0.35 + 0.45 * size),
                     v if low && v < 0.36 => ("hazel", 0.35 + 0.4 * size),
@@ -478,11 +476,7 @@ fn understory(
             (true, _) => (model, growth(seed, p)),
             _ => (model, scale),
         };
-        let sunk = if model.starts_with("rock") || model.starts_with("mossy") {
-            0.10 * scale
-        } else {
-            0.04
-        };
+        let sunk = if model == ROCK { 0.10 * scale } else { 0.04 };
         out.push(Candidate {
             item: Placement { model, pos: [p[0], g.height - sunk, p[1]], yaw: turn, scale },
             dist: d,
@@ -785,9 +779,8 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                     let band = sec.shoulder.clamp(0.45, 0.95);
                     let out_by = band * rng.unit().powf(1.5);
                     let (l, along) = (node.half + 0.04 + out_by, rng.range(0.0, 2.0));
-                    let model = ["stone_a", "stone_b", "stone_c"][(rng.unit() * 3.0) as usize];
                     let (yaw, scale) = (rng.range(0.0, TAU), rng.range(0.032, 0.095));
-                    put(model, l, along, yaw, scale, -0.1);
+                    put(STONE, l, along, yaw, scale, -0.1);
                 }
             }
             let heading = -node.forward[0].atan2(-node.forward[1]);
@@ -821,7 +814,7 @@ pub fn props(project: &TrackProject, world: &World) -> Vec<Placement> {
             PropKind::RoadSign => "road_sign",
             PropKind::StartArch => "start_arch",
             PropKind::Tree => [SPRUCE[0], OAK[0], BEECH[0]][k % 3],
-            PropKind::Rock => ["rock_a", "rock_b"][k % 2],
+            PropKind::Rock => ROCK,
         };
         let scale = if p.scale.is_finite() { p.scale.clamp(0.1, 10.0) } else { 1.0 };
         let y = world.ground(x, z).height;
@@ -840,10 +833,10 @@ pub fn props(project: &TrackProject, world: &World) -> Vec<Placement> {
 
 pub fn batches(models: &[Model], items: &[Placement], banks: &[Set]) -> Vec<InstanceBatch> {
     let mut map: BTreeMap<(usize, (i32, i32)), Vec<Instance>> = BTreeMap::new();
-    let free = items.iter().map(|p| (p, [0.0; 2]));
-    for (p, tilt) in free.chain(banks.iter().map(|s| (&s.item, s.tilt))) {
+    let free = items.iter().map(|p| (p, [0.0; 2], None));
+    for (p, tilt, exact) in free.chain(banks.iter().map(|s| (&s.item, s.tilt, s.stretch))) {
         let Some(k) = models.iter().position(|m| m.archetype.name == p.model) else { continue };
-        let (lean, stretch) = quirks(p);
+        let (lean, stretch) = exact.map_or_else(|| quirks(p), |s| ([0.0; 2], s));
         let lean = [lean[0] + tilt[0], lean[1] + tilt[1]];
         map.entry((k, chunk_of(p.pos[0], p.pos[2]))).or_default().push(Instance {
             pos: p.pos,
@@ -867,9 +860,8 @@ pub fn batches(models: &[Model], items: &[Placement], banks: &[Set]) -> Vec<Inst
 /// Renvoie l'inclinaison (rad) et l'étirement sur chaque axe.
 fn quirks(p: &Placement) -> (V2, [f32; 3]) {
     let (lean, stretch) = match p.model.split('_').next().unwrap_or(p.model) {
-        "rock" => (0.55, 0.24),
-        "coping" | "mossy" => (0.22, 0.22),
-        "crag" => (0.10, 0.14),
+        "rock" | "stone" => (0.55, 0.28),
+        "coping" => (0.22, 0.22),
         "bush" | "fern" => (0.05, 0.12),
         "grass" | "flower" => (0.13, 0.18),
         "hedge" => (0.03, 0.06),
