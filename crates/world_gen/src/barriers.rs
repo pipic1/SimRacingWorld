@@ -4,11 +4,16 @@ use crate::flora::Placement;
 use crate::geom::{MeshBank, Polygon, V2, V3, Vertex, chunk_of, dist2, lerp, normalize};
 use crate::landscape::Climate;
 use crate::noise::{hash2, value};
+use crate::path::{Node, Path};
 use crate::relief::Relief;
 use crate::site::Site;
 use crate::{Collider, ColliderShape, MaterialId, PhysicsClass};
 
 const WALL: f32 = 0.28;
+/// Écart de la glissière à l'emprise de la route.
+const RAIL_GAP: f32 = 0.45;
+/// Enfoncement de la glissière sous le profil de la route, vers l'accotement creusé.
+const RAIL_SET: f32 = 0.10;
 /// Teinte qui change la pierre grise en mousse.
 pub const MOSS: V3 = [0.56, 0.80, 0.28];
 
@@ -214,6 +219,7 @@ impl Barriers<'_, '_> {
                 kinds[i..(i + len).min(n)].fill(kind);
                 (i, block) = (i + len, block + 1);
             }
+            let beam = beam(path, side);
             let mut run: Vec<Post> = Vec::new();
             let mut current = Kind::None;
             for i in 0..=n {
@@ -222,13 +228,16 @@ impl Barriers<'_, '_> {
                     let kind = if exposed[i] { Kind::Rail } else { kinds[i] };
                     let node = &path.nodes[i];
                     let gap = match kind {
-                        Kind::Rail => 0.45,
+                        Kind::Rail => RAIL_GAP,
                         Kind::Wall => 1.0,
                         Kind::BarbedFence => 1.25,
                         _ => 1.4,
                     };
-                    let l = side * (node.half + sec.extra() + gap);
-                    let q = node.at(&sec, l);
+                    let l = match kind {
+                        Kind::Rail => beam[i][0],
+                        _ => node.half + sec.extra() + gap,
+                    };
+                    let q = node.at(&sec, side * l);
                     let p = [q[0], q[2]];
                     let urban = kind != Kind::Rail
                         && (town.sides[which as usize][i]
@@ -258,7 +267,7 @@ impl Barriers<'_, '_> {
                         slope[0].hypot(slope[1]) < 0.50
                             && (cover.seen(p).is_some()
                                 || cover.woods(&climate, p, g.height, slope, 4.0) < 0.28)
-                    }).map(|g| g.height);
+                    }).map(|g| if kind == Kind::Rail { beam[i][1] } else { g.height });
                     next = y.filter(|_| fits).map(|y| (kind, Post { p, y }));
                 }
                 let kind = next.map_or(Kind::None, |k| k.0);
@@ -822,7 +831,8 @@ impl Barriers<'_, '_> {
         self.collide(run, h, 0.08, 0.25);
     }
 
-    /// Glissière métallique à profil ondulé, visible des deux côtés.
+    /// Glissière métallique à profil ondulé, visible des deux côtés. `run` porte la ligne de la
+    /// lisse (voir `beam`) ; seuls les poteaux descendent chercher le sol.
     fn rail(&mut self, run: &[Post], side: f32) {
         const PROFILE: [V2; 5] =
             [[0.0, 0.77], [0.07, 0.68], [0.01, 0.61], [0.07, 0.54], [0.0, 0.45]];
@@ -874,8 +884,9 @@ impl Barriers<'_, '_> {
             if i % 2 == 0 {
                 let d = sides[i];
                 let c = [a.p[0] + side * d[0] * 0.09, a.p[1] + side * d[1] * 0.09];
+                let soil = self.site.ground.terrain(c[0], c[1]).map_or(a.y, |g| g.height);
                 mesh.push_box(
-                    [c[0] - 0.05, a.y - 0.4, c[1] - 0.05],
+                    [c[0] - 0.05, soil.min(a.y) - 0.4, c[1] - 0.05],
                     [c[0] + 0.05, a.y + 0.72 - sink(i), c[1] + 0.05],
                     1.0,
                     [0.36, 0.38, 0.40],
@@ -884,6 +895,35 @@ impl Barriers<'_, '_> {
         }
         self.collide(run, 0.8, 0.1, 0.15);
     }
+}
+
+/// Ligne d'une glissière en chaque nœud de la route : écart à l'axe et altitude de référence.
+/// Elle suit le profil lissé de la chaussée, pas le terrain à son pied : ni les bosses de
+/// l'accotement, ni les fossés, ni les variations de largeur ne la font onduler.
+fn beam(path: &Path, side: f32) -> Vec<V2> {
+    let n = path.nodes.len();
+    // Fenêtre de `r` nœuds de part et d'autre, resserrée aux bouts d'une route ouverte.
+    let window = |i: usize, r: usize| {
+        let r = if path.closed { r.min((n - 1) / 2) } else { r.min(i).min(n - 1 - i) };
+        (0..=2 * r).map(move |k| (i + n + k - r) % n)
+    };
+    let mean = |v: &[f32], r: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| window(i, r).map(|k| v[k]).sum::<f32>() / window(i, r).count() as f32)
+            .collect()
+    };
+    // Le plus large du voisinage, puis la moyenne : jamais plus près que l'écart voulu.
+    let gap = |k: usize| path.nodes[k].half + path.section.extra() + RAIL_GAP;
+    let wide: Vec<f32> = (0..n).map(|i| window(i, 5).map(gap).fold(gap(i), f32::max)).collect();
+    let away = mean(&wide, 5);
+    let edge: Vec<f32> = path
+        .nodes
+        .iter()
+        .zip(&away)
+        .map(|(node, l)| Node { ditch: [0.0; 2], ..*node }.at(&path.section, side * l)[1])
+        .collect();
+    let level = mean(&mean(&edge, 3), 3);
+    away.into_iter().zip(level).map(|(l, y)| [l, y - RAIL_SET]).collect()
 }
 
 /// Altitude du faîte en chaque point : bosselé de près, affaissé de loin en loin et éboulé
