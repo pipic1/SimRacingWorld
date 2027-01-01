@@ -200,16 +200,16 @@ impl Paving<'_> {
             .collect();
         let apex_alpha = |idx: usize, node: &Node, col: usize| -> f32 {
             let l = cols[col].half * node.half + cols[col].offset;
-            // En village (côté bordé d'un trottoir), `alpha = 2.0` sur toute la demi-chaussée
-            // (y compris l'axe central si un trottoir existe) : supprime net les lignes de rive
-            // rurales et le gravier/terre sans interpolation parasite.
+            // En village (côté bordé d'un trottoir), `alpha = STREET - distance à la bordure` sur
+            // toute la demi-chaussée (y compris l'axe si un trottoir existe) : supprime les lignes
+            // de rive et le gravier, et situe le caniveau au centimètre quelle que soit la largeur.
             let curbed = if l.abs() < 1e-3 {
                 town.sides[0][idx] || town.sides[1][idx]
             } else {
                 town.sides[(l > 0.0) as usize][idx]
             };
             if curbed {
-                return 2.0;
+                return STREET - (node.half - l.abs()).max(0.0);
             }
             if path.closed {
                 return 1.0;
@@ -589,8 +589,10 @@ impl Paving<'_> {
         bank: &mut MeshBank,
         ground: &mut Vec<GroundTriangle>,
     ) {
-        let plaster_tile = MaterialId::Plaster.tile_size();
-        let asphalt_tile = MaterialId::Asphalt.tile_size();
+        // Le moteur dessine bordure et trottoir avec `tarmac.wesl`, qui y trace les joints et la
+        // saleté ; les formats d'échange gardent la pierre ordinaire.
+        let shaded = self.verges.is_some();
+        let stone = if shaded { MaterialId::Asphalt } else { MaterialId::Plaster };
         let paths = std::iter::once(&self.relief.main).chain(&self.relief.roads);
         for (path, town) in paths.zip(towns) {
             for (side, nodes) in [-1.0f32, 1.0].into_iter().zip(&town.sides) {
@@ -600,62 +602,63 @@ impl Paving<'_> {
                         continue;
                     }
                     let (a, b) = (&path.nodes[i], &path.nodes[j]);
-                    // Pied de bordure, arête, puis fond du trottoir.
-                    let at = |node: &Node, out: f32, lift: f32| {
+                    // L'abscisse du nœud suivant est recalculée : continue au bouclage.
+                    let end = a.dist + (b.pos[0] - a.pos[0]).hypot(b.pos[2] - a.pos[2]);
+                    let at = |node: &Node, [out, lift]: V2| {
                         let mut p = node.at(&path.section, side * (node.half + out));
                         p[1] += lift;
                         p
                     };
-                    let strip = |from: (f32, f32), to: (f32, f32)| {
-                        [
-                            at(a, from.0, from.1),
-                            at(a, to.0, to.1),
-                            at(b, to.0, to.1),
-                            at(b, from.0, from.1),
-                        ]
-                    };
                     let mid = [(a.pos[0] + b.pos[0]) * 0.5, (a.pos[2] + b.pos[2]) * 0.5];
-                    let (inner, outer) = (CURB_AT, CURB_AT + SIDEWALK);
-                    // Bordure granit/béton gris froid (pas beige) et trottoir gris doux.
                     let stone_var = 0.94 + 0.10 * hash2(0xC08B, i as i32, (side > 0.0) as i32);
-                    for (family, mat, quad, rgb, walkable) in [
-                        (
-                            "curb",
-                            MaterialId::Plaster,
-                            strip((inner, -0.02), (inner + 0.025, CURB)),
-                            [0.40 * stone_var, 0.42 * stone_var, 0.45 * stone_var],
-                            false,
-                        ),
-                        (
-                            "curb",
-                            MaterialId::Plaster,
-                            strip((inner + 0.025, CURB), (inner + 0.165, CURB)),
-                            [0.54 * stone_var, 0.56 * stone_var, 0.59 * stone_var],
-                            true,
-                        ),
-                        (
-                            "sidewalk",
-                            MaterialId::Asphalt,
-                            strip((inner + 0.165, CURB), (outer, CURB)),
-                            [1.10, 1.13, 1.17],
-                            true,
-                        ),
-                        (
-                            "sidewalk",
-                            MaterialId::Plaster,
-                            strip((outer, CURB), (outer + 0.05, -0.16)),
-                            [0.40, 0.42, 0.44],
-                            false,
-                        ),
-                    ] {
-                        let tile = if mat == MaterialId::Plaster { plaster_tile } else { asphalt_tile };
-                        let mut quad = quad.map(|p| Vertex {
-                            p,
-                            n: [0.0, 1.0, 0.0],
-                            // Loin de l'axe en `u` : ni gomme ni poussière de chaussée.
-                            uv: [(p[0] + 4_000.0) / tile, p[2] / tile],
-                            c: rgb,
-                        });
+                    // Profil de la chaussée vers les maisons : face, arête abattue et dessus de la
+                    // bordure, trottoir, puis retombée dans la terre.
+                    let profile = [
+                        [CURB_AT, -0.02],
+                        [CURB_AT + 0.015, CURB - 0.02],
+                        [CURB_AT + 0.035, CURB],
+                        [CURB_AT + 0.165, CURB],
+                        [CURB_AT + SIDEWALK, CURB],
+                        [CURB_AT + SIDEWALK + 0.05, -0.16],
+                    ];
+                    let mut reach = 0.0;
+                    for (k, (family, mat, grey, mark, walkable)) in [
+                        ("curb", stone, [0.40, 0.42, 0.45], KERB, false),
+                        ("curb", stone, [0.47, 0.49, 0.52], KERB, false),
+                        ("curb", stone, [0.54, 0.56, 0.59], KERB, true),
+                        ("sidewalk", MaterialId::Asphalt, [1.10, 1.13, 1.17], FOOTWAY, true),
+                        ("sidewalk", stone, [0.40, 0.42, 0.44], FOOTWAY, false),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let (from, to) = (profile[k], profile[k + 1]);
+                        let start = reach;
+                        reach += (to[0] - from[0]).hypot(to[1] - from[1]);
+                        let tile = mat.tile_size();
+                        let rgb = match mat {
+                            MaterialId::Plaster => grey.map(|c: f32| c * stone_var),
+                            // Sans `tarmac.wesl` (qualité basse), la teinte éclaircit le bitume
+                            // jusqu'au béton.
+                            _ if mark == KERB => grey.map(|c: f32| c * stone_var * KERB_GAIN),
+                            _ => grey,
+                        };
+                        let corner = |node: &Node, along: f32, place: V2, across: f32| {
+                            let p = at(node, place);
+                            // Profil développé (signé par le côté) et abscisse, en mètres.
+                            let uv = if shaded {
+                                [side * across / tile, along / tile]
+                            } else {
+                                [(p[0] + 4_000.0) / tile, p[2] / tile]
+                            };
+                            Vertex { p, n: [0.0, 1.0, 0.0], uv, c: rgb }
+                        };
+                        let mut quad = [
+                            corner(a, a.dist, from, start),
+                            corner(a, a.dist, to, reach),
+                            corner(b, end, to, reach),
+                            corner(b, end, from, start),
+                        ];
                         let mut n = cross(sub(quad[1].p, quad[0].p), sub(quad[3].p, quad[0].p));
                         if n[1] < 0.0 {
                             quad.reverse();
@@ -665,7 +668,7 @@ impl Paving<'_> {
                         quad.iter_mut().for_each(|v| v.n = n.map(|c| c / len));
                         let class = PhysicsClass::Ground(SurfaceType::Asphalt);
                         let mesh = bank.mesh(family, mat, class, chunk_of(mid[0], mid[1]));
-                        mesh.push_fan(&quad);
+                        mesh.push_fan_rgba(&quad, &[if shaded { mark } else { 1.0 }; 4]);
                         if walkable {
                             ground.extend(upward(&quad).map(|(_, v)| GroundTriangle {
                                 p: v.map(|v| v.p),
@@ -865,6 +868,14 @@ impl Paving<'_> {
 const CURB_AT: f32 = -0.02;
 pub const SIDEWALK: f32 = 1.05;
 const CURB: f32 = 0.11;
+
+/// Repères lus par `tarmac.wesl` dans l'alpha des sommets : chaussée bordée (moins la distance
+/// à la bordure), bordure, trottoir. Hors village, l'alpha reste dans [0, 1].
+const STREET: f32 = 20.0;
+const KERB: f32 = 40.0;
+const FOOTWAY: f32 = 60.0;
+/// Rapport de clarté entre le béton d'une bordure et la texture du bitume.
+const KERB_GAIN: f32 = 8.0;
 
 /// Nœuds bordés d'un trottoir, à gauche puis à droite d'une chaussée.
 pub struct Sidewalk {
