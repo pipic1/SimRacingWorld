@@ -647,3 +647,31 @@ fn closed_circuit_gets_kerbs_start_grid_and_track_furniture() {
     assert!(count("tire_stack") > 0, "murs de pneus absents");
     assert!(count("brake_") > 0, "panneaux de freinage absents");
 }
+
+/// La lisse d'une glissière file avec la route : ni les bosses de l'accotement ni les fossés ne
+/// la font onduler, et elle reste à hauteur utile au-dessus du sol.
+#[test]
+fn guardrails_follow_the_road_not_the_ground() {
+    let w = generate(&hairpin()).unwrap();
+    // Base de chaque tronçon : milieu en plan et altitude.
+    let rails: Vec<_> = w
+        .colliders
+        .iter()
+        .filter_map(|c| match c.shape {
+            ColliderShape::Capsule { a, b, radius } if radius == 0.1 && c.softness == 0.15 => {
+                Some((a, b, (c.y[0] + c.y[1] - 0.5) * 0.5))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(rails.len() > 20, "glissières absentes : {}", rails.len());
+    for r in rails.windows(3).filter(|r| r[0].1 == r[1].0 && r[1].1 == r[2].0) {
+        let kink = (r[2].2 - 2.0 * r[1].2 + r[0].2).abs();
+        assert!(kink < 0.025, "glissière cassée de {:.1} cm en {:?}", kink * 100.0, r[1].0);
+    }
+    for (a, b, y) in rails {
+        let soil = w.ground((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5).height;
+        // La lisse commence 45 cm au-dessus de la base.
+        assert!((-0.30..0.40).contains(&(y - soil)), "base à {:.2} m du sol en {a:?}", y - soil);
+    }
+}
