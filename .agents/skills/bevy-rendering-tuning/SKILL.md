@@ -30,6 +30,9 @@ description: >-
    - Clear/light-haze days (`sky.fog_density < 0.0015`) must use `FogFalloff::ExponentialSquared { density: sky.fog_density.max(0.00068) }` so foreground tarmac (< 50 m) never looks milky.
 4. **Performance levers (> 0.5 ms GPU budget)**:
    - `VolumetricFog` steps: keep `16` on `High`, `24` on `Ultra`, disabled in `Cockpit`/`Bumper`.
+   - Both come from `camera.rs::shafts`, with `jitter` (meters) close to one step so TAA hides the slices. Density lives in `Sky::mist` (dry at noon, humid when the sun is low): raising it at noon washes out every background.
+   - Terrain shadows on `High` come from the shadow-only mesh in `umbra.rs`, not from the visible terrain.
+   - Exposure also follows terrain and cloud shade (`REGAIN`) and closes slightly when facing the sun (`DAZZLE`); low sun warms the white balance along the daylight locus (`DUSK`, temperature and tint together).
    - Keep `GroundShade` two-stage blob AO (`car.rs::shade()`) as the primary chassis grounding shadow so `ScreenSpaceAmbientOcclusion` can stay `Medium` on `High`.
    - Keep `assets.rs` texture formats intact: `albedo` = `Rgba8UnormSrgb`, `orm` & `normal` = `Rgba8Unorm`.
 

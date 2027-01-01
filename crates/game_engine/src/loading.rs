@@ -85,6 +85,8 @@ pub struct Built {
     pub ground_textures: Option<Arrays<Image>>,
     /// Sol naturel, accotements herbeux compris.
     pub ground: Vec<(Mesh, Aabb, Vec3)>,
+    /// Relief simplifié qui ne sert qu'aux ombres ; vide sous la qualité haute.
+    pub umbra: Vec<(Mesh, Aabb, Vec3)>,
     pub sky: Sky,
     pub openness: Openness,
     /// Lumière indirecte ; absente en qualité basse.
@@ -504,6 +506,9 @@ fn build(
             .into_iter()
             .collect()
     });
+    // En ultra, le terrain détaillé projette lui-même son ombre.
+    let umbra =
+        if quality == Quality::High { crate::umbra::tiles(&world) } else { Vec::new() };
     let openness = crate::openness::bake(&world, detailed);
     let sky = sky::bake(&project.biome, project.seed, quality);
     let baking = Instant::now();
@@ -534,6 +539,7 @@ fn build(
         textures,
         ground_textures,
         ground,
+        umbra,
         sky,
         openness,
         bounce,

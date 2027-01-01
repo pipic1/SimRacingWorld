@@ -3,11 +3,12 @@
 use crate::Quality;
 use crate::assets::TextureSet;
 use crate::camera::GameCamera;
+use crate::exposure::Daylight;
 use crate::foliage::{self, FoliageMaterial, Skin};
 use crate::ground::{self, Arrays, GroundMaterial};
 use crate::leaf::LeafMaterial;
 use crate::loading::{Built, Cell, Coat, Loader, News};
-use crate::sky::{GLOW_EXPONENT, Sky};
+use crate::sky::{GLOW_EXPONENT, SKY_UNIT, Sky};
 use crate::stage::{Frozen, Stage, Tick};
 use crate::tape::{self, TapeMaterial};
 use crate::rock::{self, RockMaterial};
@@ -15,7 +16,7 @@ use crate::tarmac::{self, Tarmac, TarmacMaterial};
 use crate::town_sign;
 use crate::vegetation::Skins;
 use crate::water::{WaterCoat, WaterMaterial};
-use crate::{bounce, clouds};
+use crate::{bounce, clouds, umbra};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Exposure;
 use bevy::camera::primitives::Aabb;
@@ -104,6 +105,7 @@ fn spawn_sun(mut commands: Commands, quality: Res<Quality>) {
             ..default()
         },
         VolumetricLight,
+        umbra::sun_layers(),
         cascades(*quality),
     ));
 }
@@ -238,6 +240,7 @@ fn receive(
         world,
         chunks,
         ground,
+        umbra: shadow_relief,
         models,
         cells,
         sky,
@@ -317,6 +320,26 @@ fn receive(
             }
         }
     }
+    // Le relief, lointain compris, arrête le soleil sans apparaître deux fois à l'image.
+    let shade_mat = (*quality >= Quality::High).then(|| standard.add(umbra::material()));
+    let casts = *quality == Quality::Ultra || !shadow_relief.is_empty();
+    let caster = |mesh: Handle<Mesh>, aabb: Aabb, origin: Vec3| {
+        shade_mat.clone().map(|mat| {
+            (
+                Mesh3d(mesh),
+                MeshMaterial3d(mat),
+                Transform::from_translation(origin),
+                aabb,
+                umbra::caster_layer(),
+                ChildOf(root),
+            )
+        })
+    };
+    for (mesh, aabb, origin) in shadow_relief {
+        if let Some(shape) = caster(meshes.add(mesh), aabb, origin) {
+            commands.spawn(shape);
+        }
+    }
     let tape_mat = (*quality > Quality::Low).then(|| tapes.add(tape::material()));
     for chunk in chunks {
         let mut entity = commands.spawn((
@@ -352,8 +375,12 @@ fn receive(
             ..default()
         });
         for (mesh, aabb, origin) in horizon.sectors {
+            let mesh = meshes.add(mesh);
+            if let Some(shape) = caster(mesh.clone(), aabb, origin) {
+                commands.spawn(shape);
+            }
             commands.spawn((
-                Mesh3d(meshes.add(mesh)),
+                Mesh3d(mesh),
                 MeshMaterial3d(material.clone()),
                 Transform::from_translation(origin),
                 aabb,
@@ -411,17 +438,20 @@ fn receive(
                 // Fondu croisé sur 8 % : évite les sauts visibles en roulant.
                 let fade = |d: f32| if d > 0.0 { d * 0.96..d * 1.04 } else { 0.0..0.0 };
                 let end = if k + 1 == count { 1e6..1e6 } else { fade(lod.end) };
+                // Les houppiers de mi-distance portent leur ombre jusqu'à la fusion des cases ;
+                // celle des petites plantes ne se lirait pas.
+                let shade = k == 0 || (k == 1 && lod.end >= 80.0 && *quality >= Quality::High);
                 let range =
                     VisibilityRange { start_margin: fade(lod.start), end_margin: end, ..default() };
                 for (id, mesh, aabb) in lod.parts {
                     let (near_skin, far_skin) = skin_of(id);
-                    // LOD ≥ 1 : shader simple (sans vent ni bruit par feuille) et sans ombre portée.
+                    // LOD ≥ 1 : shader simple (sans vent ni bruit par feuille).
                     // Les plantes modelées gardent vent et teinte propre jusqu'à la fusion.
                     let own = matches!(id, Coat::Plant(..));
                     let skin = if k == 0 || own { near_skin.clone() } else { far_skin.clone() };
                     let no_shadow = !model.cast_shadow
                         || shadowless(id)
-                        || (k > 0 && id.is_foliage());
+                        || (!shade && id.is_foliage());
                     parts.push((skin, no_shadow, (Mesh3d(meshes.add(mesh)), aabb, range.clone())));
                 }
             }
@@ -454,6 +484,14 @@ fn receive(
         .collect();
 
     light(&sky, &mut sun);
+    commands.insert_resource(Daylight {
+        way: sky.sun_dir,
+        share: sky.sun_share,
+        tint: vec3(sky.sun_color.red, sky.sun_color.green, sky.sun_color.blue),
+        glare: sky.glare,
+        mist: sky.mist,
+        relief: casts,
+    });
     // Ratio soleil / IBL calibré : évite l'effet ciel laiteux tout en gardant les sous-bois lisibles.
     let ambient = if *quality == Quality::Low { 1.85 } else { 1.18 };
     let eye_y = if world.line.samples.is_empty() {
@@ -468,9 +506,15 @@ fn receive(
     let start = world.line.samples.first().map_or(Vec3::ZERO, |s| s.pos.into());
     let shade = clouds::cast(project.biome.sun, project.seed, start, &mut sun.1, &mut images);
     match shade {
-        Some(shade) => commands.entity(sun.2).insert(shade),
-        None => commands.entity(sun.2).remove::<DirectionalLightTexture>(),
-    };
+        Some((texture, mask)) => {
+            commands.entity(sun.2).insert(texture);
+            commands.insert_resource(mask);
+        }
+        None => {
+            commands.entity(sun.2).remove::<DirectionalLightTexture>();
+            commands.remove_resource::<clouds::CloudMask>();
+        }
+    }
 
     let mut next = Stage::new(world, &project);
     if let Some(old) = &stage {
@@ -510,7 +554,7 @@ fn dress_camera(
         FogFalloff::ExponentialSquared { density: sky.fog_density.max(0.00038) }
     };
     commands.entity(camera).insert((
-        Skybox { image: Some(images.add(sky.background)), brightness: 1.0, ..default() },
+        Skybox { image: Some(images.add(sky.background)), brightness: SKY_UNIT, ..default() },
         EnvironmentMapLight {
             diffuse_map: images.add(sky.diffuse),
             specular_map: images.add(sky.specular),

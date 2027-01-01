@@ -413,11 +413,7 @@ fn animate(
                         crate::camera::CameraKind::Cockpit | crate::camera::CameraKind::Bumper
                     );
                     if !onboard && has_volumetric.is_none() {
-                        commands.entity(entity).insert(VolumetricFog {
-                            step_count: if *quality == Quality::Ultra { 24 } else { 16 },
-                            ambient_intensity: 0.0,
-                            ..default()
-                        });
+                        commands.entity(entity).insert(crate::camera::shafts(*quality));
                     }
                 }
                 intro.phase = IntroPhase::Done;

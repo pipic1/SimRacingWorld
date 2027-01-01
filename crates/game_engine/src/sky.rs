@@ -29,6 +29,13 @@ const FOG_LAYER: f32 = 60.0;
 /// Exposant et intensité du halo solaire dans la brume.
 pub const GLOW_EXPONENT: f32 = 10.0;
 
+/// Unité du fond de ciel (cd/m²) : le disque solaire dépasserait sinon ce que tient un flottant
+/// de 16 bits. À rendre par `Skybox::brightness`.
+pub const SKY_UNIT: f32 = 1024.0;
+/// Luminance du disque solaire pour un éclairement de 1 lux. La vraie vaut deux cents fois plus ;
+/// celle-ci suffit à un blanc franc, auquel `film.wesl` reconnaît un soleil dégagé.
+const DISK: f32 = 60.0;
+
 pub struct Sky {
     pub background: Image,
     pub diffuse: Image,
@@ -38,6 +45,12 @@ pub struct Sky {
     pub sun_color: LinearRgba,
     pub sun_lux: f32,
     pub ev100: f32,
+    /// Lumière du soleil sur un sol plat, rapportée à celle du ciel.
+    pub sun_share: f32,
+    /// Force de l'éblouissement, de 0 (soleil voilé) à 1.
+    pub glare: f32,
+    /// Densité de la brume proche, où se dessinent les rayons de soleil.
+    pub mist: f32,
     /// Couleur du brouillard, exposition comprise.
     pub fog_color: LinearRgba,
     /// Part de la lumière du soleil renvoyée par la brume face à lui.
@@ -94,8 +107,9 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
     // La diffusion simple jaunit les longs trajets ; de jour, la brume d'Auvergne/montagne
     // est bleu-ardoise lumineux pour détacher les dômes et crêtes.
     let grey = m.fog.element_sum() / 3.0;
-    let day = ((m.sun.y - 0.10) / 0.28).clamp(0.0, 1.0);
-    m.fog = m.fog.lerp(Vec3::new(0.74, 0.90, 1.24) * grey, 0.30 + 0.60 * day);
+    // Soleil bas : elle garde au contraire sa couleur chaude.
+    let day = ((m.sun.y - 0.16) / 0.22).clamp(0.0, 1.0);
+    m.fog = m.fog.lerp(Vec3::new(0.74, 0.90, 1.24) * grey, 0.05 + 0.85 * day);
     let ambient = sky_lux / PI;
     m.cloud_shade = ambient * 0.9 + m.sun_lux * 0.05;
     m.cloud_light = ambient * 0.9 + m.sun_lux * 0.30;
@@ -117,7 +131,7 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
         Quality::Medium => 512,
         Quality::High | Quality::Ultra => 1024,
     };
-    let background = cubemap(&[render(face, |d| m.radiance(d, true))]);
+    let background = cubemap(&[render(face, |d| m.radiance(d, true) / SKY_UNIT)]);
 
     // Éclairage ambiant : le disque solaire est exclu, la lumière directe s'en charge.
     let source = render(16, |d| m.radiance(d, false));
@@ -147,6 +161,12 @@ pub fn bake(biome: &BiomeSettings, seed: u64, quality: Quality) -> Sky {
         sun_color: LinearRgba::rgb(tint.x, tint.y, tint.z),
         sun_lux,
         ev100,
+        sun_share: luma(m.sun_lux) * m.sun.y / luma(sky_lux).max(1.0),
+        glare: if m.overcast { 0.0 } else { (-3.0 * biome.fog.clamp(0.0, 1.0).powi(2)).exp() },
+        // L'humidité du matin et du soir ; à midi l'air est sec, et un voile blanchirait tout.
+        mist: 0.0010
+            + 0.0030 * (1.0 - (m.sun.y - 0.2) / 0.5).clamp(0.0, 1.0)
+            + 0.0100 * biome.fog.clamp(0.0, 1.0).powi(2),
         fog_color: LinearRgba::rgb(fog.x, fog.y, fog.z),
         fog_glow: m.fog_glow,
         fog_density: m.fog_density,
@@ -298,8 +318,9 @@ impl Air {
                     // Disque élargi à 0,6° et couronne, adoucis par la définition.
                     let angle = dir.dot(self.sun).clamp(-1.0, 1.0).acos().to_degrees();
                     let disk = 1.0 - ((angle - 0.25) / 0.25).clamp(0.0, 1.0);
-                    let halo = 0.0012 * (-angle * 0.9).exp();
-                    c += self.sun_lux * 60.0 * (disk * 0.35 + halo) * (1.0 - 0.9 * alpha);
+                    // Couronne serrée, puis large auréole que la brume sèche étale autour.
+                    let halo = 0.25 * (-angle * 1.8).exp() + 0.03 * (-angle * 0.25).exp();
+                    c += self.sun_lux * (disk * DISK + halo) * (1.0 - 0.9 * alpha);
                 }
             }
             c

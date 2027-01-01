@@ -1,9 +1,13 @@
-//! Adaptation de l'exposition : sous une voûte d'arbres ou dans leur ombre, l'image s'éclaircit
-//! comme le ferait l'œil ou une caméra, puis revient à la normale en plein champ.
+//! Adaptation de l'exposition : sous une voûte d'arbres, à l'ombre d'une montagne ou d'un nuage,
+//! l'image s'éclaircit comme le ferait l'œil ou une caméra, puis revient à la normale en plein
+//! soleil ; face à lui, elle se ferme un peu.
 
 use crate::camera::GameCamera;
+use crate::clouds::CloudMask;
+use crate::scene::Sun;
 use crate::settings::Settings;
 use crate::stage::{Frozen, Stage, Tick};
+use crate::umbra;
 use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
 use std::sync::Arc;
@@ -14,11 +18,42 @@ use world_gen::World;
 pub const OPEN: f32 = 0.38;
 pub const OPEN_AGX: f32 = 0.30;
 const DEEP: f32 = 1.25;
+/// Balance des blancs en plein jour (ACES, AgX), et ce qu'y ajoute un soleil rasant.
+pub const WARM: [f32; 2] = [0.015, 0.018];
+const DUSK: f32 = 0.022;
+/// Équilibre vert-magenta qui va avec.
+pub const TINT: f32 = -0.005;
 /// Maille de la carte et rayon regardé autour de la voiture (m).
 const CELL: f32 = 12.0;
 const REACH: f32 = 26.0;
 /// Temps d'adaptation (s).
 const PACE: f32 = 1.4;
+
+/// Part de la lumière perdue que l'adaptation rattrape : au-delà, l'ombre ne se sent plus.
+const REGAIN: f32 = 0.6;
+/// Ce que perd l'image face au soleil (diaphragmes).
+const DAZZLE: f32 = 0.35;
+
+/// Soleil du monde courant.
+#[derive(Resource)]
+pub struct Daylight {
+    /// Direction vers le soleil.
+    pub way: Vec3,
+    /// Éclairement du soleil sur un sol plat, rapporté à celui du ciel.
+    pub share: f32,
+    /// Teinte du soleil, et force de son éblouissement : nulle par temps couvert.
+    pub tint: Vec3,
+    pub glare: f32,
+    /// Densité de la brume où se dessinent les rayons de soleil.
+    pub mist: f32,
+    /// Le relief projette son ombre à l'image.
+    pub relief: bool,
+}
+
+/// Diaphragmes rendus quand il ne reste que la part `lit` du soleil.
+fn regain(share: f32, lit: f32) -> f32 {
+    REGAIN * ((1.0 + share) / (1.0 + share * lit)).log2()
+}
 
 /// Ombre des arbres sur la voiture, adoucie dans le temps : 0 en plein ciel, 1 en forêt fermée.
 #[derive(Resource, Default)]
@@ -105,9 +140,17 @@ fn adapt(
     stage: Option<Res<Stage>>,
     mut canopy: Local<Canopy>,
     mut shade: ResMut<Shade>,
-    mut grading: Single<&mut ColorGrading, With<GameCamera>>,
+    // Diaphragmes rattrapés à l'ombre, puis éblouissement.
+    mut eye: Local<Vec2>,
+    camera: Single<(&mut ColorGrading, &Transform), With<GameCamera>>,
+    (daylight, clouds, sun): (
+        Option<Res<Daylight>>,
+        Option<Res<CloudMask>>,
+        Single<&Transform, With<Sun>>,
+    ),
 ) {
     let Some(stage) = stage else { return };
+    let (mut grading, view) = camera.into_inner();
     let world = Arc::as_ptr(&stage.world) as usize;
     let fresh = canopy.world != world;
     if fresh {
@@ -119,9 +162,36 @@ fn adapt(
     let at = vec2(p.x, p.z);
     let cover = canopy.at(at).max(0.8 * sheltered(&canopy, at, stage.sun));
     shade.0 += (cover - shade.0) * step;
-    let next = base + settings.brightness + DEEP * shade.0;
+    let mut goal = Vec2::ZERO;
+    let warm = WARM[usize::from(!settings.aces)];
+    let mut dusk = 0.0;
+    if let Some(day) = daylight {
+        // Comme un appareil réglé sur la lumière du jour : le soir reste doré.
+        if day.glare > 0.0 {
+            dusk = DUSK * ((0.42 - day.way.y) / 0.2).clamp(0.0, 1.0);
+        }
+        let roof = p + Vec3::Y;
+        let veiled = clouds.map_or(1.0, |c| c.at(&sun, roof));
+        let behind = day.relief
+            && settings.shadows
+            && umbra::hidden(&stage.world.terrain.grid, roof, day.way);
+        let lit = if behind { 0.0 } else { veiled };
+        // La voûte a déjà fait sa part : les deux ombres ne s'ajoutent pas.
+        let open = 1.0 - shade.0;
+        let facing = ((view.forward().dot(day.way) - 0.75) / 0.25).clamp(0.0, 1.0);
+        let strength = (day.share / 0.8).min(1.0);
+        goal =
+            vec2(open * regain(day.share, lit), open * lit * strength * DAZZLE * facing * facing);
+    }
+    *eye = eye.lerp(goal, step);
+    let next = base + settings.brightness + DEEP * shade.0 + eye.x - eye.y;
     if (next - grading.global.exposure).abs() > 1e-4 {
         grading.global.exposure = next;
+    }
+    if grading.global.temperature != warm + dusk {
+        grading.global.temperature = warm + dusk;
+        // Le long de la courbe de la lumière du jour, sinon le soir vire au rose.
+        grading.global.tint = TINT - dusk;
     }
 }
 
@@ -136,6 +206,17 @@ impl Plugin for ExposurePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shade_gives_back_only_part_of_the_lost_light() {
+        for share in [0.2, 0.9, 5.0] {
+            assert_eq!(regain(share, 1.0), 0.0);
+            let lost = (1.0f32 + share).log2();
+            let back = regain(share, 0.0);
+            assert!(back > 0.4 * lost && back < 0.8 * lost, "{back} pour {lost}");
+            assert!(regain(share, 0.3) < back);
+        }
+    }
 
     #[test]
     fn forest_is_darker_than_open_country() {

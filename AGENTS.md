@@ -21,6 +21,10 @@
    - Caisse : `bodywork.rs` (contour vu de dessus + profils en hauteur) et `livery.rs` partagent les mêmes coordonnées `(s, hauteur)` ; prises d'air et optiques y sont creusées et peintes par les mêmes fonctions. La boue garde l'ancien dépliage (`side_uv`/`top_uv` de `car.rs`), que lit `mud.wesl`. Après une retouche de la caisse, relancer `bake_light`.
 3. **Brouillard & premier plan** (`crates/game_engine/src/scene.rs`) :
    - Par temps clair (`sky.fog_density < 0.0015`), utiliser `FogFalloff::ExponentialSquared` pour garder l'asphalte du premier plan net (`< 0,05 %` à 30 m) et n'installer la brume bleutée que sur les reliefs lointains. Réserver `Exponential` au brouillard météo dense.
+   - Ombre du relief (`umbra.rs`) : maillage simplifié sur un calque que seul le soleil voit, `cull_mode: Face::Front`. Ne pas repasser en `Face::Back` (pentes tachées) ni rendre le terrain détaillé projeteur en `High`.
+   - La brume volumétrique de Bevy ignore l'ombre des nuages : `camera.rs::veil` règle `FogVolume::light_intensity` ; densité dans `Sky::mist`. Trop dense à midi, elle voile tous les fonds.
+   - Éblouissement du soleil : dans `film.wesl`, pas par le `Bloom` (il écrase les très petites sources). Il reconnaît le disque à son blanc pur : garder `sky.rs::DISK` assez haut.
+   - Suite des travaux sur la lumière : `docs/TODO_LUMIERE.md`.
 4. **Espaces colorimétriques** (`crates/game_engine/src/assets.rs`) :
    - `albedo` → `Rgba8UnormSrgb` ; `orm` (AO/roughness/metallic) et `normal` → `Rgba8Unorm` linéaire. Ne pas casser cette séparation.
 5. **Shaders `.wesl`** :

@@ -40,6 +40,7 @@ mod splits;
 mod stage;
 mod telemetry;
 mod town_sign;
+mod umbra;
 mod vegetation;
 mod vehicle;
 mod water;

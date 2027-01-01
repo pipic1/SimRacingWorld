@@ -18,6 +18,20 @@ const THROUGH: f32 = 0.24;
 /// Vent en altitude (m/s).
 const WIND: Vec3 = Vec3::new(8.0, 0.0, 4.5);
 
+/// Le même masque côté processeur : dit si la voiture est sous un nuage.
+#[derive(Resource)]
+pub struct CloudMask(Vec<f32>);
+
+impl CloudMask {
+    /// Part du soleil qui atteint `p`, selon la projection que fait Bevy du motif.
+    pub fn at(&self, sun: &Transform, p: Vec3) -> f32 {
+        let local = (sun.rotation.inverse() * (p - sun.translation) / sun.scale).xy();
+        let uv = local * vec2(-0.5, 0.5) + 0.5;
+        let c = ((uv - uv.floor()) * SIDE as f32).as_uvec2().min(UVec2::splat(SIDE - 1));
+        self.0[(c.y * SIDE + c.x) as usize]
+    }
+}
+
 pub struct CloudsPlugin;
 
 impl Plugin for CloudsPlugin {
@@ -79,7 +93,7 @@ pub fn cast(
     start: Vec3,
     sun: &mut Transform,
     images: &mut Assets<Image>,
-) -> Option<DirectionalLightTexture> {
+) -> Option<(DirectionalLightTexture, CloudMask)> {
     if preset == SunPreset::Overcast {
         return None;
     }
@@ -105,7 +119,8 @@ pub fn cast(
         RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::linear();
-    Some(DirectionalLightTexture { image: images.add(image), tiled: true })
+    let texture = DirectionalLightTexture { image: images.add(image), tiled: true };
+    Some((texture, CloudMask(light)))
 }
 
 #[cfg(test)]

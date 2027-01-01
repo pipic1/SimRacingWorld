@@ -1,5 +1,8 @@
-//! Vignette et grain de pellicule, très discrets, sur l'image finale (l'interface reste nette).
+//! Vignette, grain de pellicule et éblouissement du soleil, sur l'image finale (l'interface reste
+//! nette). Le `Bloom` de Bevy ne peut pas éblouir : il écrase exprès les très petites sources.
 
+use crate::camera::GameCamera;
+use crate::exposure::Daylight;
 use bevy::asset::embedded_asset;
 use bevy::core_pipeline::Core3dSystems;
 use bevy::core_pipeline::fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin};
@@ -17,11 +20,15 @@ use bevy::shader::ShaderRef;
 pub struct Film {
     /// Vignette, grain, graine du grain ; le quatrième est libre.
     pub look: Vec4,
+    /// Place du soleil à l'image (0 à 1), rayon de son disque en hauteurs d'image, force.
+    pub sun: Vec4,
+    /// Teinte de l'éblouissement.
+    pub glare: Vec4,
 }
 
 impl Film {
     pub fn subtle() -> Self {
-        Self { look: vec4(0.2, 0.035, 0.0, 0.0) }
+        Self { look: vec4(0.2, 0.035, 0.0, 0.0), ..default() }
     }
 }
 
@@ -42,11 +49,33 @@ fn roll(time: Res<Time>, mut films: Query<&mut Film>) {
     }
 }
 
+/// Suit le soleil à l'image. Après la caméra, pour ne pas traîner d'une image.
+fn aim(
+    daylight: Option<Res<Daylight>>,
+    camera: Single<(&Transform, &Projection, &mut Film), With<GameCamera>>,
+) {
+    let (view, projection, mut film) = camera.into_inner();
+    let (Some(day), Projection::Perspective(lens)) = (daylight, projection) else { return };
+    let way = view.rotation.inverse() * day.way;
+    let half = (0.5 * lens.fov).tan();
+    let place = vec2(way.x / lens.aspect_ratio, -way.y) / (-way.z).max(1e-3) / half;
+    // Hors du cadre ou sur son bord, l'éblouissement s'éteint en douceur.
+    let inside = ((1.0 - place.abs().max_element()) / 0.08).clamp(0.0, 1.0);
+    let force = if way.z < 0.0 { inside * day.glare } else { 0.0 };
+    film.sun = (0.5 + 0.5 * place).extend(DISK / half).extend(force);
+    film.glare = day.tint.extend(0.0);
+}
+
+/// Demi-tangente du rayon du disque dessiné par `sky.rs` (0,35°).
+const DISK: f32 = 0.0031;
+
 pub struct FilmPlugin;
 
 impl Plugin for FilmPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "film.wesl");
-        app.add_plugins(FullscreenMaterialPlugin::<Film>::default()).add_systems(Update, roll);
+        app.add_plugins(FullscreenMaterialPlugin::<Film>::default())
+            .add_systems(Update, roll)
+            .add_systems(PostUpdate, aim);
     }
 }

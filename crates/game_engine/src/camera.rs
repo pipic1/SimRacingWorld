@@ -1,7 +1,10 @@
 //! Caméras de jeu.
 
 use crate::Quality;
+use crate::clouds::CloudMask;
+use crate::exposure::Daylight;
 use crate::film::Film;
+use crate::scene::Sun;
 use crate::settings::Settings;
 use crate::stage::{Stage, Tick};
 use bevy::anti_alias::taa::TemporalAntiAliasing;
@@ -279,7 +282,9 @@ fn spawn(mut commands: Commands, quality: Res<Quality>, settings: Res<Settings>)
     dress(&mut camera, *quality, &settings);
     commands.spawn((
         Veil,
-        FogVolume { density_factor: 0.0085, ..default() },
+        // L'air diffuse la lumière bien plus qu'il ne l'absorbe.
+        // Densité et éclairement : voir `veil`.
+        FogVolume { density_factor: 0.0, absorption: 0.05, ..default() },
         Transform::from_scale(vec3(180.0, 44.0, 180.0)),
     ));
 }
@@ -291,8 +296,8 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         // ni `contrast > 1` qui écrasent la forêt dans le noir pur).
         let global = ColorGradingGlobal {
             exposure: crate::exposure::OPEN,
-            temperature: 0.015,
-            tint: -0.005,
+            temperature: crate::exposure::WARM[0],
+            tint: crate::exposure::TINT,
             post_saturation: 1.04,
             ..default()
         };
@@ -307,8 +312,8 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         // AgX : dynamique filmique avec noirs profonds dans les murets/châssis et sous-bois lisibles.
         let global = ColorGradingGlobal {
             exposure: crate::exposure::OPEN_AGX,
-            temperature: 0.018,
-            tint: -0.005,
+            temperature: crate::exposure::WARM[1],
+            tint: crate::exposure::TINT,
             post_saturation: 1.18,
             ..default()
         };
@@ -351,21 +356,34 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         }
     }
     if high && settings.volumetrics {
-        // Pas d'ambiance : Bevy la compte à rebours, la plus forte sur ce qui touche l'objectif,
-        // et tout l'habitacle passait au gris. 16 pas en High gardent le coût GPU contenu.
-        camera.insert(VolumetricFog {
-            step_count: if ultra { 24 } else { 16 },
-            ambient_intensity: 0.0,
-            ..default()
-        });
+        camera.insert(shafts(quality));
     }
+}
+
+/// Rayons de soleil dans la brume. Sans ambiance : Bevy la compte à rebours, la plus forte sur ce
+/// qui touche l'objectif, et tout l'habitacle passait au gris.
+pub fn shafts(quality: Quality) -> VolumetricFog {
+    // Peu de pas pour contenir le coût, mais décalés d'une image à l'autre de la longueur d'un
+    // pas environ : le TAA les fond au lieu de laisser voir des tranches.
+    let (step_count, jitter) = if quality == Quality::Ultra { (24, 4.0) } else { (16, 6.0) };
+    VolumetricFog { step_count, jitter, ambient_intensity: 0.0, ..default() }
 }
 
 fn veil(
     camera: Single<&Transform, (With<GameCamera>, Without<Veil>)>,
-    mut veil: Single<&mut Transform, With<Veil>>,
+    veil: Single<(&mut Transform, &mut FogVolume), With<Veil>>,
+    daylight: Option<Res<Daylight>>,
+    clouds: Option<Res<CloudMask>>,
+    sun: Single<&Transform, (With<Sun>, Without<Veil>)>,
 ) {
-    veil.translation = camera.translation + Vec3::Y * 8.0;
+    let (mut place, mut mist) = veil.into_inner();
+    place.translation = camera.translation + Vec3::Y * 8.0;
+    if let Some(day) = daylight {
+        mist.density_factor = day.mist;
+        // Bevy n'applique pas l'ombre des nuages à la brume : elle resterait en plein soleil
+        // au-dessus d'un décor assombri.
+        mist.light_intensity = clouds.map_or(1.0, |c| c.at(&sun, camera.translation));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -398,11 +416,7 @@ pub(crate) fn follow(
     let onboard = matches!(rig.kind(), CameraKind::Cockpit | CameraKind::Bumper);
     let want_fog = *quality >= Quality::High && settings.volumetrics && !onboard;
     if want_fog && has_fog.is_none() {
-        commands.entity(entity).insert(VolumetricFog {
-            step_count: if *quality == Quality::Ultra { 24 } else { 16 },
-            ambient_intensity: 0.0,
-            ..default()
-        });
+        commands.entity(entity).insert(shafts(*quality));
     } else if !want_fog && has_fog.is_some() {
         commands.entity(entity).remove::<VolumetricFog>();
     }
