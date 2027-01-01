@@ -174,7 +174,7 @@ fn adapt(
         let veiled = clouds.map_or(1.0, |c| c.at(&sun, roof));
         let behind = day.relief
             && settings.shadows
-            && umbra::hidden(&stage.world.terrain.grid, roof, day.way);
+            && umbra::hidden(&stage.world.terrain.grid, roof, day.way, umbra::HILLS);
         let lit = if behind { 0.0 } else { veiled };
         // La voûte a déjà fait sa part : les deux ombres ne s'ajoutent pas.
         let open = 1.0 - shade.0;

@@ -91,7 +91,9 @@ impl Plugin for ScenePlugin {
             .init_resource::<Settling>()
             .add_systems(Startup, spawn_sun)
             .add_systems(PreUpdate, receive)
-            .add_systems(Update, refresh_flora.in_set(Tick::Show));
+            .add_systems(Update, refresh_flora.in_set(Tick::Show))
+            // Après la caméra, avant que Bevy ne place les volumes.
+            .add_systems(PostUpdate, bounce::pick.before(TransformSystems::Propagate));
     }
 }
 

@@ -18,11 +18,14 @@ Issue de l'audit de la lumière. Un lot se coche quand il est codé **et** vu su
 - [x] Brume volumétrique liée à l'heure et au brouillard du projet, et soumise à l'ombre des nuages.
 - [x] Pas de la brume décalés d'une image à l'autre (`jitter`).
 
-## C. Lumière indirecte
+## C. Lumière indirecte — fait
 
-- [ ] `bounce.rs` : plusieurs volumes fins le long de la route au lieu d'un seul. La maille atteint
-      15 m sur la démo et 20 m dans les Alpes, pour 2,5 m visés. Bevy mêle 8 volumes au plus par vue.
-- [ ] Ensoleillement des cases de sol : tenir compte du relief au-delà de 70 m.
+- [x] `bounce.rs` : tronçons fins le long de la route (2,5 m en `High`, 2 m en `Ultra`, 4 m en
+      `Medium`, au lieu de 15 à 20 m), fondus dans le volume large. Six actifs au plus.
+- [x] Sol et murs à l'ombre d'une colline ne renvoient plus de soleil ; les crêtes au-delà de 70 m
+      cachent le bas du ciel.
+- [x] Points de calcul noyés dans un mur ou un rocher : déplacés vers la case libre voisine.
+- [ ] Rebonds suivants : la lumière moyenne vient de toute la spéciale, la prendre aux alentours.
 
 ## D. Ombres douces
 

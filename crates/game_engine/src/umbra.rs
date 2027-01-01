@@ -112,13 +112,17 @@ fn tile(grid: &TerrainGrid, from: UVec2, step: u32) -> (Mesh, Aabb, Vec3) {
     (mesh, aabb, origin)
 }
 
-/// Vrai si le relief cache le soleil au point `p`. Le premier mètre venu (talus, fossé) ne
-/// compte pas : c'est l'ombre d'une colline qui change la lumière d'un lieu.
-pub fn hidden(grid: &TerrainGrid, p: Vec3, sun: Vec3) -> bool {
-    if sun.y <= 0.0 || !grid.is_consistent() {
+/// En deçà (m), talus et fossés : c'est l'ombre d'une colline qui change la lumière d'un lieu.
+pub const HILLS: f32 = 12.0;
+
+/// Vrai si, au-delà de `start` mètres, le relief cache au point `p` la direction `sun`.
+pub fn hidden(grid: &TerrainGrid, p: Vec3, sun: Vec3, start: f32) -> bool {
+    // Pas de `is_consistent` ici : il relit toute la grille, et on passe à chaque image.
+    let sound = grid.nx >= 2 && grid.heights.len() == grid.nx as usize * grid.nz as usize;
+    if sun.y <= 0.0 || !sound {
         return false;
     }
-    let mut t = 12.0;
+    let mut t = start;
     while t < 4_000.0 {
         let q = p + sun * t;
         if !grid.contains(q.x, q.z) {
@@ -148,10 +152,10 @@ mod tests {
         let grid = ridge();
         let p = vec3(200.0, 1.0, 200.0);
         let sun = |deg: f32| vec3(deg.to_radians().cos(), deg.to_radians().sin(), 0.0);
-        assert!(hidden(&grid, p, sun(11.0)));
-        assert!(!hidden(&grid, p, sun(40.0)));
+        assert!(hidden(&grid, p, sun(11.0), HILLS));
+        assert!(!hidden(&grid, p, sun(40.0), HILLS));
         // Dos à la crête, le soleil bas éclaire.
-        assert!(!hidden(&grid, p, sun(169.0)));
+        assert!(!hidden(&grid, p, sun(169.0), HILLS));
     }
 
     #[test]

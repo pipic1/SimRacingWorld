@@ -2,9 +2,15 @@
 //! reçoit la lumière venue de toutes les directions, ciel, sol ensoleillé, murs, rochers et
 //! feuillages compris. Le résultat éclaire tout, voiture comprise, par les volumes
 //! d'irradiance de Bevy (six directions par point).
+//!
+//! Trois finesses s'emboîtent : des tronçons serrés le long de la route, un volume large sur
+//! toute la spéciale, et l'ambiance dégagée au-delà. Bevy fait la moyenne pondérée des volumes
+//! qui se recouvrent, et n'en accepte que huit par vue.
 
 use crate::Quality;
+use crate::camera::GameCamera;
 use crate::sky::Sky;
+use crate::umbra;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::light::{IrradianceVolume, LightProbe};
@@ -13,7 +19,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::renderer::RenderDevice;
 use rayon::prelude::*;
 use std::f32::consts::PI;
-use track_core::SurfaceType;
+use track_core::{SurfaceType, TerrainGrid};
 use world_gen::{ColliderShape, MaterialId, World};
 
 /// Marge autour de la spéciale (m).
@@ -25,16 +31,33 @@ const TALL: f32 = 18.0;
 const RAYS: usize = 64;
 const REACH: f32 = 70.0;
 
+/// Longueur de route par tronçon fin, et largeur éclairée de chaque côté (m).
+const SPAN: f32 = 140.0;
+const ASIDE: f32 = 32.0;
+/// Bord d'un tronçon, où il se fond dans son voisin ou dans le volume large (m).
+const EDGE: f32 = 8.0;
+/// Tronçons actifs à la fois : avec le volume large et le lointain, huit volumes en tout.
+const ACTIVE: usize = 6;
+/// Écart des points où l'on relève la ligne de crête, et des points où l'on cherche si une
+/// colline cache le soleil (m).
+const RIM: f32 = 40.0;
+const SHADE: f32 = 6.0;
+
 const AXES: [Vec3; 6] = [Vec3::NEG_X, Vec3::X, Vec3::NEG_Y, Vec3::Y, Vec3::NEG_Z, Vec3::Z];
 type Cube = [Vec3; 6];
 
 pub struct Bounce {
-    /// Volume fin autour de la spéciale.
-    pub near: Image,
-    pub center: Vec3,
-    pub extent: Vec3,
+    /// Tronçons serrés le long de la route.
+    pub near: Vec<Volume>,
+    /// Toute la spéciale, à gros grain.
+    pub wide: Volume,
     /// Ambiance dégagée, pour tout ce qui est au-delà.
     pub far: Image,
+}
+
+pub struct Volume {
+    pub voxels: Image,
+    pub place: Transform,
 }
 
 /// Ce que contient une case du plan : sol, puis obstacle plein, puis feuillage.
@@ -59,6 +82,14 @@ struct Map {
     sun: Vec3,
     sun_lux: Vec3,
     sky_lux: Vec3,
+    rim: Rim,
+}
+
+/// Ce qu'on voit au-delà de la portée des rayons : le ciel, ou la montagne qui le cache.
+#[derive(Default)]
+struct Rim {
+    size: UVec2,
+    light: Vec<Vec3>,
 }
 
 /// Couleur moyenne réfléchie et transmise par un houppier (transmission foliaire comprise).
@@ -98,7 +129,15 @@ impl Map {
             .collect();
         let tint = sky.sun_color;
         let sun_lux = vec3(tint.red, tint.green, tint.blue) * sky.sun_lux;
-        let mut map = Self { min, size, spots, sun: sky.sun_dir, sun_lux, sky_lux: Vec3::ZERO };
+        let mut map = Self {
+            min,
+            size,
+            spots,
+            sun: sky.sun_dir,
+            sun_lux,
+            sky_lux: Vec3::ZERO,
+            rim: default(),
+        };
         map.plant(world);
         map.build(world);
         map
@@ -233,10 +272,11 @@ impl Map {
     }
 
     /// Lumière renvoyée par chaque case de sol, une fois les ombres connues.
-    fn lighten(&mut self, sky: &[(Vec3, Vec3)]) {
+    fn lighten(&mut self, sky: &[(Vec3, Vec3)], hills: Option<&TerrainGrid>) {
         let up = |s: &&(Vec3, Vec3)| s.0.y > 0.0;
         self.sky_lux = sky.iter().filter(up).map(|(d, l)| *l * d.y).sum::<Vec3>() * 4.0 * PI
             / sky.len() as f32;
+        let clear = hills.map(|grid| self.hills(grid));
         let lit: Vec<_> = self
             .spots
             .par_iter()
@@ -245,7 +285,8 @@ impl Map {
                 let i = i as u32;
                 let p = self.min + (uvec2(i % self.size.x, i / self.size.x).as_vec2() + 0.5) * CELL;
                 let foot = vec3(p.x, s.ground + 0.4, p.y);
-                let sunlit = self.trace(foot, self.sun).1;
+                let clear = clear.as_ref().map_or(1.0, |f| f(p));
+                let sunlit = if clear > 0.0 { clear * self.trace(foot, self.sun).1 } else { 0.0 };
                 let open = 0.4 + 0.6 * self.trace(foot, Vec3::Y).1;
                 let sun = self.sun_lux * s.normal.dot(self.sun).max(0.0) * sunlit;
                 (sunlit, s.soil / PI * (sun + self.sky_lux * open))
@@ -258,12 +299,190 @@ impl Map {
         }
     }
 
+    /// Relève les crêtes autour de la spéciale : au fond d'une vallée, le bas du ciel manque et
+    /// le versant d'en face éclaire à sa place.
+    fn survey(&mut self, grid: &TerrainGrid, sky: &[(Vec3, Vec3)]) {
+        let size = (self.size.as_vec2() * CELL / RIM).ceil().as_uvec2() + 1;
+        let map = &*self;
+        let light = (0..size.x * size.y)
+            .into_par_iter()
+            .flat_map_iter(|i| {
+                let p = map.min + uvec2(i % size.x, i / size.x).as_vec2() * RIM;
+                let eye = vec3(p.x, map.spots[map.at(p)].ground + 3.0, p.y);
+                sky.iter().map(move |(d, beyond)| {
+                    if !umbra::hidden(grid, eye, *d, REACH) {
+                        return *beyond;
+                    }
+                    let slope = vec3(-d.x, 1.0, -d.z).normalize();
+                    let sun = map.sun_lux * slope.dot(map.sun).max(0.0);
+                    soil(SurfaceType::Grass) / PI * (sun + 0.7 * map.sky_lux)
+                })
+            })
+            .collect();
+        self.rim = Rim { size, light };
+    }
+
+    /// Part du soleil que laissent passer les collines, aux nœuds d'une grille de `SHADE`.
+    fn hills(&self, grid: &TerrainGrid) -> impl Fn(Vec2) -> f32 + Sync + use<> {
+        let size = (self.size.as_vec2() * CELL / SHADE).ceil().as_uvec2() + 1;
+        let open: Vec<f32> = (0..size.x * size.y)
+            .into_par_iter()
+            .map(|i| {
+                let p = self.min + uvec2(i % size.x, i / size.x).as_vec2() * SHADE;
+                let eye = vec3(p.x, self.spots[self.at(p)].ground + 1.0, p.y);
+                if umbra::hidden(grid, eye, self.sun, umbra::HILLS) { 0.0 } else { 1.0 }
+            })
+            .collect();
+        let min = self.min;
+        move |p| corners((p - min) / SHADE, size).iter().map(|(k, w)| open[*k] * w).sum()
+    }
+
     fn probe(&self, from: Vec3, sky: &[(Vec3, Vec3)]) -> Cube {
-        gather(sky.iter().map(|(d, beyond)| {
+        let from = self.surface(from);
+        let near = corners((from.xz() - self.min) / RIM, self.rim.size);
+        gather(sky.iter().enumerate().map(|(r, (d, _))| {
             let (light, through) = self.trace(from, *d);
-            (*d, light + *beyond * through)
+            let beyond =
+                near.iter().map(|(k, w)| self.rim.light[k * sky.len() + r] * *w).sum::<Vec3>();
+            (*d, light + beyond * through)
         }))
     }
+
+    /// Un point noyé dans un mur ou un rocher n'y voit que du noir, qui suinterait sur la
+    /// façade : il prend la lumière de la case libre la plus proche.
+    fn surface(&self, from: Vec3) -> Vec3 {
+        let free = |p: Vec2| self.spots[self.at(p)].solid <= from.y;
+        if free(from.xz()) {
+            return from;
+        }
+        let around = (-3..=3).flat_map(|j| (-3..=3).map(move |i| vec2(i as f32, j as f32) * CELL));
+        around
+            .filter(|d| free(from.xz() + d))
+            .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+            .map_or(from, |d| from + vec3(d.x, 0.0, d.y))
+    }
+}
+
+/// Les quatre nœuds autour de `p` (en mailles) et leur poids.
+fn corners(p: Vec2, size: UVec2) -> [(usize, f32); 4] {
+    let p = p.clamp(Vec2::ZERO, size.as_vec2() - 1.0);
+    let low = p.as_uvec2().min(size.saturating_sub(UVec2::splat(2)));
+    let t = p - low.as_vec2();
+    [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| {
+        let c = (low + uvec2(i, j)).min(size - 1);
+        let side = |k: u32, t: f32| if k == 1 { t } else { 1.0 - t };
+        ((c.y * size.x + c.x) as usize, side(i, t.x) * side(j, t.y))
+    })
+}
+
+/// Points calculés d'un volume : par colonne, du sol jusqu'à `TALL`.
+struct Lattice {
+    place: Transform,
+    size: UVec3,
+    columns: Vec<(u32, Vec<Cube>)>,
+}
+
+impl Lattice {
+    fn new(map: &Map, rays: &[(Vec3, Vec3)], place: Transform, size: UVec3) -> Self {
+        let pitch = place.scale / size.as_vec3();
+        let floor = place.translation.y - 0.5 * place.scale.y;
+        let columns = (0..size.x * size.z)
+            .into_par_iter()
+            .map(|i| {
+                let at = Self::point(&place, size, uvec3(i % size.x, 0, i / size.x));
+                let ground = map.spots[map.at(at.xz())].ground;
+                // Sous le sol, le premier point utile est recopié : rien ne fuit vers le noir.
+                let first = ((ground - floor) / pitch.y - 0.5).floor().max(0.0) as u32;
+                let first = first.min(size.y - 1);
+                let last = (first + (TALL / pitch.y).ceil() as u32).min(size.y - 1);
+                let cubes = (first..=last).map(|k| {
+                    let y = (floor + (k as f32 + 0.5) * pitch.y).max(ground + 0.5);
+                    map.probe(at.with_y(y), rays)
+                });
+                (first, cubes.collect())
+            })
+            .collect();
+        Self { place, size, columns }
+    }
+
+    /// Centre de la case `c`, dans le monde.
+    fn point(place: &Transform, size: UVec3, c: UVec3) -> Vec3 {
+        place.transform_point((c.as_vec3() + 0.5) / size.as_vec3() - 0.5)
+    }
+
+    fn at(&self, c: UVec3) -> &Cube {
+        let (first, cubes) = &self.columns[(c.z * self.size.x + c.x) as usize];
+        &cubes[(c.y.saturating_sub(*first) as usize).min(cubes.len() - 1)]
+    }
+
+    /// Lumière en un point quelconque, comme la lira la carte graphique.
+    fn sample(&self, p: Vec3) -> Cube {
+        let local = self.place.compute_affine().inverse().transform_point3(p);
+        let last = self.size.as_vec3() - 1.0;
+        let q = ((local + 0.5) * self.size.as_vec3() - 0.5).clamp(Vec3::ZERO, last);
+        let (low, t) = (q.floor(), q.fract());
+        let mut out = [Vec3::ZERO; 6];
+        for k in 0..8u32 {
+            let side = uvec3(k & 1, k >> 1 & 1, k >> 2);
+            let w = Vec3::ONE - side.as_vec3() + t * (2.0 * side.as_vec3() - 1.0);
+            let cube = self.at((low.as_uvec3() + side).min(self.size - 1));
+            for (o, c) in out.iter_mut().zip(cube) {
+                *o += *c * w.element_product();
+            }
+        }
+        out
+    }
+
+    /// Le volume prêt pour Bevy ; près de ses bords, il rejoint la lumière de `outer`.
+    fn finish(&self, outer: Option<&Self>) -> Volume {
+        let voxels = volume(self.size, |x, y, z| {
+            let c = uvec3(x, y, z);
+            let cube = *self.at(c);
+            let Some(outer) = outer else { return cube };
+            let centre = (c.as_vec3() + 0.5) / self.size.as_vec3();
+            let inside = (centre.min(1.0 - centre) * self.place.scale).min_element() / EDGE;
+            if inside >= 0.5 {
+                return cube;
+            }
+            let around = outer.sample(Self::point(&self.place, self.size, c));
+            std::array::from_fn(|k| around[k].lerp(cube[k], 2.0 * inside))
+        });
+        Volume { voxels, place: self.place }
+    }
+}
+
+/// Découpe la route en boîtes qui la suivent et se chevauchent.
+fn sections(map: &Map, road: &[(f32, Vec3)]) -> Vec<Transform> {
+    let mut out = Vec::new();
+    for part in road.chunk_by(|a, b| (a.0 / SPAN).floor() == (b.0 / SPAN).floor()) {
+        let (first, last) = (part[0].1, part[part.len() - 1].1);
+        let way = (last - first).with_y(0.0).normalize_or(Vec3::X);
+        let turn = Quat::from_rotation_y((-way.z).atan2(way.x));
+        let local = || part.iter().map(|(_, p)| turn.inverse() * *p);
+        let low = local().fold(Vec3::MAX, Vec3::min);
+        let high = local().fold(Vec3::MIN, Vec3::max);
+        let (mut low, mut high) =
+            (low - vec3(EDGE, 0.0, ASIDE), high + vec3(EDGE + 1.0, 0.0, ASIDE));
+        // Hauteur utile : le sol de la boîte, sans descendre au fond d'un ravin ni suivre une
+        // paroi jusqu'à sa crête.
+        let steps = ((high - low).xz() / 4.0).ceil().as_uvec2();
+        let (mut under, mut over) = (f32::MAX, f32::MIN);
+        for j in 0..=steps.y {
+            for i in 0..=steps.x {
+                let q = low.xz() + (high - low).xz() * uvec2(i, j).as_vec2() / steps.as_vec2();
+                let ground = map.spots[map.at((turn * vec3(q.x, 0.0, q.y)).xz())].ground;
+                (under, over) = (under.min(ground), over.max(ground));
+            }
+        }
+        low.y = under.max(low.y - 20.0) - EDGE;
+        high.y = over.min(high.y + 16.0) + 12.0;
+        out.push(Transform {
+            translation: turn * (0.5 * (low + high)),
+            rotation: turn,
+            scale: high - low,
+        });
+    }
+    out
 }
 
 /// Moyenne pondérée par le cosinus, dans chacune des six directions.
@@ -332,7 +551,13 @@ pub fn bake(world: &World, sky: &Sky, quality: Quality) -> Bounce {
         })
         .collect();
     let mut map = Map::new(world, sky, min, max);
-    map.lighten(&rays);
+    let grid = Some(&world.terrain.grid).filter(|g| g.is_consistent());
+    // Sous la qualité haute, le relief ne projette pas d'ombre à l'image : rester d'accord.
+    map.lighten(&rays, grid.filter(|_| quality >= Quality::High));
+    match grid {
+        Some(grid) => map.survey(grid, &rays),
+        None => map.rim = Rim { size: UVec2::ONE, light: rays.iter().map(|r| r.1).collect() },
+    }
 
     let floor = map.spots.iter().map(|s| s.ground).fold(f32::MAX, f32::min) - 2.0;
     let top = map.spots.iter().map(|s| s.ground).fold(f32::MIN, f32::max) + TALL + 40.0;
@@ -347,31 +572,29 @@ pub fn bake(world: &World, sky: &Sky, quality: Quality) -> Bounce {
         }
         cell *= 1.1;
     };
-    let pitch = extent / size.as_vec3();
-    let origin = vec3(min.x, floor, min.y);
-    let columns: Vec<(u32, Vec<Cube>)> = (0..size.x * size.z)
+    let center = vec3(min.x, floor, min.y) + 0.5 * extent;
+    let wide =
+        Lattice::new(&map, &rays, Transform::from_translation(center).with_scale(extent), size);
+
+    let fine = match quality {
+        Quality::Ultra => 2.0,
+        Quality::High => 2.5,
+        _ => 4.0,
+    };
+    let road: Vec<(f32, Vec3)> =
+        world.line.samples.iter().map(|s| (s.distance, Vec3::from(s.pos))).collect();
+    // Sur une petite spéciale, le volume large est déjà assez fin.
+    let places = if cell > 1.3 * fine { sections(&map, &road) } else { Vec::new() };
+    let near = places
         .into_par_iter()
-        .map(|i| {
-            let at = origin + uvec3(i % size.x, 0, i / size.x).as_vec3() * pitch;
-            let at = at + vec3(0.5 * pitch.x, 0.0, 0.5 * pitch.z);
-            let ground = map.spots[map.at(at.xz())].ground;
-            // Sous le sol, le premier point utile est recopié : rien ne fuit vers le noir.
-            let first = ((ground - floor) / pitch.y - 0.5).floor().max(0.0) as u32;
-            let last = (first + (TALL / pitch.y).ceil() as u32).min(size.y - 1);
-            let cubes = (first..=last).map(|k| {
-                let y = (floor + (k as f32 + 0.5) * pitch.y).max(ground + 0.5);
-                map.probe(at.with_y(y), &rays)
-            });
-            (first, cubes.collect())
+        .map(|place| {
+            let size = (place.scale / fine).ceil().as_uvec3().max(UVec3::splat(2));
+            Lattice::new(&map, &rays, place, size).finish(Some(&wide))
         })
         .collect();
-    let near = volume(size, |x, y, z| {
-        let (first, cubes) = &columns[(z * size.x + x) as usize];
-        cubes[(y.saturating_sub(*first) as usize).min(cubes.len() - 1)]
-    });
     let open = gather(rays.iter().copied());
     let far = volume(UVec3::splat(2), |_, _, _| open);
-    Bounce { near, center: origin + 0.5 * extent, extent, far }
+    Bounce { near, wide: wide.finish(None), far }
 }
 
 /// Bevy ne sait mêler plusieurs volumes que sur une carte graphique qui accepte les listes
@@ -383,6 +606,15 @@ pub fn usable(device: &RenderDevice) -> bool {
         && limits.max_storage_buffers_per_shader_stage >= 3
 }
 
+/// Tronçon fin, allumé quand la caméra approche.
+#[derive(Component)]
+pub(crate) struct Section;
+
+/// Ambiance du lointain : suit la caméra, sans quoi Bevy, qui garde les volumes les plus
+/// proches, pourrait l'écarter.
+#[derive(Component)]
+pub(crate) struct Everywhere;
+
 pub fn spawn(
     commands: &mut Commands,
     root: Entity,
@@ -390,19 +622,46 @@ pub fn spawn(
     intensity: f32,
     images: &mut Assets<Image>,
 ) {
-    // Hors du volume fin, Bevy n'éclairerait plus rien : un second volume, immense et de
-    // poids infime, prend le relais sans se mêler au premier.
-    let volumes = [
-        (bounce.near, bounce.center, bounce.extent, 1e-4),
-        (bounce.far, bounce.center, Vec3::splat(200_000.0), 2_000.0),
-    ];
-    for (voxels, center, extent, falloff) in volumes {
-        commands.spawn((
-            LightProbe { falloff: Vec3::splat(falloff) },
+    let mut light = |voxels: Image, place: Transform, falloff: Vec3| {
+        (
+            LightProbe { falloff },
             IrradianceVolume { voxels: images.add(voxels), intensity, ..default() },
-            Transform::from_translation(center).with_scale(extent),
+            place,
             ChildOf(root),
-        ));
+        )
+    };
+    // Bevy pondère par la distance au bord divisée par `falloff` : un tronçon pèse 1 dès `EDGE`
+    // mètres, le volume large un centième, le lointain presque rien.
+    for Volume { voxels, place } in bounce.near {
+        let falloff = EDGE / place.scale;
+        commands.spawn((Section, Visibility::Hidden, light(voxels, place, falloff)));
+    }
+    commands.spawn(light(bounce.wide.voxels, bounce.wide.place, Vec3::splat(40.0)));
+    let all = Transform::from_translation(bounce.wide.place.translation)
+        .with_scale(Vec3::splat(200_000.0));
+    commands.spawn((Everywhere, light(bounce.far, all, Vec3::splat(1e6))));
+}
+
+/// Allume les tronçons les plus proches de la caméra.
+pub(crate) fn pick(
+    camera: Single<&Transform, With<GameCamera>>,
+    mut sections: Query<(&Transform, &mut Visibility), (With<Section>, Without<GameCamera>)>,
+    mut all: Query<&mut Transform, (With<Everywhere>, Without<Section>, Without<GameCamera>)>,
+) {
+    let eye = camera.translation;
+    for mut place in &mut all {
+        place.translation = eye;
+    }
+    let gap = |place: &Transform| {
+        let local = place.rotation.inverse() * (eye - place.translation);
+        (local.abs() - 0.5 * place.scale).max(Vec3::ZERO).length()
+    };
+    let mut gaps: Vec<f32> = sections.iter().map(|(place, _)| gap(place)).collect();
+    gaps.sort_by(f32::total_cmp);
+    let limit = gaps.get(ACTIVE).copied().unwrap_or(f32::MAX);
+    for (place, mut seen) in &mut sections {
+        let want = if gap(place) < limit { Visibility::Inherited } else { Visibility::Hidden };
+        seen.set_if_neq(want);
     }
 }
 
@@ -428,20 +687,36 @@ mod tests {
         let project = track_core::demo_project();
         let world = world_gen::generate(&project).unwrap();
         let sky = crate::sky::bake(&project.biome, project.seed, Quality::Low);
-        let bounce = bake(&world, &sky, Quality::Medium);
-        let full = bounce.near.texture_descriptor.size;
-        let size = uvec3(full.width, full.height / 2, full.depth_or_array_layers / 3);
-        let data = bounce.near.data.as_ref().unwrap();
-        let read = |p: Vec3, side: u32| {
-            let c = ((p - bounce.center) / bounce.extent + 0.5) * size.as_vec3();
-            let c = c.as_uvec3() + uvec3(0, side % 2 * size.y, side / 2 * size.z);
+        let began = std::time::Instant::now();
+        let bounce = bake(&world, &sky, Quality::High);
+        let weight: usize =
+            bounce.near.iter().map(|v| v.voxels.data.as_ref().unwrap().len()).sum::<usize>();
+        println!("{} tronçons, {} Ko, {:.1?}", bounce.near.len(), weight / 1024, began.elapsed());
+        // Lumière venue d'un côté, et poids du volume à cet endroit.
+        let read = |v: &Volume, p: Vec3, side: u32| {
+            let full = v.voxels.texture_descriptor.size;
+            let size = uvec3(full.width, full.height / 2, full.depth_or_array_layers / 3);
+            let local = v.place.compute_affine().inverse().transform_point3(p) + 0.5;
+            if local.cmplt(Vec3::ZERO).any() || local.cmpge(Vec3::ONE).any() {
+                return None;
+            }
+            let inside = (local.min(1.0 - local) * v.place.scale).min_element() / EDGE;
+            let c = (local * size.as_vec3()).as_uvec3();
+            let c = c + uvec3(0, side % 2 * size.y, side / 2 * size.z);
             let i = 4 * ((c.z * full.height + c.y) * full.width + c.x) as usize;
-            unpack(u32::from_le_bytes(data[i..i + 4].try_into().unwrap())).element_sum()
+            let data = v.voxels.data.as_ref().unwrap();
+            let light = unpack(u32::from_le_bytes(data[i..i + 4].try_into().unwrap()));
+            Some((light.element_sum(), inside.min(1.0)))
         };
         for s in &world.line.samples {
             let p = Vec3::from(s.pos) + Vec3::Y;
-            let (from_ground, from_sky) = (read(p, 2), read(p, 3));
-            assert!(from_ground > 50.0 && from_sky > 50.0, "point noir en {p}");
+            for side in [2, 3] {
+                assert!(read(&bounce.wide, p, side).unwrap().0 > 50.0, "point noir en {p}");
+                let fine: Vec<_> = bounce.near.iter().filter_map(|v| read(v, p, side)).collect();
+                assert!(fine.iter().all(|f| f.0 > 20.0), "point noir en {p} : {fine:?}");
+                // Partout sur la route, un tronçon au moins éclaire à plein.
+                assert!(fine.iter().any(|f| f.1 >= 0.99), "trou en {p} : {fine:?}");
+            }
         }
     }
 }
