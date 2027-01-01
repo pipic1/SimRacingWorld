@@ -50,6 +50,7 @@ mod water;
 mod debris;
 mod dents;
 mod film;
+mod flyover;
 mod mud;
 mod tape;
 mod tarmac;
@@ -102,6 +103,7 @@ pub struct Options {
 pub fn run(options: Options) -> AppExit {
     let mobile = cfg!(target_os = "android");
     let shooting = options.shot.is_some();
+    let hold = options.shot.as_ref().and_then(|s| s.flyover);
     // Une capture ne dépend pas des préférences de la machine.
     let saved = if shooting { None } else { settings::Settings::load() };
     let mut settings = saved.unwrap_or_default();
@@ -184,7 +186,7 @@ pub fn run(options: Options) -> AppExit {
         (marks::MarksPlugin, guide::GuidePlugin),
         ghost::GhostPlugin,
         audio::AudioPlugin { enabled: !shooting },
-        intro::IntroPlugin { enabled: !shooting },
+        intro::IntroPlugin { enabled: !shooting || hold.is_some(), hold },
         menu::MenuPlugin,
         hud::HudPlugin,
     ));

@@ -44,6 +44,11 @@ Run with `BypassSandbox: true` (needs MSVC `link.exe` and GPU Vulkan access). Sa
    .\target\debug\game_engine.exe --project examples\alpes.rallyproj --quality high --at 400 --time 7.0 --screenshot <artifactDir>\shot_alpes.png
    ```
 
+5. **Pre-race drone flyovers** (`flyover.rs`; seconds into the tour: 0–9 wide view, then one shot every ~7 s):
+   ```powershell
+   .\target\debug\game_engine.exe --quality high --flyover 12.5 --screenshot <artifactDir>\shot_flyover.png
+   ```
+
 > Tip: Once `cargo run` has compiled `target\debug\game_engine.exe`, call `.\target\debug\game_engine.exe` directly for subsequent shots (~20 s each, zero recompile).
 
 ## 3. Mandatory Visual Inspection Checklist

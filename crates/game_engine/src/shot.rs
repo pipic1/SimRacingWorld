@@ -23,6 +23,8 @@ pub struct Shot {
     /// Page de menu à ouvrir.
     pub menu: Option<Page>,
     pub touch: bool,
+    /// Instant de la tournée de survols d'avant-course à montrer (s), au lieu de la voiture.
+    pub flyover: Option<f32>,
 }
 
 /// Images rendues avant la capture : textures envoyées, ombres et végétation stables, et décor

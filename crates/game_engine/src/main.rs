@@ -50,6 +50,9 @@ struct Args {
     /// Montre les commandes tactiles sur l'image.
     #[arg(long, requires = "screenshot")]
     touch: bool,
+    /// Montre les survols d'avant-course à cet instant de leur tournée, en secondes.
+    #[arg(long, requires = "screenshot")]
+    flyover: Option<f32>,
     /// Taille de la fenêtre, par exemple 2340x1080.
     #[arg(long, value_parser = size)]
     size: Option<(u32, u32)>,
@@ -105,6 +108,7 @@ fn main() -> ExitCode {
             yaw: args.yaw,
             menu: args.menu,
             touch: args.touch,
+            flyover: args.flyover,
         }),
         size: args.size,
     });

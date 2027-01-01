@@ -141,6 +141,7 @@ fn adapt(
     // Diaphragmes rattrapés à l'ombre, puis éblouissement.
     mut eye: Local<Vec2>,
     camera: Single<(&mut ColorGrading, &Transform), With<GameCamera>>,
+    intro: Res<crate::intro::Intro>,
     (daylight, clouds, sun): (
         Option<Res<Daylight>>,
         Option<Res<CloudMask>>,
@@ -154,13 +155,18 @@ fn adapt(
     if fresh {
         *canopy = Canopy { world, ..Canopy::new(&stage.world) };
     }
-    let p = stage.car.visual_pos();
+    // En survol, c'est le lieu filmé qui compte, à découvert ; pas la voiture au départ.
+    let aloft = intro.is_aloft();
+    let p = if aloft { view.translation } else { stage.car.visual_pos() };
     let base = if settings.aces { OPEN } else { OPEN_AGX };
     let step = if fresh || frozen.0 { 1.0 } else { 1.0 - (-time.delta_secs() / PACE).exp() };
     let at = vec2(p.x, p.z);
     let mut cover = canopy.at(at);
     if let Some(day) = daylight.as_deref().filter(|_| stage.sun != SunPreset::Overcast) {
         cover = cover.max(0.8 * (1.0 - day.night) * sheltered(&canopy, at, day.way));
+    }
+    if aloft {
+        cover = 0.0;
     }
     shade.0 += (cover - shade.0) * step;
     let mut goal = Vec2::ZERO;

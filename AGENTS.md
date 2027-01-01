@@ -30,6 +30,7 @@
    - `Sky::sun_dir` est l'astre qui éclaire (lune la nuit), toujours au-dessus de l'horizon ; le vrai soleil reste dans `Air::sun`. Sous `DUSK`, l'exposition ne rattrape volontairement que 55 % de la lumière perdue, sinon la nuit ressemble au jour.
    - `SunPreset` est rangé par rang dans les `.rallyproj` : n'ajouter de variante qu'à la fin.
    - Suite des travaux sur la lumière : `docs/TODO_LUMIERE.md`.
+   - Survols d'avant-course (`flyover.rs`, joués par `intro.rs`) : plans obliques seulement, jamais à la verticale (les arbres lointains montrent leurs plans croisés). Changer de plan uniquement sous le fondu noir (flou de mouvement et TAA). Capture : `--screenshot x.png --flyover <secondes>`.
 4. **Espaces colorimétriques** (`crates/game_engine/src/assets.rs`) :
    - `albedo` → `Rgba8UnormSrgb` ; `orm` (AO/roughness/metallic) et `normal` → `Rgba8Unorm` linéaire. Ne pas casser cette séparation.
 5. **Shaders `.wesl`** :

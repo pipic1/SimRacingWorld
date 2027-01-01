@@ -522,8 +522,11 @@ fn receive(
     let mut next = Stage::new(world, &project);
     if let Some(old) = &stage {
         next.resume(old);
+        if intro.is_overview() {
+            intro.frame(&next.world, &next.pacenotes, has_satellite);
+        }
     } else {
-        intro.start_overview(&next.world, has_satellite);
+        intro.start_overview(&next.world, &next.pacenotes, has_satellite);
     }
     commands.insert_resource(next);
 }
@@ -619,7 +622,7 @@ fn refresh_flora(
     *last_eye = Some(eye);
     let mut budget = if frozen.0 {
         usize::MAX
-    } else if intro.is_transition() {
+    } else if intro.is_blocking() {
         3
     } else {
         1

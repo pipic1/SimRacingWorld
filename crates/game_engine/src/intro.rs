@@ -1,10 +1,13 @@
 //! Vue d'ensemble aérienne (image satellite + relief 3D) à l'issue de la génération du monde,
-//! puis plongée et fondu fluides vers la caméra 3D sur la ligne de départ au clic sur
+//! en alternance avec des survols de drone des points remarquables (`flyover.rs`), puis
+//! plongée et fondu fluides vers la caméra 3D sur la ligne de départ au clic sur
 //! « Commencer la course ».
 
 use crate::Quality;
 use crate::camera::{CameraRig, GameCamera};
+use crate::flyover::{self, Flight};
 use crate::hud::kit::*;
+use crate::pacenotes::Pacenotes;
 use crate::settings::Settings;
 use crate::stage::{Stage, Tick};
 use bevy::light::VolumetricFog;
@@ -16,13 +19,25 @@ use world_gen::World as RallyWorld;
 const TRANSITION_SECS: f32 = 1.85;
 /// Facteur d'allègement de la brume en vue haute pour garder satellite + relief nets.
 const OVERVIEW_FOG_SCALE: f32 = 0.14;
+/// Le même au ras des arbres : l'air garde de la profondeur.
+const LOW_FOG_SCALE: f32 = 0.55;
+/// Durée de la vue d'ensemble entre deux tournées de survols (s).
+const WIDE_SECS: f32 = 9.0;
+/// Fondu au noir de part et d'autre d'un changement de plan (s).
+const FADE: f32 = 0.45;
+/// Fondu au noir quand la course est lancée depuis un survol (s).
+const LEAVE_SECS: f32 = 0.35;
+/// Hauteur des bandes noires pendant les survols (% de la fenêtre).
+const BARS: f32 = 7.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum IntroPhase {
     /// Monde encore en cours de génération.
     Waiting,
-    /// Vue haute satellite + relief, en attente du clic « Commencer la course ».
+    /// Vue haute satellite + relief et survols, en attente du clic « Commencer la course ».
     Overview,
+    /// Fondu au noir d'un survol, parfois à des kilomètres du départ (`0.0..=1.0`).
+    Leaving { t: f32 },
     /// Plongée et fondu progressif vers la caméra 3D de conduite (`0.0..=1.0`).
     Transition { t: f32 },
     /// Course active.
@@ -40,7 +55,20 @@ pub struct Intro {
     orbit_angle: f32,
     from_cam: Transform,
     from_fov: f32,
+    /// Point visé au début de la plongée.
+    from_focus: Vec3,
+    /// La plongée sort du noir.
+    from_black: bool,
     base_fog: Option<FogFalloff>,
+    tour: Vec<Flight>,
+    /// Plan en cours : 0 = vue d'ensemble, puis les survols de `tour`.
+    view: usize,
+    /// Temps écoulé dans ce plan (s).
+    clock: f32,
+    /// La première vue d'ensemble s'ouvre sans fondu.
+    opened: bool,
+    /// Capture d'image : tournée figée à cet instant (s).
+    hold: Option<f32>,
 }
 
 impl Intro {
@@ -55,13 +83,25 @@ impl Intro {
             orbit_angle: 0.0,
             from_cam: Transform::IDENTITY,
             from_fov: 44.0f32.to_radians(),
+            from_focus: Vec3::ZERO,
+            from_black: false,
             base_fog: None,
+            tour: Vec::new(),
+            view: 0,
+            clock: 0.0,
+            opened: false,
+            hold: None,
         }
     }
 
     /// `true` tant que l'overview ou la plongée d'entrée contrôle la caméra et bloque le départ.
     pub fn is_blocking(&self) -> bool {
-        matches!(self.phase, IntroPhase::Overview | IntroPhase::Transition { .. })
+        self.is_aloft() || self.is_transition()
+    }
+
+    /// La caméra est en l'air, loin de la voiture.
+    pub fn is_aloft(&self) -> bool {
+        matches!(self.phase, IntroPhase::Overview | IntroPhase::Leaving { .. })
     }
 
     pub fn is_overview(&self) -> bool {
@@ -72,12 +112,56 @@ impl Intro {
         matches!(self.phase, IntroPhase::Transition { .. })
     }
 
-    /// Calcule le cadrage aérien à partir de la boîte englobante du tracé généré.
-    pub fn start_overview(&mut self, world: &RallyWorld, has_satellite: bool) {
+    /// Survol en cours, `None` pendant la vue d'ensemble.
+    fn flight(&self) -> Option<&Flight> {
+        self.view.checked_sub(1).and_then(|k| self.tour.get(k))
+    }
+
+    /// Durée du plan en cours ; sans survol, la vue d'ensemble ne finit jamais.
+    fn secs(&self) -> f32 {
+        match self.flight() {
+            Some(f) => f.secs,
+            None if self.tour.is_empty() => f32::INFINITY,
+            None => WIDE_SECS,
+        }
+    }
+
+    fn advance(&mut self, dt: f32) {
+        self.clock += dt;
+        while self.clock >= self.secs() {
+            self.clock -= self.secs();
+            self.view = (self.view + 1) % (self.tour.len() + 1);
+            self.opened = true;
+        }
+    }
+
+    /// Passe au plan suivant, par le même fondu.
+    fn skip(&mut self) {
+        let end = self.secs() - FADE;
+        if end.is_finite() && (FADE..end).contains(&self.clock) {
+            self.clock = end;
+        }
+    }
+
+    /// Opacité du noir entre deux plans.
+    fn black(&self) -> f32 {
+        let open = if self.view == 0 && !self.opened { 0.0 } else { 1.0 - self.clock / FADE };
+        open.max(1.0 - (self.secs() - self.clock) / FADE).clamp(0.0, 1.0)
+    }
+
+    /// Entre en vue aérienne à l'issue de la génération.
+    pub fn start_overview(&mut self, world: &RallyWorld, notes: &Pacenotes, has_satellite: bool) {
         if !self.enabled {
             self.phase = IntroPhase::Done;
             return;
         }
+        self.base_fog = None;
+        self.phase = IntroPhase::Overview;
+        self.frame(world, notes, has_satellite);
+    }
+
+    /// Calcule le cadrage aérien à partir de la boîte englobante du tracé généré, et les survols.
+    pub fn frame(&mut self, world: &RallyWorld, notes: &Pacenotes, has_satellite: bool) {
         let samples = &world.line.samples;
         let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
         let (mut min_z, mut max_z) = (f32::MAX, f32::MIN);
@@ -111,16 +195,40 @@ impl Intro {
         self.orbit_radius = (span * 0.44).clamp(140.0, 820.0);
         self.orbit_angle = base_angle;
         self.has_satellite = has_satellite;
-        self.base_fog = None;
-        self.phase = IntroPhase::Overview;
+        self.tour = flyover::plan(world, notes);
+        (self.view, self.clock, self.opened) = (0, 0.0, false);
+        if let Some(t) = self.hold {
+            self.advance(t);
+        }
     }
 
     pub fn begin_race(&mut self, current_cam: Transform, current_fov: f32) {
-        if matches!(self.phase, IntroPhase::Overview) {
+        if !self.is_overview() {
+            return;
+        }
+        if self.view == 0 {
             self.from_cam = current_cam;
             self.from_fov = current_fov;
+            self.from_focus = self.center;
+            self.from_black = false;
             self.phase = IntroPhase::Transition { t: 0.0 };
+        } else {
+            self.phase = IntroPhase::Leaving { t: 0.0 };
         }
+    }
+
+    /// Plongée depuis un point proche du départ : traverser toute la spéciale en deux
+    /// secondes raserait le relief à une vitesse illisible.
+    fn dive_from_start(&mut self, stage: &Stage) {
+        let car = stage.car.visual_pos();
+        let s = stage.world.line.sample_at(stage.race.distance);
+        let mut eye = car - vec3(s.forward[0], 0.0, s.forward[1]) * 130.0 + Vec3::Y * 90.0;
+        eye.y = eye.y.max(stage.world.ground(eye.x, eye.z).height + 45.0);
+        self.from_cam = Transform::from_translation(eye).looking_at(car, Vec3::Y);
+        self.from_fov = 44.0f32.to_radians();
+        self.from_focus = car;
+        self.from_black = true;
+        self.phase = IntroPhase::Transition { t: 0.0 };
     }
 }
 
@@ -139,15 +247,27 @@ enum InfoText {
     Title,
     Subtitle,
     Meta,
+    Place,
+    Flight,
+    Detail,
+}
+
+/// Habillage propre à la vue d'ensemble ou aux survols.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Dress {
+    Wide,
+    Flight,
 }
 
 pub struct IntroPlugin {
     pub enabled: bool,
+    /// Capture d'image : tournée figée à cet instant (s).
+    pub hold: Option<f32>,
 }
 
 impl Plugin for IntroPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(Intro::new(self.enabled))
+        app.insert_resource(Intro { hold: self.hold, ..Intro::new(self.enabled) })
             .add_systems(Startup, spawn_ui)
             .add_systems(
                 Update,
@@ -163,7 +283,7 @@ impl Plugin for IntroPlugin {
 }
 
 fn spawn_ui(mut commands: Commands, kit: Res<Kit>) {
-    // Voile de transition très léger (fondu d'ambiance à mi-plongée).
+    // Voile de transition : léger à mi-plongée, noir entre deux plans.
     commands.spawn((
         IntroVeil,
         Visibility::Hidden,
@@ -188,12 +308,12 @@ fn spawn_ui(mut commands: Commands, kit: Res<Kit>) {
                 height: percent(100.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::FlexEnd,
-                padding: UiRect::bottom(px(40.0)),
                 ..default()
             },
             GlobalZIndex(20),
         ))
         .with_children(|root| {
+            flight_dress(root, &kit);
             let card = Node {
                 width: px(780.0),
                 padding: UiRect::axes(px(26.0), px(20.0)),
@@ -204,6 +324,7 @@ fn spawn_ui(mut commands: Commands, kit: Res<Kit>) {
                 ..default()
             };
             root.spawn((
+                Dress::Wide,
                 BackgroundColor(Color::srgba(11.0 / 255.0, 16.0 / 255.0, 24.0 / 255.0, 0.90)),
                 BorderColor::all(Color::srgba(0.85, 0.90, 0.96, 0.12)),
                 BoxShadow::new(
@@ -213,7 +334,11 @@ fn spawn_ui(mut commands: Commands, kit: Res<Kit>) {
                     px(0.0),
                     px(22.0),
                 ),
-                Node { border: UiRect::all(px(1.0)), ..card },
+                Node {
+                    border: UiRect::all(px(1.0)),
+                    margin: UiRect::bottom(px(40.0)),
+                    ..card
+                },
             ))
             .with_children(|bar| {
                 bar.spawn(Node {
@@ -233,42 +358,80 @@ fn spawn_ui(mut commands: Commands, kit: Res<Kit>) {
                     col.spawn((InfoText::Meta, kit.text("", 12.0, FAINT)));
                 });
 
-                bar.spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: px(6.0),
-                    flex_shrink: 0.0,
-                    ..default()
-                })
-                .with_children(|right| {
-                    right
-                        .spawn((
-                            StartButton,
-                            BackgroundColor(ORANGE),
-                            BoxShadow::new(
-                                Color::srgba(0.965, 0.620, 0.220, 0.28),
-                                px(0.0),
-                                px(4.0),
-                                px(0.0),
-                                px(14.0),
-                            ),
-                            Node {
-                                padding: UiRect::axes(px(26.0), px(14.0)),
-                                border_radius: BorderRadius::all(px(6.0)),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                        ))
-                        .with_child(kit.bold(
-                            "COMMENCER LA COURSE",
-                            15.0,
-                            Color::srgb(0.06, 0.08, 0.11),
-                        ));
-                    right.spawn(kit.text("Entrée / Espace", 11.0, FAINT));
-                });
+                start_button(bar, &kit);
             });
         });
+}
+
+fn start_button(bar: &mut ChildSpawnerCommands, kit: &Kit) {
+    bar.spawn(Node {
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        row_gap: px(6.0),
+        flex_shrink: 0.0,
+        ..default()
+    })
+    .with_children(|right| {
+        right
+            .spawn((
+                StartButton,
+                BackgroundColor(ORANGE),
+                BoxShadow::new(
+                    Color::srgba(0.965, 0.620, 0.220, 0.28),
+                    px(0.0),
+                    px(4.0),
+                    px(0.0),
+                    px(14.0),
+                ),
+                Node {
+                    padding: UiRect::axes(px(26.0), px(14.0)),
+                    border_radius: BorderRadius::all(px(6.0)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+            ))
+            .with_child(kit.bold("COMMENCER LA COURSE", 15.0, Color::srgb(0.06, 0.08, 0.11)));
+        right.spawn((
+            TextShadow { offset: Vec2::ONE, color: Color::srgba(0.0, 0.0, 0.0, 0.8) },
+            kit.text("Entrée / Espace  ·  Flèche droite : vue suivante", 11.0, INK),
+        ));
+    });
+}
+
+/// Survols : bandes noires, nom du lieu en bas à gauche, bouton en bas à droite.
+fn flight_dress(root: &mut ChildSpawnerCommands, kit: &Kit) {
+    let fill = Node { position_type: PositionType::Absolute, width: percent(100.0), ..default() };
+    root.spawn((
+        Dress::Flight,
+        Node {
+            height: percent(100.0),
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::FlexEnd,
+            padding: UiRect::axes(px(40.0), px(0.0)).with_bottom(vh(BARS + 2.5)),
+            ..fill.clone()
+        },
+    ))
+    .with_children(|view| {
+        for (top, bottom) in [(px(0.0), auto()), (auto(), px(0.0))] {
+            let bar = Node { height: vh(BARS), left: px(0.0), top, bottom, ..fill.clone() };
+            view.spawn((BackgroundColor(Color::BLACK), bar));
+        }
+        view.spawn(Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: px(3.0),
+            padding: UiRect::new(px(14.0), px(20.0), px(9.0), px(10.0)),
+            border: UiRect::left(px(3.0)),
+            ..default()
+        })
+        .insert((BorderColor::all(ORANGE), BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.45))))
+        .with_children(|col| {
+            col.spawn((InfoText::Place, kit.bold("", 13.0, ORANGE)));
+            col.spawn((InfoText::Flight, kit.bold("", 32.0, INK)));
+            col.spawn((InfoText::Detail, kit.text("", 16.0, INK)));
+        });
+        start_button(view, kit);
+    });
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -291,6 +454,10 @@ fn handle_input(
     let tap = touches.iter_just_pressed().next().map(|t| t.position() * scale);
     let mut trigger = keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space])
         || pads.iter().any(|p| p.just_pressed(GamepadButton::South));
+    // Au doigt, un appui hors du bouton passe au plan suivant.
+    let mut next = keys.just_pressed(KeyCode::ArrowRight)
+        || pads.iter().any(|p| p.just_pressed(GamepadButton::DPadRight))
+        || tap.is_some();
     for (node, at, mut color) in &mut button {
         let hovered = cursor.is_some_and(|p| node.contains_point(*at, p));
         let tapped = tap.is_some_and(|p| node.contains_point(*at, p));
@@ -310,6 +477,10 @@ fn handle_input(
             _ => 44.0f32.to_radians(),
         };
         intro.begin_race(*transform, fov);
+        next = false;
+    }
+    if next {
+        intro.skip();
     }
 }
 
@@ -360,6 +531,12 @@ fn animate(
             if has_volumetric.is_some() {
                 commands.entity(entity).remove::<VolumetricFog>();
             }
+            if intro.hold.is_none() {
+                intro.advance(dt);
+            }
+            if fly(&intro, &stage, &mut transform, &mut projection, fog.as_deref_mut()) {
+                return;
+            }
             intro.orbit_angle = (intro.orbit_angle + 0.038 * dt) % std::f32::consts::TAU;
             let mut eye = intro.center
                 + vec3(
@@ -379,6 +556,17 @@ fn animate(
                 fog.falloff = scale_fog(base, OVERVIEW_FOG_SCALE);
             }
         }
+        IntroPhase::Leaving { t } => {
+            // Le plan continue sous le fondu, sans passer au suivant.
+            intro.clock = (intro.clock + dt).min(intro.secs() - 1e-3);
+            fly(&intro, &stage, &mut transform, &mut projection, fog.as_deref_mut());
+            let t = t + dt / LEAVE_SECS;
+            intro.phase = IntroPhase::Leaving { t };
+            // Une image entièrement noire avant de couper.
+            if t >= 1.0 + dt / LEAVE_SECS {
+                intro.dive_from_start(&stage);
+            }
+        }
         IntroPhase::Transition { t } => {
             let next_t = (t + dt / TRANSITION_SECS).min(1.0);
             let e = next_t * next_t * (3.0 - 2.0 * next_t);
@@ -392,7 +580,7 @@ fn animate(
             if pos.y < floor {
                 pos.y = floor;
             }
-            let focus = intro.center.lerp(stage.car.visual_pos() + Vec3::Y * 0.8, e);
+            let focus = intro.from_focus.lerp(stage.car.visual_pos() + Vec3::Y * 0.8, e);
             let look_rot = Transform::from_translation(pos).looking_at(focus, Vec3::Y).rotation;
             let rot = look_rot.slerp(target.rotation, (e * e).clamp(0.0, 1.0));
             *transform = Transform::from_translation(pos).with_rotation(rot);
@@ -426,10 +614,33 @@ fn animate(
     }
 }
 
+/// Place la caméra sur le survol en cours ; `false` pendant la vue d'ensemble.
+fn fly(
+    intro: &Intro,
+    stage: &Stage,
+    transform: &mut Transform,
+    projection: &mut Projection,
+    fog: Option<&mut DistanceFog>,
+) -> bool {
+    let Some(flight) = intro.flight() else { return false };
+    let (eye, look) = flight.at(intro.clock);
+    *transform = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+    if let Projection::Perspective(p) = projection {
+        p.fov = flight.fov;
+    }
+    if let (Some(fog), Some(base)) = (fog, intro.base_fog.as_ref()) {
+        let height = eye.y - stage.world.ground(eye.x, eye.z).height;
+        let high = ((height - 60.0) / 340.0).clamp(0.0, 1.0);
+        fog.falloff =
+            scale_fog(base, LOW_FOG_SCALE + (OVERVIEW_FOG_SCALE - LOW_FOG_SCALE) * high);
+    }
+    true
+}
+
 /// Trace la spéciale en surimpression lumineuse sur le relief pendant la vue satellite.
 fn draw_route(intro: Res<Intro>, stage: Res<Stage>, mut gizmos: Gizmos) {
     let alpha = match intro.phase {
-        IntroPhase::Overview => 0.92,
+        IntroPhase::Overview | IntroPhase::Leaving { .. } => 0.92,
         IntroPhase::Transition { t } => (1.0 - t * 2.4).clamp(0.0, 0.92),
         _ => return,
     };
@@ -438,6 +649,20 @@ fn draw_route(intro: Res<Intro>, stage: Res<Stage>, mut gizmos: Gizmos) {
     }
     let samples = &stage.world.line.samples;
     if samples.len() < 2 {
+        return;
+    }
+    if let Some(flight) = intro.flight() {
+        // De près, le tracé au plus fin, appuyé sur le tronçon montré.
+        let [a, b] = flight.span;
+        for (i, s) in samples.iter().enumerate().skip(1) {
+            let off = (a - s.distance).max(s.distance - b).max(0.0);
+            let strength = 0.75 * (1.0 - off / 500.0);
+            if strength > 0.02 {
+                let lift = Vec3::Y * 1.2;
+                let color = Color::srgba(0.98, 0.56, 0.16, strength);
+                gizmos.line(Vec3::from(samples[i - 1].pos) + lift, Vec3::from(s.pos) + lift, color);
+            }
+        }
         return;
     }
     let stride = (samples.len() / 240).max(1);
@@ -462,19 +687,52 @@ fn sync_ui(
     stage: Res<Stage>,
     mut overlay: Single<&mut Visibility, (With<IntroOverlay>, Without<IntroVeil>)>,
     mut veil: Single<(&mut Visibility, &mut BackgroundColor), (With<IntroVeil>, Without<IntroOverlay>)>,
-    mut texts: Query<(&InfoText, &mut Text)>,
+    mut texts: Query<(&InfoText, &mut Text, &mut TextColor)>,
+    mut dresses: Query<(&Dress, &mut Node)>,
 ) {
-    let show_card = intro.is_overview();
+    let show_card = intro.is_aloft();
     overlay.set_if_neq(if show_card { Visibility::Inherited } else { Visibility::Hidden });
 
     let veil_alpha = match intro.phase {
-        IntroPhase::Transition { t } => (t * std::f32::consts::PI).sin() * 0.16,
+        IntroPhase::Overview => intro.black(),
+        IntroPhase::Leaving { t } => t.max(intro.black()).min(1.0),
+        IntroPhase::Transition { t } => {
+            let black = if intro.from_black { 1.0 - t * TRANSITION_SECS / 0.6 } else { 0.0 };
+            black.max((t * std::f32::consts::PI).sin() * 0.16)
+        }
         _ => 0.0,
     };
     veil.0.set_if_neq(if veil_alpha > 0.005 { Visibility::Inherited } else { Visibility::Hidden });
-    veil.1.0 = Color::srgba(0.05, 0.07, 0.10, veil_alpha);
+    // Bleu nuit quand il est léger, noir quand il couvre tout.
+    let tone = 1.0 - veil_alpha;
+    veil.1.0 = Color::srgba(0.05 * tone, 0.07 * tone, 0.10 * tone, veil_alpha);
 
     if !show_card {
+        return;
+    }
+    let flight = intro.flight();
+    for (dress, mut node) in &mut dresses {
+        let on = (*dress == Dress::Flight) == flight.is_some();
+        let display = if on { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    if let Some(flight) = flight {
+        let (view, count) = (intro.view, intro.tour.len());
+        let along = 0.5 * (flight.span[0] + flight.span[1]) - stage.world.start_distance();
+        let place = format!("SURVOL {view}/{count}  ·  KM {:.1}", along.max(0.0) / 1000.0);
+        let place = place.replace('.', ",");
+        for (kind, mut text, mut color) in &mut texts {
+            let (value, ink) = match kind {
+                InfoText::Place => (place.as_str(), ORANGE),
+                InfoText::Flight => (flight.title.as_str(), INK),
+                InfoText::Detail => (flight.detail.as_str(), INK),
+                _ => continue,
+            };
+            put(&mut text, value);
+            tint(&mut color, ink.with_alpha(1.0 - veil_alpha));
+        }
         return;
     }
     let badge = if intro.has_satellite {
@@ -489,12 +747,13 @@ fn sync_ui(
         stage.region.as_str()
     };
     let meta = stage_summary(&stage);
-    for (kind, mut text) in &mut texts {
+    for (kind, mut text, _) in &mut texts {
         match kind {
             InfoText::Badge => put(&mut text, badge),
             InfoText::Title => put(&mut text, title),
             InfoText::Subtitle => put(&mut text, subtitle),
             InfoText::Meta => put(&mut text, &meta),
+            InfoText::Place | InfoText::Flight | InfoText::Detail => {}
         }
     }
 }
@@ -545,11 +804,12 @@ mod tests {
     fn overview_starts_and_transitions_cleanly() {
         let project = track_core::demo_project();
         let world = world_gen::generate(&project).unwrap();
+        let notes = Pacenotes::build(&world.line);
         let mut intro = Intro::new(true);
         assert_eq!(intro.phase, IntroPhase::Waiting);
         assert!(!intro.is_blocking());
 
-        intro.start_overview(&world, true);
+        intro.start_overview(&world, &notes, true);
         assert!(intro.is_overview());
         assert!(intro.is_blocking());
         assert!(intro.orbit_height >= 230.0);
@@ -560,8 +820,36 @@ mod tests {
         assert!(intro.is_blocking());
 
         let mut disabled = Intro::new(false);
-        disabled.start_overview(&world, false);
+        disabled.start_overview(&world, &notes, false);
         assert_eq!(disabled.phase, IntroPhase::Done);
         assert!(!disabled.is_blocking());
+
+        // La tournée enchaîne tous les survols puis revient à la vue d'ensemble, au noir à
+        // chaque coupe.
+        let mut tour = Intro::new(true);
+        tour.start_overview(&world, &notes, true);
+        assert!(tour.black() < 0.01 && !tour.tour.is_empty());
+        let mut seen = vec![0];
+        for _ in 0..60 * 200 {
+            let (view, dark) = (tour.view, tour.black());
+            tour.advance(1.0 / 60.0);
+            if tour.view != view {
+                assert!(dark > 0.9 && tour.black() > 0.9);
+                seen.push(tour.view);
+            }
+        }
+        let count = tour.tour.len() + 1;
+        assert!(seen.iter().enumerate().all(|(k, v)| *v == k % count) && seen.len() > count);
+
+        // Départ depuis un survol : fondu au noir d'abord.
+        while tour.view == 0 {
+            tour.advance(0.5);
+        }
+        tour.begin_race(Transform::IDENTITY, 0.8);
+        assert!(tour.is_blocking() && !tour.is_overview() && !tour.is_transition());
+        let stage = Stage::new(std::sync::Arc::new(world), &project);
+        tour.dive_from_start(&stage);
+        assert!(tour.is_transition());
+        assert!(tour.from_cam.translation.distance(stage.car.visual_pos()) < 250.0);
     }
 }
