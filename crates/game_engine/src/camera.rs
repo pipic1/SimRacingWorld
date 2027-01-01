@@ -336,7 +336,13 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         return;
     }
     let bloom = Bloom { intensity: 0.11, low_frequency_boost: 0.55, ..Bloom::NATURAL };
-    camera.insert((bloom, ShadowFilteringMethod::default(), TemporalAntiAliasing::default()));
+    // `Temporal` : ombres à pénombre variable de `shadow.rs`.
+    let shadows = if quality >= Quality::High {
+        ShadowFilteringMethod::Temporal
+    } else {
+        ShadowFilteringMethod::default()
+    };
+    camera.insert((bloom, shadows, TemporalAntiAliasing::default()));
     camera.insert(Film::subtle());
     if settings.blur {
         let samples = if quality >= Quality::High { 6 } else { 4 };

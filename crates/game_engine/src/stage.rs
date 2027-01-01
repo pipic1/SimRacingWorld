@@ -11,7 +11,7 @@ use crate::telemetry::Telemetry;
 use crate::vehicle::{Controls, Vehicle};
 use bevy::prelude::*;
 use std::sync::Arc;
-use track_core::{SunPreset, TrackProject};
+use track_core::{LatLon, SunPreset, TrackProject};
 use world_gen::World as RallyWorld;
 
 /// Existe dès que le premier monde est chargé.
@@ -26,6 +26,10 @@ pub struct Stage {
     pub name: String,
     pub region: String,
     pub sun: SunPreset,
+    /// Sinus de la hauteur du soleil, négatif la nuit.
+    pub sun_height: f32,
+    /// Lieu de la spéciale, pour la saison.
+    place: LatLon,
     pub standings: Standings,
     pub telemetry: Telemetry,
     /// Sources des données, texte complet.
@@ -71,6 +75,23 @@ impl Plugin for StagePlugin {
     }
 }
 
+/// Puissance des phares selon la hauteur du soleil (degrés). La nuit, rampe de projecteurs des
+/// spéciales nocturnes : eux seuls montrent la route.
+fn beam(height: f32) -> f32 {
+    const AT: [(f32, f32); 5] =
+        [(40.0, 0.0), (22.0, 140_000.0), (11.0, 450_000.0), (0.0, 700_000.0), (-8.0, NIGHT_BEAM)];
+    match AT.iter().position(|p| height >= p.0) {
+        Some(0) => 0.0,
+        Some(k) => {
+            let (high, low) = (AT[k - 1], AT[k]);
+            low.1 + (high.1 - low.1) * (height - low.0) / (high.0 - low.0)
+        }
+        None => NIGHT_BEAM,
+    }
+}
+
+pub const NIGHT_BEAM: f32 = 2_600_000.0;
+
 impl Stage {
     pub fn new(world: Arc<RallyWorld>, project: &TrackProject) -> Self {
         let start = world.markers.start;
@@ -82,6 +103,7 @@ impl Stage {
             SunPreset::GoldenHour | SunPreset::Overcast => 450_000.0,
             SunPreset::Morning => 140_000.0,
             SunPreset::Noon => 0.0,
+            SunPreset::Clock { .. } => beam(project.biome.sun.sun_angles_deg(project.origin).1),
         };
         let standings = Standings::build(&world.line, world.start_distance(), &race, project.seed);
         let mut stage = Self {
@@ -100,6 +122,8 @@ impl Stage {
                 .collect::<Vec<_>>()
                 .join(", "),
             sun: project.biome.sun,
+            sun_height: project.biome.sun.sun_angles_deg(project.origin).1.to_radians().sin(),
+            place: project.origin,
             standings,
             telemetry: Telemetry::default(),
             attributions: project.attributions.join("\n"),
@@ -118,6 +142,12 @@ impl Stage {
             SunPreset::Noon => 25.0,
             SunPreset::GoldenHour => 20.0,
             SunPreset::Overcast => 12.0,
+            SunPreset::Clock { day, .. } => {
+                // Saisons tempérées, inversées au sud ; le minimum tombe fin janvier.
+                let year = (day as f32 - 25.0) / 365.0 * std::f32::consts::TAU;
+                let season = -year.cos() * self.place.lat.signum() as f32;
+                10.0 + 8.0 * season + 8.0 * self.sun_height.max(-0.25)
+            }
         };
         sea - 0.0065 * self.car.pos.y
     }
@@ -129,6 +159,7 @@ impl Stage {
             SunPreset::Noon => 14.0,
             SunPreset::GoldenHour => 6.0,
             SunPreset::Overcast => 1.0,
+            SunPreset::Clock { .. } => 16.0 * self.sun_height.max(-0.08),
         };
         self.air() + gain
     }

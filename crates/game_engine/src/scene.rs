@@ -492,6 +492,7 @@ fn receive(
         tint: vec3(sky.sun_color.red, sky.sun_color.green, sky.sun_color.blue),
         glare: sky.glare,
         mist: sky.mist,
+        night: sky.night,
         relief: casts,
     });
     // Ratio soleil / IBL calibré : évite l'effet ciel laiteux tout en gardant les sous-bois lisibles.

@@ -13,6 +13,7 @@ mod io;
 mod model;
 mod panorama;
 mod stats;
+pub mod sun;
 mod terrain;
 mod validate;
 

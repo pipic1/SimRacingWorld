@@ -177,9 +177,18 @@ pub enum SunPreset {
     #[default]
     GoldenHour,
     Overcast,
+    /// Ciel clair, soleil calculé d'après le lieu. Variante ajoutée en dernier : les fichiers
+    /// plus anciens, qui rangent la variante par son rang, restent lisibles.
+    Clock {
+        /// Jour de l'année, compté depuis 0.
+        day: u16,
+        /// Heure légale, en minutes depuis minuit.
+        minute: u16,
+    },
 }
 
 impl SunPreset {
+    /// Ambiances toutes faites ; l'heure réelle se règle à part.
     pub const ALL: [Self; 4] = [Self::Morning, Self::Noon, Self::GoldenHour, Self::Overcast];
 
     pub fn label(self) -> &'static str {
@@ -188,16 +197,19 @@ impl SunPreset {
             Self::Noon => "Midi",
             Self::GoldenHour => "Golden hour",
             Self::Overcast => "Couvert",
+            Self::Clock { .. } => "Heure réelle",
         }
     }
 
-    /// `(azimut depuis le nord, sens horaire ; hauteur)` en degrés.
-    pub fn sun_angles_deg(self) -> (f32, f32) {
+    /// `(azimut depuis le nord, sens horaire ; hauteur)` en degrés ; négative la nuit.
+    /// `place` ne sert qu'à l'heure réelle.
+    pub fn sun_angles_deg(self, place: crate::LatLon) -> (f32, f32) {
         match self {
             Self::Morning => (95.0, 22.0),
             Self::Noon => (180.0, 62.0),
             Self::GoldenHour => (278.0, 11.0),
             Self::Overcast => (200.0, 48.0),
+            Self::Clock { day, minute } => crate::sun::sun_angles_deg(place, day, minute),
         }
     }
 }

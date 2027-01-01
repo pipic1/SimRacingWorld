@@ -13,6 +13,8 @@ description: >-
 | Area | Key Files | Notes |
 | :--- | :--- | :--- |
 | Tonemapping, grading, camera, motion blur, SSAO, volumetrics | `camera.rs`, `exposure.rs`, `settings.rs`, `film.wesl` | `Tonemapping::AgX` is default (`settings.aces = false`). `OPEN_AGX = 0.30`, `DEEP = 1.25`. |
+| Soft sun shadows | `shadow.rs`, `shadow.wesl` | Patches Bevy's `shadows.wesl` at load; used by cameras with `ShadowFilteringMethod::Temporal` (`High`+). |
+| Foliage colour and self-shadowing | `crown.rs`, `leaf_light.wesl` | Leaf albedo grading, baked crown occlusion, distance self-shadow. |
 | Sun, cascades, IBL, bounce, fog, vista ring | `scene.rs`, `sky.rs`, `bounce.rs`, `clouds.rs` | 4 shadow cascades on `High` (185 m, first bound 8.5 m) & `Ultra` (240 m). |
 | Car body, livery, real-time reflections, mud, chassis AO & roll/pitch | `bodywork.rs`, `livery.rs`, `car.rs`, `gloss.rs`, `gloss.wesl`, `mud.rs`, `mud.wesl` | `GlossMaterial` films 5 faces around car (`Watcher`). `BodySpring` adds visual roll/pitch with hub lift compensation. |
 | Dust plumes & gravel clods | `dust.rs`, `soft.wesl`, `debris.rs` | Single-draw-call CPU-sorted billboard mesh (`dust.rs`) + soft depth fade & Henyey-Greenstein solar scattering (`soft.wesl`). |

@@ -3,6 +3,7 @@ use clap::Parser;
 use game_engine::{CameraKind, HudLevel, Options, Page, Quality, Shot, run};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use track_core::SunPreset;
 
 /// Conduit une spéciale de rallye en 3D.
 #[derive(Parser)]
@@ -14,6 +15,9 @@ struct Args {
     /// Recharge le projet dès que le fichier change.
     #[arg(long, requires = "project")]
     watch: bool,
+    /// Date et heure légale sur place, par exemple « 21/06 22:30 » ; remplace la lumière du projet.
+    #[arg(long, value_parser = clock)]
+    clock: Option<SunPreset>,
     /// La voiture suit la route toute seule.
     #[arg(long)]
     autopilot: bool,
@@ -51,6 +55,23 @@ struct Args {
     size: Option<(u32, u32)>,
 }
 
+fn clock(text: &str) -> Result<SunPreset, String> {
+    let pair = |t: &str, by: char| {
+        t.split_once(by).and_then(|(a, b)| Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?)))
+    };
+    text.trim()
+        .split_once(' ')
+        .and_then(|(date, time)| Some((pair(date, '/')?, pair(time.trim(), ':')?)))
+        .filter(|((d, m), (h, min))| {
+            (1..=31).contains(d) && (1..=12).contains(m) && *h < 24 && *min < 60
+        })
+        .map(|((d, m), (h, min))| SunPreset::Clock {
+            day: track_core::sun::day_of(m, d),
+            minute: h * 60 + min,
+        })
+        .ok_or_else(|| "attendu : JJ/MM HH:MM".into())
+}
+
 fn size(text: &str) -> Result<(u32, u32), String> {
     text.split_once('x')
         .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
@@ -70,6 +91,7 @@ fn main() -> ExitCode {
     }
     let exit = run(Options {
         project: args.project,
+        clock: args.clock,
         watch: args.watch,
         autopilot: args.autopilot,
         quality: args.quality,

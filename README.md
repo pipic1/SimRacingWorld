@@ -45,6 +45,7 @@ cargo run --bin game_engine -- [options]
 | `--watch` | Surveille le fichier projet et régénère le monde à chaque modification. |
 | `--autopilot` | Active le pilote automatique (rend la main dès que le joueur touche aux commandes). |
 | `--quality <low\|medium\|high\|ultra>` | Finesse du rendu et des textures (défaut : celle du menu, `high` au départ). |
+| `--clock "<JJ/MM HH:MM>"` | Soleil du lieu à cette date et cette heure légale, nuit comprise. |
 | `--hud <complet\|leger\|minimal\|masque>` | Affichage à l'écran (défaut : celui du menu). |
 | `--camera <chase\|cockpit\|hood\|bumper\|aerial>` | Caméra initiale (défaut : `chase`). |
 | `--screenshot <sortie.png>` | Enregistre une capture PNG puis quitte. |

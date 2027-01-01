@@ -288,8 +288,7 @@ fn biome(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
     percent(ui, "Sécheresse", &mut b.dryness);
 
     section(ui, "Lumière");
-    let suns = SunPreset::ALL.map(|s| (s, s.label()));
-    segmented(ui, &mut b.sun, &suns);
+    daylight(ui, &mut b.sun, ed.project().origin);
     percent(ui, "Brouillard", &mut b.fog);
     slider(ui, "Altitude des neiges", &mut b.snow_line, 0.0..=4500.0, " m", 0);
     if b != before {
@@ -474,5 +473,55 @@ fn project(ui: &mut Ui, ed: &Editor, out: &mut Vec<Command>) {
     toggle(ui, &mut settings.dark, "Thème sombre");
     if settings != ed.settings {
         out.push(Command::Configure(settings));
+    }
+}
+
+/// Ambiance toute faite, ou soleil du lieu à une date et une heure.
+fn daylight(ui: &mut Ui, sun: &mut SunPreset, place: LatLon) {
+    let clock = match *sun {
+        SunPreset::Clock { .. } => *sun,
+        // Une soirée de juin, pour commencer.
+        _ => SunPreset::Clock { day: sun::day_of(6, 21), minute: 20 * 60 },
+    };
+    let options = SunPreset::ALL.map(|s| (s, s.label()));
+    segmented(ui, sun, &options);
+    let mut real = matches!(sun, SunPreset::Clock { .. });
+    let before = real;
+    toggle(ui, &mut real, clock.label());
+    if real != before {
+        *sun = if real { clock } else { SunPreset::default() };
+    }
+    let SunPreset::Clock { day, minute } = sun else { return };
+    let dim = Palette::current(ui).dim;
+    let mut pick = |value: &mut u16, range, text: &dyn Fn(u16) -> String| {
+        ui.label(RichText::new(text(*value)).color(dim));
+        ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+        ui.add(egui::Slider::new(value, range).show_value(false));
+    };
+    pick(day, 0..=364, &date_label);
+    pick(minute, 0..=1439, &|m| format!("{} h {:02}", m / 60, m % 60));
+    let (_, height) = sun::sun_angles_deg(place, *day, *minute);
+    hint(ui, sky_label(height));
+    if wide_button(ui, "Maintenant", true).clicked() {
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        (*day, *minute) = sun::local(place, unix.map_or(0, |d| d.as_secs()));
+    }
+}
+
+fn date_label(day: u16) -> String {
+    const MONTHS: [&str; 12] = [
+        "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
+        "octobre", "novembre", "décembre",
+    ];
+    let (month, day) = sun::date_of(day);
+    format!("{day}{} {}", if day == 1 { "er" } else { "" }, MONTHS[month as usize - 1])
+}
+
+fn sky_label(height: f32) -> &'static str {
+    match height {
+        h if h > 15.0 => "Plein jour",
+        h if h > 0.0 => "Soleil bas",
+        h if h > -7.0 => "Crépuscule",
+        _ => "Nuit de pleine lune",
     }
 }

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use track_core::{TrackProject, demo_project};
+use track_core::{SunPreset, TrackProject, demo_project};
 use world_gen::{Backdrop, Instance, MaterialId, MeshData, PhysicsClass, World as RallyWorld};
 
 const POLL: Duration = Duration::from_millis(300);
@@ -31,6 +31,8 @@ const POLL: Duration = Duration::from_millis(300);
 pub struct LoadingPlugin {
     pub project: Option<PathBuf>,
     pub watch: bool,
+    /// Remplace la lumière du projet.
+    pub clock: Option<SunPreset>,
     /// Plantes modelées, livrées une fois par `vegetation`.
     pub plants: Mutex<Option<Receiver<Arc<Pack>>>>,
 }
@@ -150,11 +152,11 @@ impl Plugin for LoadingPlugin {
     fn build(&self, app: &mut App) {
         let quality = *app.world().resource::<Quality>();
         let (tx, rx) = channel();
-        let (path, watch) = (self.project.clone(), self.watch);
+        let (path, watch, clock) = (self.project.clone(), self.watch, self.clock);
         let plants = self.plants.lock().ok().and_then(|mut p| p.take());
         std::thread::Builder::new()
             .name("chargement".into())
-            .spawn(move || work(path, watch, quality, plants, tx))
+            .spawn(move || work(path, watch, clock, quality, plants, tx))
             .expect("création du thread de chargement");
         app.insert_resource(Loader(Mutex::new(rx)));
     }
@@ -163,6 +165,7 @@ impl Plugin for LoadingPlugin {
 fn work(
     path: Option<PathBuf>,
     watch: bool,
+    clock: Option<SunPreset>,
     quality: Quality,
     plants: Option<Receiver<Arc<Pack>>>,
     tx: Sender<News>,
@@ -179,7 +182,10 @@ fn work(
         }
         None => Ok(demo_project()),
     };
-    let mut deliver = |project: Result<TrackProject, String>| {
+    let mut deliver = |mut project: Result<TrackProject, String>| {
+        if let (Ok(p), Some(clock)) = (&mut project, clock) {
+            p.biome.sun = clock;
+        }
         if let Ok(p) = &project {
             // Un échec d'envoi sera constaté par le message suivant.
             let _ = tx.send(News::Credits(p.attributions.join("\n")));
@@ -233,7 +239,13 @@ impl Greenhouse {
     fn open(&mut self) -> Arc<Pack> {
         if let Some(plants) = self.plants.take() {
             match plants.recv_timeout(PATIENCE) {
-                Ok(pack) => self.pack = Some(pack),
+                Ok(mut pack) => {
+                    // Seul détenteur du lot à cet instant : rien n'est recopié.
+                    if let Some(Pack { plants, leafy }) = Arc::get_mut(&mut pack) {
+                        plants.iter_mut().for_each(|p| crate::crown::shade(p, leafy));
+                    }
+                    self.pack = Some(pack);
+                }
                 Err(e) => warn!("modèles de végétation absents ({e}) : plantes procédurales"),
             }
         }
@@ -510,7 +522,7 @@ fn build(
     let umbra =
         if quality == Quality::High { crate::umbra::tiles(&world) } else { Vec::new() };
     let openness = crate::openness::bake(&world, detailed);
-    let sky = sky::bake(&project.biome, project.seed, quality);
+    let sky = sky::bake(&project.biome, project.origin, project.seed, quality);
     let baking = Instant::now();
     let bounce = detailed.then(|| bounce::bake(&world, &sky, quality));
     info!("rebonds de lumière calculés en {:.1} s", baking.elapsed().as_secs_f32());

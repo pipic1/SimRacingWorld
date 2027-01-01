@@ -10,6 +10,7 @@
 
 use crate::Quality;
 use crate::assets::{self, Mips};
+use crate::crown;
 use crate::foliage::Skin;
 use crate::leaf::{LeafCoat, LeafMaterial, LeafParams};
 use bevy::asset::{AssetEvent, LoadState};
@@ -300,6 +301,13 @@ fn harvest(
             }
             let skin = if leafy {
                 tame(&mut m);
+                let seen = m.base_color_texture.as_ref().and_then(|h| images.get(h));
+                if let Some(mean) = seen.and_then(crown::leaf_color) {
+                    let (c, g) =
+                        (m.base_color.to_linear(), crown::grade(mean, entry.category, &entry.file));
+                    m.base_color =
+                        Color::linear_rgba(c.red * g.x, c.green * g.y, c.blue * g.z, c.alpha);
+                }
                 if *quality == Quality::Low {
                     let plain = Skin::Plain(standard.add(m));
                     (plain.clone(), plain)
@@ -308,7 +316,7 @@ fn harvest(
                     let mut coat = |near: f32| {
                         let params = LeafParams {
                             wind: vec4(entry.category.sway(), near, near, texels),
-                            glow: vec4(0.96, 1.02, 0.48, 0.12),
+                            glow: vec4(0.90, 1.05, 0.40, 0.15),
                             season: Vec4::ONE,
                         };
                         let extension = LeafCoat { params };

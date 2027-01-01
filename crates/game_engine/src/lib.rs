@@ -11,6 +11,7 @@ mod clouds;
 mod cockpit;
 mod collision;
 mod condition;
+mod crown;
 mod display;
 mod dust;
 mod exposure;
@@ -33,6 +34,7 @@ mod race;
 mod rock;
 mod scene;
 mod settings;
+mod shadow;
 mod shape;
 mod shot;
 mod sky;
@@ -61,6 +63,7 @@ use bevy::prelude::*;
 use bevy::window::{ExitCondition, PresentMode, WindowMode};
 use bevy::winit::WinitSettings;
 use std::path::PathBuf;
+use track_core::SunPreset;
 
 /// Finesse du rendu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Resource, clap::ValueEnum)]
@@ -77,6 +80,8 @@ pub enum Quality {
 pub struct Options {
     /// `None` : spéciale de démonstration.
     pub project: Option<PathBuf>,
+    /// Heure réelle imposée, à la place de la lumière du projet.
+    pub clock: Option<SunPreset>,
     /// Recharge le projet à chaque modification du fichier.
     pub watch: bool,
     pub autopilot: bool,
@@ -151,6 +156,7 @@ pub fn run(options: Options) -> AppExit {
         loading::LoadingPlugin {
             project: options.project,
             watch: options.watch,
+            clock: options.clock,
             plants: std::sync::Mutex::new(Some(plants)),
         },
         // Matières et effets : Bevy limite la longueur d'une liste d'extensions.
@@ -169,6 +175,7 @@ pub fn run(options: Options) -> AppExit {
             dents::DentsPlugin,
         ),
         (dust::DustPlugin, debris::DebrisPlugin, film::FilmPlugin, exposure::ExposurePlugin),
+        shadow::ShadowPlugin,
         scene::ScenePlugin,
         stage::StagePlugin { autopilot: options.autopilot },
         camera::CameraPlugin { kind: options.camera },
@@ -201,6 +208,7 @@ fn main() {
         .map(|dir| dir.join("session.rallyproj"));
     run(Options {
         project,
+        clock: None,
         watch: true,
         autopilot: false,
         quality: None,

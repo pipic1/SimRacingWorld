@@ -26,6 +26,9 @@
    - Éblouissement du soleil : dans `film.wesl`, pas par le `Bloom` (il écrase les très petites sources). Il reconnaît le disque à son blanc pur : garder `sky.rs::DISK` assez haut.
    - Lumière indirecte (`bounce.rs`) : Bevy ne garde que 8 volumes par vue et fait leur moyenne pondérée. Ne pas dépasser `ACTIVE` tronçons, garder des poids très inférieurs à 1 pour le volume large et le lointain.
    - `TerrainGrid::is_consistent` relit toute la grille : jamais dans une boucle ni à chaque image.
+   - Ombres douces (`shadow.rs`) : le shader d'ombre de Bevy est complété au chargement. Un test échoue si une mise à jour de Bevy déplace le code visé. Ne pas activer `soft_shadow_size` : sa formule laisse des coutures entre cascades.
+   - `Sky::sun_dir` est l'astre qui éclaire (lune la nuit), toujours au-dessus de l'horizon ; le vrai soleil reste dans `Air::sun`. Sous `DUSK`, l'exposition ne rattrape volontairement que 55 % de la lumière perdue, sinon la nuit ressemble au jour.
+   - `SunPreset` est rangé par rang dans les `.rallyproj` : n'ajouter de variante qu'à la fin.
    - Suite des travaux sur la lumière : `docs/TODO_LUMIERE.md`.
 4. **Espaces colorimétriques** (`crates/game_engine/src/assets.rs`) :
    - `albedo` → `Rgba8UnormSrgb` ; `orm` (AO/roughness/metallic) et `normal` → `Rgba8Unorm` linéaire. Ne pas casser cette séparation.
@@ -34,6 +37,7 @@
    - Toujours écrire des vecteurs explicites (`vec2(...)`) dans l'arithmétique WGSL. Mots réservés à éviter comme noms : `patch`, `meta`, `smooth`… (erreur seulement à l'exécution, matière noire).
    - Sur le maillage asphalte (`road.rs` → `tarmac.wesl`), `VertexOutput.color.a` encode `1.0 - apex_cut` (débordement terre/gravier à l'intérieur des virages serrés ; `1.0` par défaut = aucun débordement).
    - Feuillages `.glb` : `leaf.rs` + `leaf*.wesl`. `plant_tint` existe en Rust et en WESL et les deux calculs doivent rester identiques, sinon la teinte saute quand une plante passe de l'instance à la case fusionnée.
+   - Couleur des feuillages (`crown.rs`) : les textures des `.glb` sont trop claires et trop jaunes, `grade` les ramène vers une vraie feuille ; `shade` assombrit le cœur des houppiers dans les couleurs de sommets ; `leaf_light.wesl` ajoute l'ombre propre au-delà des ombres portées. Sans ces trois étapes, les forêts lointaines redeviennent vert citron (défaut signalé par l'utilisateur).
    - Textures glTF : Bevy n'en fait pas les mipmaps, `vegetation.rs` les ajoute (`assets::with_mips`) puis retouche les matériaux pour qu'ils les relient.
    - Talus (`world_gen/src/banks.rs`) : la roche se pose en masses jointives prises dans la terre, jamais en pierres isolées semées au hasard (demande explicite de l'utilisateur). Toute la pierre du décor est **un seul modèle** (`world_gen/src/rocks.rs`, `rock_0..3.glb`, 35 Ko) instancié, tourné et étiré : ne pas ajouter d'autres modèles de roche (demande explicite). Sa matière est triplanaire en espace monde (`rock.wesl`). Là où la roche domine, `cliffs.rs` redresse le déblai (`relief.rs`) et monte une paroi continue de grands blocs imbriqués plutôt qu'un amas.
    - Jonction route/herbe : l'extrême bord du bitume (`tarmac.wesl`, zone 3) finit sur la teinte moyenne de la terre de `roadside` (`ground.wesl`) ; retoucher les deux ensemble. Le terrain reste sous l'accotement creusé jusqu'à 1 m au-delà (`relief.rs::shape`, `beside`), sinon seul le rebord dépasse et dessine une bande de terre dans l'herbe.

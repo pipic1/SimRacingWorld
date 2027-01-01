@@ -55,6 +55,21 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     // Volume naturel du houppier même par ciel couvert : dessous plus frais/ombreux, cime ouverte.
     let crown_depth = mix(0.70, 1.04, smoothstep(-0.65, 0.75, pbr.world_normal.y));
     pbr.diffuse_occlusion *= crown_depth;
+    // Ombre propre des houppiers au-delà des ombres portées : rameaux et trous, trop fins à cette
+    // distance, renverraient sinon le plein soleil. Dans le dos du soleil on n'en voit que les
+    // faces éclairées ; face à lui, surtout les faces à l'ombre.
+    let eye = view.world_position.xyz - in.world_position.xyz;
+    let far = smoothstep(55.0, 150.0, length(eye));
+    var lobe = 0.5;
+    if (lights.n_directional_lights > 0u) {
+        let c = 0.5 + 0.5 * dot(pbr.V, lights.directional_lights[0].direction_to_light.xyz);
+        lobe = mix(0.34, 0.72, c * c);
+    }
+    let trap = mix(1.0, lobe, far);
+    // Même raison : sans ombre pour l'éteindre, le reflet rasant d'un soleil bas couvrait les
+    // forêts lointaines de taches beiges.
+    pbr.material.reflectance *= 1.0 - far;
+    color = vec4(color.rgb * trap, color.a);
     pbr.material.base_color = color;
 
     var out: FragmentOutput;
@@ -65,7 +80,8 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         let sun = &lights.directional_lights[0];
         let against = pow(max(dot(-pbr.V, (*sun).direction_to_light.xyz), 0.0), 3.0);
         if (against > 0.01) {
-            var lit = 0.55;
+            // Au loin, le soleil ne perce que les lisières.
+            var lit = 0.16;
             if ((pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u) {
                 let view_z = dot(vec4<f32>(
                     view.view_from_world[0].z,

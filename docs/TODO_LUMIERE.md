@@ -27,23 +27,32 @@ Issue de l'audit de la lumière. Un lot se coche quand il est codé **et** vu su
 - [x] Points de calcul noyés dans un mur ou un rocher : déplacés vers la case libre voisine.
 - [ ] Rebonds suivants : la lumière moyenne vient de toute la spéciale, la prendre aux alentours.
 
-## D. Ombres douces
+## D. Ombres douces — fait
 
-- [ ] `experimental_pbr_pcss` avec `ShadowFilteringMethod::Temporal` : nettes au pied, floues au loin.
-      Coût GPU à mesurer avant de choisir le niveau de qualité.
+- [x] `shadow.rs` + `shadow.wesl` : nettes au pied, floues au loin, dès `High`. Remplace la formule
+      de Bevy (`experimental_pbr_pcss`), fausse pour un soleil : sa pénombre change à chaque cascade.
+- [ ] Mesurer le coût sur la RTX 5070 ; `SEEKERS` et `TAPS` se réduisent s'il le faut.
 
-## E. Heure réelle
+## E. Heure réelle — fait
 
-- [ ] Position du soleil d'après la date, l'heure et `TrackProject::origin`.
-- [ ] Crépuscule, puis nuit.
+- [x] Soleil d'après la date, l'heure légale et le lieu (`track_core/src/sun.rs`,
+      `SunPreset::Clock`), réglé dans l'éditeur ou par `--clock "21/06 22:30"`.
+- [x] Crépuscule, nuit de pleine lune, étoiles, phares longue portée.
+- [ ] Choisir l'heure dans le menu du jeu (il faut regénérer le ciel sans tout recharger).
+- [ ] Fenêtres et lampadaires allumés la nuit.
+- [ ] Faire avancer l'heure pendant la spéciale.
+
+## Feuillages — fait
+
+- [x] Couleur des feuilles ramenée à celle d'une vraie feuille, fichier par fichier (`crown.rs`).
+- [x] Cœur des houppiers plus sombre que leur lisière, à tous les niveaux de détail.
+- [x] Au-delà des ombres portées, ombre propre selon la place du soleil (`leaf_light.wesl`).
 
 ## F. Finitions
 
 - [ ] Nuages du ciel et ombres au sol tirés du même motif.
 - [ ] Poussière (`soft.wesl`) et feuilles à contre-jour (`leaf_light.wesl`) : tenir compte de l'ombre
       des nuages, et des arbres pour la poussière.
-- [ ] Forêt lointaine à contre-jour derrière une crête : encore trop claire au-delà de la portée des
-      ombres. Piste : `PbrInput.directional_shadow_factor` et une carte d'ensoleillement précalculée.
 - [ ] Phares : ombres et vraie forme de faisceau (`SpotLightTexture`).
 - [ ] Reflets du décor sur route mouillée et eau.
 - [ ] Trame de points visible sur un arbre en plein fondu entre deux niveaux de détail, à contre-jour.

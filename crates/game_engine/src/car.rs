@@ -620,13 +620,16 @@ fn lights(
     shade: Res<Shade>,
     lamps: Res<Lamps>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut beams: Query<&mut SpotLight, With<Headlight>>,
+    mut beams: Query<(&mut SpotLight, &mut Transform), With<Headlight>>,
     mut glow: Single<&mut PointLight, With<BrakeGlow>>,
     mut shown: Local<Option<(bool, bool, u32)>>,
 ) {
     let gear = stage.car.gear;
     let (stop, back) = (stage.controls.brake > 0.05 && gear > 0, gear < 0);
-    let power = stage.headlight_lumens.max(FOREST_BEAM * shade.0);
+    // De nuit, portée et puissance ne dépendent plus des arbres.
+    let night = stage.sun_height < 0.0;
+    let forest = if night { 0.0 } else { FOREST_BEAM * shade.0 };
+    let power = stage.headlight_lumens.max(forest);
     // Par crans : inutile de retoucher les matières à chaque image.
     let now = (stop, back, (power / 20_000.0).round() as u32);
     if *shown == Some(now) {
@@ -646,8 +649,12 @@ fn lights(
     set(&lamps.reverse, white(if back { 9.0 } else { 0.0 }));
     set(&lamps.day, LinearRgba::rgb(6.0, 6.6, 7.4));
     set(&lamps.head, white(0.15 + 13.0 * lit));
-    for mut light in &mut beams {
+    for (mut light, mut aim) in &mut beams {
         light.intensity = power;
+        light.range = if night { 190.0 } else { 65.0 };
+        // Pleins phares la nuit : visés presque à l'horizon, ils portent au virage suivant au
+        // lieu de blanchir le bitume devant le capot.
+        aim.look_to(vec3(0.0, if night { -0.035 } else { -0.14 }, -1.0), Vec3::Y);
     }
     glow.intensity = if stop { 90_000.0 } else { 0.0 };
 }

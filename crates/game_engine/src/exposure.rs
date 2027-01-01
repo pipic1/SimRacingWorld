@@ -37,7 +37,7 @@ const DAZZLE: f32 = 0.35;
 /// Soleil du monde courant.
 #[derive(Resource)]
 pub struct Daylight {
-    /// Direction vers le soleil.
+    /// Direction vers le soleil, ou vers la lune la nuit.
     pub way: Vec3,
     /// Éclairement du soleil sur un sol plat, rapporté à celui du ciel.
     pub share: f32,
@@ -46,6 +46,8 @@ pub struct Daylight {
     pub glare: f32,
     /// Densité de la brume où se dessinent les rayons de soleil.
     pub mist: f32,
+    /// 0 le jour, 1 la nuit noire.
+    pub night: f32,
     /// Le relief projette son ombre à l'image.
     pub relief: bool,
 }
@@ -122,13 +124,9 @@ impl Canopy {
 }
 
 /// Ombre portée : couvert rencontré en remontant vers le soleil, à hauteur de houppier.
-fn sheltered(canopy: &Canopy, p: Vec2, sun: SunPreset) -> f32 {
-    if sun == SunPreset::Overcast {
-        return 0.0;
-    }
-    let (azimuth, height) = sun.sun_angles_deg();
-    let azimuth = azimuth.to_radians();
-    let way = vec2(azimuth.sin(), -azimuth.cos()) / height.to_radians().tan().max(0.2);
+fn sheltered(canopy: &Canopy, p: Vec2, sun: Vec3) -> f32 {
+    let flat = vec2(sun.x, sun.z);
+    let way = flat.normalize_or_zero() / (sun.y / flat.length().max(1e-3)).max(0.2);
     let along = [4.0, 8.0, 13.0].map(|h| canopy.at(p + way * h));
     (1.6 * along.iter().sum::<f32>() / 3.0).min(1.0)
 }
@@ -160,15 +158,21 @@ fn adapt(
     let base = if settings.aces { OPEN } else { OPEN_AGX };
     let step = if fresh || frozen.0 { 1.0 } else { 1.0 - (-time.delta_secs() / PACE).exp() };
     let at = vec2(p.x, p.z);
-    let cover = canopy.at(at).max(0.8 * sheltered(&canopy, at, stage.sun));
+    let mut cover = canopy.at(at);
+    if let Some(day) = daylight.as_deref().filter(|_| stage.sun != SunPreset::Overcast) {
+        cover = cover.max(0.8 * (1.0 - day.night) * sheltered(&canopy, at, day.way));
+    }
     shade.0 += (cover - shade.0) * step;
     let mut goal = Vec2::ZERO;
     let warm = WARM[usize::from(!settings.aces)];
     let mut dusk = 0.0;
+    let mut night = 0.0;
     if let Some(day) = daylight {
+        night = day.night;
         // Comme un appareil réglé sur la lumière du jour : le soir reste doré.
         if day.glare > 0.0 {
-            dusk = DUSK * ((0.42 - day.way.y) / 0.2).clamp(0.0, 1.0);
+            // Soleil couché, il ne reste que le ciel, bleu : plus rien de chaud à garder.
+            dusk = DUSK * ((0.42 - day.way.y) / 0.2).clamp(0.0, 1.0) * day.glare;
         }
         let roof = p + Vec3::Y;
         let veiled = clouds.map_or(1.0, |c| c.at(&sun, roof));
@@ -184,7 +188,9 @@ fn adapt(
             vec2(open * regain(day.share, lit), open * lit * strength * DAZZLE * facing * facing);
     }
     *eye = eye.lerp(goal, step);
-    let next = base + settings.brightness + DEEP * shade.0 + eye.x - eye.y;
+    // De nuit, ce sont les phares qui éclairent la route : la voûte n'y change rien.
+    let deep = DEEP * shade.0 * (1.0 - night);
+    let next = base + settings.brightness + deep + eye.x - eye.y;
     if (next - grading.global.exposure).abs() > 1e-4 {
         grading.global.exposure = next;
     }

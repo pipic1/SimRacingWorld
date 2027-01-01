@@ -686,7 +686,7 @@ mod tests {
     fn light_bounces_off_the_ground_and_never_dies() {
         let project = track_core::demo_project();
         let world = world_gen::generate(&project).unwrap();
-        let sky = crate::sky::bake(&project.biome, project.seed, Quality::Low);
+        let sky = crate::sky::bake(&project.biome, project.origin, project.seed, Quality::Low);
         let began = std::time::Instant::now();
         let bounce = bake(&world, &sky, Quality::High);
         let weight: usize =

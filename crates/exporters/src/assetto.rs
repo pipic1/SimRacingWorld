@@ -606,7 +606,7 @@ fn cameras_ini(world: &World) -> String {
 
 /// Éclairage solaire de la spéciale (`data/lighting.ini`).
 fn lighting_ini(project: &TrackProject) -> String {
-    let (azimuth, altitude) = project.biome.sun.sun_angles_deg();
+    let (azimuth, altitude) = project.biome.sun.sun_angles_deg(project.origin);
     let pitch = altitude.clamp(15.0, 75.0);
     let heading = azimuth.rem_euclid(360.0);
     crlf(&format!(
