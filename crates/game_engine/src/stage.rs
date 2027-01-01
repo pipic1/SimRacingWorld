@@ -174,6 +174,14 @@ impl Stage {
         self.telemetry = Telemetry::default();
     }
 
+    /// Poursuit la course d'un monde identique dont seule la lumière a changé.
+    pub fn keep(&mut self, old: &Self) {
+        self.car = old.car.clone();
+        self.race = old.race.clone();
+        self.telemetry = old.telemetry.clone();
+        self.car.condition.air = self.air();
+    }
+
     /// Reprend la position de la voiture d'une version précédente du monde, si elle
     /// est encore près de la route.
     pub fn resume(&mut self, old: &Self) {

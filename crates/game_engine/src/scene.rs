@@ -15,6 +15,7 @@ use crate::rock::{self, RockMaterial};
 use crate::tarmac::{self, Tarmac, TarmacMaterial};
 use crate::town_sign;
 use crate::vegetation::Skins;
+use crate::village::{self, Evening, Glazing};
 use crate::water::{WaterCoat, WaterMaterial};
 use crate::{bounce, clouds, umbra};
 use bevy::asset::RenderAssetUsages;
@@ -342,6 +343,11 @@ fn receive(
             commands.spawn(shape);
         }
     }
+    let evening = Evening::new(project.biome.sun, sky.sun_height);
+    let glazing = Glazing::new(evening, sky.ev100, &mut standard, &mut images);
+    village::light_up(
+        &mut commands, root, &world, evening, sky.ev100, &mut meshes, &mut standard,
+    );
     let tape_mat = (*quality > Quality::Low).then(|| tapes.add(tape::material()));
     for chunk in chunks {
         let mut entity = commands.spawn((
@@ -354,6 +360,8 @@ fn receive(
             && let Some(mat) = &tape_mat
         {
             entity.insert((MeshMaterial3d(mat.clone()), NotShadowCaster));
+        } else if let Some(pane) = chunk.pane {
+            entity.insert((MeshMaterial3d(glazing.of(pane)), NotShadowCaster));
         } else {
             materials.0[&chunk.material].0.dress(&mut entity);
         }
@@ -521,8 +529,9 @@ fn receive(
 
     let mut next = Stage::new(world, &project);
     if let Some(old) = &stage {
-        next.resume(old);
-        if intro.is_overview() {
+        if built.relit { next.keep(old) } else { next.resume(old) }
+        // Changer l'heure ne recommence pas la tournée de survols.
+        if intro.is_overview() && !built.relit {
             intro.frame(&next.world, &next.pacenotes, has_satellite);
         }
     } else {

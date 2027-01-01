@@ -61,6 +61,8 @@ pub struct Sky {
     pub ev100: f32,
     /// Lumière du soleil sur un sol plat, rapportée à celle du ciel.
     pub sun_share: f32,
+    /// Hauteur du soleil (degrés), négative la nuit.
+    pub sun_height: f32,
     /// 0 le jour, 1 la nuit noire.
     pub night: f32,
     /// Force de l'éblouissement, de 0 (soleil voilé) à 1.
@@ -185,6 +187,7 @@ pub fn bake(biome: &BiomeSettings, place: LatLon, seed: u64, quality: Quality) -
         diffuse: cubemap(&[diffuse]),
         specular: cubemap(&specular),
         sun_dir: m.key,
+        sun_height: m.sun.y.clamp(-1.0, 1.0).asin().to_degrees(),
         night: m.night,
         sun_color: LinearRgba::rgb(tint.x, tint.y, tint.z),
         sun_lux,

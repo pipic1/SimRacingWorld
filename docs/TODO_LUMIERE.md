@@ -38,8 +38,12 @@ Issue de l'audit de la lumière. Un lot se coche quand il est codé **et** vu su
 - [x] Soleil d'après la date, l'heure légale et le lieu (`track_core/src/sun.rs`,
       `SunPreset::Clock`), réglé dans l'éditeur ou par `--clock "21/06 22:30"`.
 - [x] Crépuscule, nuit de pleine lune, étoiles, phares longue portée.
-- [ ] Choisir l'heure dans le menu du jeu (il faut regénérer le ciel sans tout recharger).
-- [ ] Fenêtres et lampadaires allumés la nuit.
+- [x] Choisir l'heure dans le menu de pause (« Heure et lumière ») : celle de la spéciale, l'heure
+      réelle ou une heure et une date au choix. La course en cours est conservée.
+- [x] Fenêtres et lampadaires allumés dès la tombée du jour (`village.rs`) ; le village s'endort
+      entre 22 h et 1 h.
+- [ ] Ce changement d'heure regénère tout le monde : ne refaire que le ciel et les rebonds.
+- [ ] Les lampadaires n'ont pas d'ombres, et ni eux ni les fenêtres n'entrent dans `bounce.rs`.
 - [ ] Faire avancer l'heure pendant la spéciale.
 
 ## Feuillages — fait
