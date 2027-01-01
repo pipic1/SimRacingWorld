@@ -7,6 +7,7 @@ use crate::film::Film;
 use crate::scene::Sun;
 use crate::settings::Settings;
 use crate::stage::{Stage, Tick};
+use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::Hdr;
 use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
@@ -21,6 +22,9 @@ use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 use track_core::SurfaceType;
+
+/// Renforcement du piqué après le TAA (0 à 1) ; au-delà de 0,5, les feuillages grésillent.
+const SHARPEN: f32 = 0.4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum CameraKind {
@@ -330,6 +334,7 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
     // Retirés puis remis selon le niveau : sans TAA, la gigue ferait trembler l'image.
     camera.remove::<(TemporalAntiAliasing, TemporalJitter, MipBias, ScreenSpaceAmbientOcclusion)>();
     camera.remove::<(ContactShadows, VolumetricFog, Bloom, MotionBlur, Film)>();
+    camera.remove::<ContrastAdaptiveSharpening>();
     camera.remove::<(DepthPrepass, NormalPrepass, MotionVectorPrepass)>();
     if quality == Quality::Low {
         camera.insert(ShadowFilteringMethod::Hardware2x2);
@@ -343,6 +348,8 @@ pub fn dress(camera: &mut EntityCommands, quality: Quality, settings: &Settings)
         ShadowFilteringMethod::default()
     };
     camera.insert((bloom, shadows, TemporalAntiAliasing::default()));
+    // Rend aux pierres, aux tuiles et au grain de la route le piqué que le TAA adoucit.
+    camera.insert(ContrastAdaptiveSharpening { sharpening_strength: SHARPEN, ..default() });
     camera.insert(Film::subtle());
     if settings.blur {
         let samples = if quality >= Quality::High { 6 } else { 4 };

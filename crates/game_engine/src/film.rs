@@ -3,6 +3,7 @@
 
 use crate::camera::GameCamera;
 use crate::exposure::Daylight;
+use bevy::anti_alias::contrast_adaptive_sharpening::cas;
 use bevy::asset::embedded_asset;
 use bevy::core_pipeline::Core3dSystems;
 use bevy::core_pipeline::fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin};
@@ -37,8 +38,9 @@ impl FullscreenMaterial for Film {
         "embedded://game_engine/film.wesl".into()
     }
 
+    /// Après le renforcement du piqué, qui accentuerait le grain.
     fn schedule_configs(system: ScheduleConfigs<BoxedSystem>) -> ScheduleConfigs<BoxedSystem> {
-        system.in_set(Core3dSystems::PostProcess).after(tonemapping)
+        system.in_set(Core3dSystems::PostProcess).after(tonemapping).after(cas)
     }
 }
 
