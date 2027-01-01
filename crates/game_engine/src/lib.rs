@@ -45,6 +45,7 @@ mod town_sign;
 mod umbra;
 mod vegetation;
 mod vehicle;
+mod village;
 mod water;
 
 mod debris;
@@ -175,7 +176,7 @@ pub fn run(options: Options) -> AppExit {
             dents::DentsPlugin,
         ),
         (dust::DustPlugin, debris::DebrisPlugin, film::FilmPlugin, exposure::ExposurePlugin),
-        shadow::ShadowPlugin,
+        (shadow::ShadowPlugin, village::VillagePlugin),
         scene::ScenePlugin,
         stage::StagePlugin { autopilot: options.autopilot },
         camera::CameraPlugin { kind: options.camera },

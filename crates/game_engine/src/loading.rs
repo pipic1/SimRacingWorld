@@ -10,6 +10,7 @@ use crate::bounce::{self, Bounce};
 use crate::ground::{self, Arrays};
 use crate::openness::Openness;
 use crate::sky::{self, Air, Sky};
+use crate::village::{self, Evening, Pane};
 use crate::vegetation::{Category, Pack, Plant};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -20,7 +21,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use half::f16;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use track_core::{SunPreset, TrackProject, demo_project};
@@ -67,16 +68,54 @@ pub enum News {
 }
 
 #[derive(Resource)]
-pub struct Loader(Mutex<Receiver<News>>);
+pub struct Loader {
+    news: Mutex<Receiver<News>>,
+    orders: Sender<Daylight>,
+}
+
+/// Lumière demandée pour le monde.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Daylight {
+    /// Celle que prévoit la spéciale.
+    #[default]
+    Project,
+    /// L'heure qu'il est vraiment là-bas.
+    Now,
+    Fixed(SunPreset),
+}
+
+impl Daylight {
+    fn light(self, project: &mut TrackProject) {
+        match self {
+            Self::Project => {}
+            Self::Now => {
+                let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+                let (day, minute) =
+                    track_core::sun::local(project.origin, since.map_or(0, |d| d.as_secs()));
+                project.biome.sun = SunPreset::Clock { day, minute };
+            }
+            Self::Fixed(sun) => project.biome.sun = sun,
+        }
+    }
+}
 
 impl Loader {
     pub fn poll(&self) -> Option<News> {
-        self.0.lock().ok()?.try_recv().ok()
+        self.news.lock().ok()?.try_recv().ok()
+    }
+
+    /// Refait le monde sous une autre lumière ; la course en cours est conservée.
+    pub fn relight(&self, light: Daylight) {
+        if self.orders.send(light).is_err() {
+            error!("le chargement est arrêté : lumière inchangée");
+        }
     }
 }
 
 /// Monde généré et ses ressources, prêts à être affichés.
 pub struct Built {
+    /// Seule la lumière a changé.
+    pub relit: bool,
     pub project: TrackProject,
     pub world: Arc<RallyWorld>,
     pub chunks: Vec<Chunk>,
@@ -121,6 +160,8 @@ pub struct Chunk {
     pub origin: Vec3,
     pub ground: bool,
     pub is_tape: bool,
+    /// Vitres d'une façade, et leur éclairage.
+    pub pane: Option<Pane>,
 }
 
 /// Archétype de végétation ou d'accessoire, niveaux de détail compris.
@@ -152,13 +193,14 @@ impl Plugin for LoadingPlugin {
     fn build(&self, app: &mut App) {
         let quality = *app.world().resource::<Quality>();
         let (tx, rx) = channel();
+        let (orders, asked) = channel();
         let (path, watch, clock) = (self.project.clone(), self.watch, self.clock);
         let plants = self.plants.lock().ok().and_then(|mut p| p.take());
         std::thread::Builder::new()
             .name("chargement".into())
-            .spawn(move || work(path, watch, clock, quality, plants, tx))
+            .spawn(move || work(path, watch, clock, quality, plants, tx, asked))
             .expect("création du thread de chargement");
-        app.insert_resource(Loader(Mutex::new(rx)));
+        app.insert_resource(Loader { news: Mutex::new(rx), orders });
     }
 }
 
@@ -169,7 +211,11 @@ fn work(
     quality: Quality,
     plants: Option<Receiver<Arc<Pack>>>,
     tx: Sender<News>,
+    asked: Receiver<Daylight>,
 ) {
+    let mut light = clock.map_or(Daylight::Project, Daylight::Fixed);
+    // Dernier projet valable, sous sa propre lumière.
+    let current = std::cell::RefCell::new(None);
     let mut seed = None;
     let mut greenhouse = Greenhouse { plants, pack: None };
     // Empreinte lue avant le contenu : une écriture concurrente sera revue au tour suivant.
@@ -182,17 +228,21 @@ fn work(
         }
         None => Ok(demo_project()),
     };
-    let mut deliver = |mut project: Result<TrackProject, String>| {
-        if let (Ok(p), Some(clock)) = (&mut project, clock) {
-            p.biome.sun = clock;
+    let mut deliver = |mut project: Result<TrackProject, String>, light: Daylight, relit: bool| {
+        let source = project.as_ref().ok().cloned();
+        if let Ok(p) = &mut project {
+            light.light(p);
         }
         if let Ok(p) = &project {
             // Un échec d'envoi sera constaté par le message suivant.
             let _ = tx.send(News::Credits(p.attributions.join("\n")));
         }
         let built = project.and_then(|p| build(p, quality, &mut seed, &mut greenhouse));
+        if built.is_ok() {
+            *current.borrow_mut() = source;
+        }
         tx.send(match built {
-            Ok(b) => News::Ready(Box::new(b)),
+            Ok(b) => News::Ready(Box::new(Built { relit, ..b })),
             Err(e) => News::Failed(e),
         })
         .is_ok()
@@ -200,24 +250,38 @@ fn work(
     // Projet initial illisible : la démo reste conduisible en attendant mieux.
     if let Err(e) = &first {
         error!("projet illisible : {e}");
-        let demo_ok = deliver(Ok(demo_project()));
-        if !demo_ok || !deliver(first) {
+        let demo_ok = deliver(Ok(demo_project()), light, false);
+        if !demo_ok || !deliver(first, light, false) {
             return;
         }
-    } else if !deliver(first) {
+    } else if !deliver(first, light, false) {
         return;
     }
-    let (Some(path), true) = (path, watch) else { return };
+    let path = path.filter(|_| watch);
     loop {
-        std::thread::sleep(POLL);
-        let now = stamp(&path);
+        let order = match asked.recv_timeout(POLL) {
+            // Plusieurs demandes d'affilée : seule la dernière compte.
+            Ok(first) => Some(asked.try_iter().last().unwrap_or(first)),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        if let Some(wanted) = order {
+            light = wanted;
+            let Some(project) = current.borrow().clone() else { continue };
+            if tx.send(News::Working).is_err() || !deliver(Ok(project), light, true) {
+                return;
+            }
+            continue;
+        }
+        let Some(path) = &path else { continue };
+        let now = stamp(path);
         if now.is_none() || now == seen {
             continue;
         }
         seen = now;
         info!("{} modifié : régénération", path.display());
         if tx.send(News::Working).is_err()
-            || !deliver(TrackProject::load(&path).map_err(|e| e.to_string()))
+            || !deliver(TrackProject::load(path).map_err(|e| e.to_string()), light, false)
         {
             return;
         }
@@ -386,20 +450,31 @@ fn build(
 
     let ground =
         std::mem::take(&mut world.ground_patches).into_par_iter().map(ground::mesh).collect();
+    let height = project.biome.sun.sun_angles_deg(project.origin).1;
+    let evening = Evening::new(project.biome.sun, height);
     let chunks: Vec<Chunk> = world
         .meshes
         .par_iter()
         .filter(|m| !m.mesh.indices.is_empty())
-        .map(|m| {
-            let (mesh, aabb) = assets::mesh(&m.mesh, detailed);
-            Chunk {
+        .flat_map_iter(|m| {
+            let glazed = m.material == MaterialId::Water && village::is_glazing(&m.name);
+            let parts = if glazed {
+                village::panes(&m.mesh, m.origin.into(), evening.homes)
+                    .into_iter()
+                    .map(|(pane, data)| (Some(pane), assets::mesh(&data, false)))
+                    .collect()
+            } else {
+                vec![(None, assets::mesh(&m.mesh, detailed))]
+            };
+            parts.into_iter().map(move |(pane, (mesh, aabb))| Chunk {
+                pane,
                 mesh,
                 aabb,
                 material: m.material,
                 origin: m.origin.into(),
                 ground: matches!(m.physics, PhysicsClass::Ground(_)),
                 is_tape: m.name == "tape",
-            }
+            })
         })
         .collect();
 
@@ -543,6 +618,7 @@ fn build(
         world.batches.iter().map(|b| b.instances.len()).sum::<usize>(),
     );
     Ok(Built {
+        relit: false,
         project,
         world: Arc::new(world),
         chunks,
@@ -779,4 +855,38 @@ fn split_cells(
             Cell { center, near, far: far + 0.5 * spread, merged, instances, cast_shadow }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_can_be_changed_without_losing_the_world() {
+        let (tx, news) = channel();
+        let (orders, asked) = channel();
+        let worker = std::thread::spawn(move || {
+            work(None, false, None, Quality::Low, None, tx, asked);
+        });
+        let ready = || loop {
+            match news.recv_timeout(Duration::from_secs(300)).expect("chargement muet") {
+                News::Ready(built) => return built,
+                News::Failed(why) => panic!("{why}"),
+                _ => {}
+            }
+        };
+        let first = ready();
+        let night = SunPreset::Clock { day: 171, minute: 23 * 60 + 50 };
+        orders.send(Daylight::Fixed(night)).unwrap();
+        let second = ready();
+        assert!(!first.relit && second.relit);
+        assert_eq!(second.project.biome.sun, night);
+        assert!(second.sky.sun_height < 0.0);
+        assert_eq!(first.world.line.samples.len(), second.world.line.samples.len());
+        // La lumière de la spéciale n'est pas perdue.
+        orders.send(Daylight::Project).unwrap();
+        assert_eq!(ready().project.biome.sun, first.project.biome.sun);
+        drop(orders);
+        worker.join().unwrap();
+    }
 }

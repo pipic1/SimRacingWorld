@@ -28,6 +28,7 @@
    - `TerrainGrid::is_consistent` relit toute la grille : jamais dans une boucle ni à chaque image.
    - Ombres douces (`shadow.rs`) : le shader d'ombre de Bevy est complété au chargement. Un test échoue si une mise à jour de Bevy déplace le code visé. Ne pas activer `soft_shadow_size` : sa formule laisse des coutures entre cascades.
    - `Sky::sun_dir` est l'astre qui éclaire (lune la nuit), toujours au-dessus de l'horizon ; le vrai soleil reste dans `Air::sun`. Sous `DUSK`, l'exposition ne rattrape volontairement que 55 % de la lumière perdue, sinon la nuit ressemble au jour.
+   - Villages (`village.rs`) : les vitres des maisons sortent du générateur avec `MaterialId::Water` et sont triées au chargement (éteintes ou allumées) ; ne pas leur rendre la matière de l'eau. Seuls les `ACTIVE` lampadaires les plus proches éclairent, sans ombres portées.
    - `SunPreset` est rangé par rang dans les `.rallyproj` : n'ajouter de variante qu'à la fin.
    - Suite des travaux sur la lumière : `docs/TODO_LUMIERE.md`.
 4. **Espaces colorimétriques** (`crates/game_engine/src/assets.rs`) :

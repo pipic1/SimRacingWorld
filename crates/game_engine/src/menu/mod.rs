@@ -13,6 +13,7 @@ use crate::audio::AudioMute;
 use crate::camera::{CameraRig, GameCamera};
 use crate::hud::glyph::{Glyph, Shape};
 use crate::hud::kit::*;
+use crate::loading::{Daylight, Loader};
 use crate::input::{Device, Driver, KeyNames};
 use crate::race::{Phase, format_clock, format_time};
 use crate::settings::{Act, HudLevel, Settings, key_allowed, pad_allowed, pad_label};
@@ -20,6 +21,7 @@ use crate::stage::{AutoDrive, Frozen, Stage};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::UiScale;
+use track_core::SunPreset;
 
 pub const CAR_NAME: &str = "ALTIOR R1 HYBRIDE";
 /// Celui peint sur les portières.
@@ -35,6 +37,8 @@ pub enum Page {
     #[value(name = "pause")]
     Main,
     Options,
+    #[value(name = "heure")]
+    Daylight,
     #[value(name = "affichage")]
     Display,
     #[value(name = "commandes")]
@@ -74,6 +78,9 @@ enum Action {
     Sensitivity,
     Deadzone,
     ResetControls,
+    Hour,
+    Date,
+    Relight,
     Shoot,
     Back,
     Exit,
@@ -98,6 +105,57 @@ impl Focus {
         self.page = page;
         self.capture = None;
         self.stale = true;
+    }
+}
+
+/// Heure et date choisies, pas encore appliquées.
+#[derive(Resource)]
+struct Dial {
+    /// 0 : celle de la spéciale ; 1 : l'heure qu'il est ; puis de demi-heure en demi-heure.
+    step: usize,
+    /// Mois, compté depuis 0.
+    month: usize,
+}
+
+impl Default for Dial {
+    fn default() -> Self {
+        Self { step: 0, month: 5 }
+    }
+}
+
+impl Dial {
+    const STEPS: usize = 2 + 48;
+    /// Solstices et équinoxes tombent vers le 21.
+    const DAY: u16 = 21;
+
+    fn minute(&self) -> Option<u16> {
+        // La première heure proposée est 6 h.
+        self.step.checked_sub(2).map(|k| ((k + 12) % 48) as u16 * 30)
+    }
+
+    fn hour(&self) -> String {
+        match (self.step, self.minute()) {
+            (0, _) => "Celle de la spéciale".into(),
+            (_, Some(m)) => format!("{:02}:{:02}", m / 60, m % 60),
+            _ => "Maintenant".into(),
+        }
+    }
+
+    fn date(&self) -> String {
+        const MONTHS: [&str; 12] = [
+            "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
+            "septembre", "octobre", "novembre", "décembre",
+        ];
+        format!("{} {}", Self::DAY, MONTHS[self.month])
+    }
+
+    fn daylight(&self) -> Daylight {
+        let day = track_core::sun::day_of(self.month as u16 + 1, Self::DAY);
+        match (self.step, self.minute()) {
+            (0, _) => Daylight::Project,
+            (_, Some(minute)) => Daylight::Fixed(SunPreset::Clock { day, minute }),
+            _ => Daylight::Now,
+        }
     }
 }
 
@@ -143,6 +201,7 @@ impl Plugin for MenuPlugin {
         app.init_resource::<Paused>()
             .init_resource::<Focus>()
             .init_resource::<Press>()
+            .init_resource::<Dial>()
             .init_resource::<Photo>()
             .init_resource::<photo::Saved>()
             .add_systems(Startup, spawn)
@@ -160,6 +219,7 @@ fn rows(page: Page) -> Vec<Action> {
         Page::Main => vec![
             A::Resume,
             A::Restart,
+            A::Open(Page::Daylight),
             A::Open(Page::Options),
             A::Open(Page::Controls),
             A::Open(Page::Photo),
@@ -198,6 +258,7 @@ fn rows(page: Page) -> Vec<Action> {
             .into_iter()
             .chain([A::Sensitivity, A::Deadzone, A::ResetControls, A::Back])
             .collect(),
+        Page::Daylight => vec![A::Hour, A::Date, A::Relight, A::Back],
         Page::Photo => Vec::new(),
         Page::Telemetry => vec![A::Back],
         Page::Quit => vec![A::Exit, A::Back],
@@ -209,6 +270,7 @@ fn label(action: Action) -> &'static str {
         Action::Resume => "REPRENDRE",
         Action::Restart => "RECOMMENCER LA SPÉCIALE",
         Action::Open(Page::Options) => "OPTIONS ET AUDIO",
+        Action::Open(Page::Daylight) => "HEURE ET LUMIÈRE",
         Action::Open(Page::Display) => "AFFICHAGE ET GRAPHISMES",
         Action::Open(Page::Controls) => "COMMANDES ET CALIBRATION",
         Action::Open(Page::Photo) => "MODE PHOTO",
@@ -239,6 +301,9 @@ fn label(action: Action) -> &'static str {
         Action::Sensitivity => "Sensibilité de direction",
         Action::Deadzone => "Zone morte du stick",
         Action::ResetControls => "Rétablir les commandes",
+        Action::Hour => "Heure",
+        Action::Date => "Date",
+        Action::Relight => "APPLIQUER",
         Action::Shoot => "PHOTO",
         Action::Exit => "OUI, QUITTER LE JEU",
     }
@@ -257,6 +322,8 @@ struct Deck<'w> {
     mute: ResMut<'w, AudioMute>,
     names: Res<'w, KeyNames>,
     stage: Option<ResMut<'w, Stage>>,
+    dial: ResMut<'w, Dial>,
+    loader: Option<Res<'w, Loader>>,
 }
 
 impl Deck<'_> {
@@ -295,6 +362,8 @@ impl Deck<'_> {
             Action::Autopilot => yes(self.auto.0),
             Action::Sensitivity => percent(s.sensitivity),
             Action::Deadzone => percent(s.deadzone),
+            Action::Hour => self.dial.hour(),
+            Action::Date => self.dial.date(),
             Action::Bind(act) if self.focus.capture == Some(act) => "Appuyez…".into(),
             Action::Bind(act) => {
                 format!("{}  /  {}", self.names.label(s.key(act)), pad_label(s.pad(act)))
@@ -324,6 +393,8 @@ impl Deck<'_> {
                 self.settings.hud =
                     HudLevel::ALL[cycle(self.settings.hud as usize, HudLevel::ALL.len())];
             }
+            Action::Hour => self.dial.step = cycle(self.dial.step, Dial::STEPS),
+            Action::Date => self.dial.month = cycle(self.dial.month, 12),
             Action::Line => self.settings.line ^= true,
             Action::Occlusion => self.settings.occlusion ^= true,
             Action::Volumetrics => self.settings.volumetrics ^= true,
@@ -373,6 +444,12 @@ impl Deck<'_> {
             Action::ResetControls => {
                 self.settings.reset_controls();
                 self.settings.save();
+            }
+            Action::Relight => {
+                if let Some(loader) = &self.loader {
+                    loader.relight(self.dial.daylight());
+                }
+                self.paused.0 = false;
             }
             Action::Shoot => self.photo.shoot(),
             Action::Back => self.back(),
@@ -672,6 +749,7 @@ fn header(
     let title = match page {
         Page::Main | Page::Photo => "PAUSE",
         Page::Options => "OPTIONS",
+        Page::Daylight => "HEURE",
         Page::Display => "AFFICHAGE",
         Page::Controls => "COMMANDES",
         Page::Telemetry => "TÉLÉMÉTRIE",
@@ -725,6 +803,7 @@ fn list(parent: &mut ChildSpawnerCommands, kit: &Kit, glyphs: &mut Assets<Glyph>
     let rows = rows(page);
     let hint = match page {
         Page::Display => "Qualité : textures et distance des détails au prochain lancement.",
+        Page::Daylight => "La date ne compte que pour une heure choisie. Chrono conservé.",
         Page::Controls => "Clavier / manette. Entrée, puis la nouvelle touche ou le bouton.",
         Page::Quit => "La spéciale en cours sera abandonnée.",
         _ => "",
@@ -987,6 +1066,7 @@ mod tests {
             .init_resource::<KeyNames>()
             .init_resource::<Frozen>()
             .init_resource::<Press>()
+            .init_resource::<Dial>()
             .init_resource::<Touches>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
@@ -1026,7 +1106,7 @@ mod tests {
             assert!(!app.world().resource::<Photo>().active);
         }
         // Les réglages changent bien de valeur dans un sens puis dans l'autre.
-        for page in [Page::Options, Page::Display, Page::Controls] {
+        for page in [Page::Options, Page::Daylight, Page::Display, Page::Controls] {
             for (i, action) in rows(page).into_iter().enumerate() {
                 let read = |app: &mut App| {
                     app.world_mut().run_system_cached_with(value_of, action).unwrap()
