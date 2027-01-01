@@ -90,7 +90,7 @@ fn beam(height: f32) -> f32 {
     }
 }
 
-pub const NIGHT_BEAM: f32 = 2_600_000.0;
+pub const NIGHT_BEAM: f32 = 1_700_000.0;
 
 impl Stage {
     pub fn new(world: Arc<RallyWorld>, project: &TrackProject) -> Self {
