@@ -43,3 +43,5 @@ Issue de l'audit de la lumière. Un lot se coche quand il est codé **et** vu su
       ombres. Piste : `PbrInput.directional_shadow_factor` et une carte d'ensoleillement précalculée.
 - [ ] Phares : ombres et vraie forme de faisceau (`SpotLightTexture`).
 - [ ] Reflets du décor sur route mouillée et eau.
+- [ ] Trame de points visible sur un arbre en plein fondu entre deux niveaux de détail, à contre-jour.
+      Elle existait déjà, la brume la masquait. Voir si elle se remarque en roulant, TAA actif.
