@@ -1,6 +1,5 @@
 package io.github.pipic1.simracingworld;
 
-import android.app.NativeActivity;
 import android.os.Bundle;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -8,7 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 
 /** Charge libeditor_app.so (voir le manifeste) et extrait les exemples embarqués. */
-public class EditorActivity extends NativeActivity {
+public class EditorActivity extends RustActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         copyExamples();

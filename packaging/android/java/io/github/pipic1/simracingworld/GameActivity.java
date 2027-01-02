@@ -1,11 +1,10 @@
 package io.github.pipic1.simracingworld;
 
-import android.app.NativeActivity;
 import android.view.View;
 import android.view.WindowManager;
 
 /** Charge libgame_engine.so (voir le manifeste), en plein écran. */
-public class GameActivity extends NativeActivity {
+public class GameActivity extends RustActivity {
     @Override
     public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
