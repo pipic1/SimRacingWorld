@@ -1,11 +1,13 @@
 //! Rubans routiers : chaussée, lignes de rive, accotements, fossés et jupes.
 
-use crate::geom::{MeshBank, V2, V3, Vertex, chunk_of, cross, smoothstep, sub};
-use crate::ground::GroundTriangle;
+use crate::geom::{MeshBank, V2, V3, Vertex, chunk_of, cross, lerp, normalize, smoothstep, sub};
+use crate::ground::{GroundTriangle, Leaf, edge_vertex, leaf_at, leaf_table};
 use crate::noise::{fbm, hash2};
 use crate::path::{Node, Path};
 use crate::relief::{Buffers, Relief};
+use crate::terrain::{LAND, LandCover, Tint};
 use crate::{CHUNK_SIZE, GroundPatch, MaterialId, PhysicsClass};
+use rayon::prelude::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use track_core::{ShoulderKind, SurfaceType};
@@ -164,6 +166,100 @@ fn profile(l: f32, half: f32, surface: SurfaceType, gravel: f32) -> [f32; 4] {
     [ACROSS + l, half, kind, gravel]
 }
 
+/// Écarts au bord de l'accotement des colonnes de la bande de raccord (m).
+const LINK: [f32; 7] = [0.0, 0.35, 0.7, 1.05, 1.4, 1.75, 2.1];
+
+/// Bande de raccord entre l'accotement creusé et le talus. Le terrain y est enfoncé pour que
+/// sa maille de 1 m ne perce pas la noue (`relief.rs`, `beside`) : sans cette bande, le bord
+/// de l'accotement reste en arête au-dessus d'une tranchée en dents de scie.
+pub fn link(
+    relief: &Relief,
+    leaves: &[Leaf],
+    tint: &Tint,
+    cover: &LandCover,
+    verges: &Verges,
+    ground: &mut Vec<GroundTriangle>,
+) {
+    let path = &relief.main;
+    let sec = &path.section;
+    if !sec.swale() {
+        return;
+    }
+    let table = leaf_table(leaves);
+    for side in [-1.0f32, 1.0] {
+        let cols = LINK.map(|o| Column { half: side, offset: side * (sec.extra() + o), drop: 0.0 });
+        let rows = grid(path, &cols, None);
+        let strip: Vec<Vec<Option<Knot>>> = rows
+            .par_iter()
+            .map_init(Buffers::default, |buf, row| {
+                let knot = |(p, o): (&V3, &f32)| {
+                    let leaf = &leaves[leaf_at(&table, p[0], p[2])?];
+                    let mut v = edge_vertex(leaf, p[0], p[2]);
+                    let s = relief.sample(p[0], p[2], buf);
+                    let shown = s.smooth.max(v.h + 0.02);
+                    let y = if s.outside < o - 0.3 || s.outside_road < 0.2 {
+                        // Lacet ou carrefour : l'autre chaussée passe devant.
+                        v.h - 0.1
+                    } else if *o == 0.0 {
+                        p[1]
+                    } else {
+                        // La fin de la bande rentre sous le terrain.
+                        let under = smoothstep(1.4, 1.75, *o);
+                        lerp(shown, v.h - 0.04, under) - 0.2 * smoothstep(1.75, 2.1, *o)
+                    };
+                    v.n = relief.normal([p[0], p[2]], buf);
+                    let p = [p[0], y, p[2]];
+                    let (color, weights) = tint.dress(cover, p, &v, leaf.cell);
+                    let surface = (0..4)
+                        .find(|k| v.land[*k] > 0.0)
+                        .map_or(SurfaceType::Grass, |k| LAND[k].1);
+                    Some(Knot { p, n: v.n, color, weights, surface })
+                };
+                row.iter().zip(&LINK).map(knot).collect()
+            })
+            .collect();
+        let mut verges = verges.borrow_mut();
+        for i in 0..path.segments() {
+            let j = path.next(i);
+            for c in 0..LINK.len() - 1 {
+                let quad = [&strip[i][c], &strip[i][c + 1], &strip[j][c + 1], &strip[j][c]];
+                let [Some(a), Some(b), Some(d), Some(e)] = quad else { continue };
+                let mut quad = [a, b, d, e];
+                if side < 0.0 {
+                    quad.reverse();
+                }
+                let mid = [(a.p[0] + d.p[0]) * 0.5, (a.p[2] + d.p[2]) * 0.5];
+                let patch = verges.entry(chunk_of(mid[0], mid[1])).or_default();
+                let base = patch.positions.len() as u32;
+                for k in quad {
+                    patch.positions.push(k.p);
+                    patch.normals.push(k.n);
+                    patch.tints.push(k.color);
+                    patch.weights.push(k.weights);
+                }
+                let corners = quad.map(|k| Vertex { p: k.p, n: k.n, uv: [0.0; 2], c: [1.0; 3] });
+                for (t, v) in upward(&corners) {
+                    patch.indices.extend(t.map(|k| base + k as u32));
+                    ground.push(GroundTriangle {
+                        p: v.map(|v| v.p),
+                        n: v.map(|v| v.n),
+                        surface: a.surface,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Sommet de la bande de raccord, avec les sols du terrain.
+struct Knot {
+    p: V3,
+    n: V3,
+    color: [f32; 4],
+    weights: [f32; 4],
+    surface: SurfaceType,
+}
+
 pub struct Paving<'a> {
     /// Destination des sols meubles si le rendu sait les mélanger.
     pub verges: Option<&'a Verges>,
@@ -220,6 +316,7 @@ impl Paving<'_> {
             let edge = smoothstep(0.20, 0.95, (l.abs() / node.half.max(0.5)).clamp(0.0, 1.0));
             (1.0 - inside * edge).clamp(0.0, 1.0)
         };
+        let normals = self.verge_normals(path, &cols, &rows);
         for i in 0..path.segments() {
             let j = path.next(i);
             let (a, b) = (&path.nodes[i], &path.nodes[j]);
@@ -247,7 +344,8 @@ impl Paving<'_> {
                 let patch = paved_patch(seed, i, c, wear);
                 let paved = matches!(band, Band::Pavement | Band::Line);
                 let tile = material.tile_size();
-                let vertex = |node: &Node, p: V3, k: usize, v: f32| {
+                let vertex = |at: usize, k: usize, v: f32| {
+                    let (node, p) = (&path.nodes[at], rows[at][k]);
                     let l = cols[k].half * node.half + cols[k].offset;
                     let l = if cols[k].drop > 0.0 { l - SKIRT[0].copysign(l) } else { l };
                     let uv = if paved { [l / tile, v / tile] } else { [p[0] / tile, p[2] / tile] };
@@ -265,14 +363,19 @@ impl Paving<'_> {
                         _ if paved => pavement_tint(l / node.half, p, seed).map(|v| v * patch),
                         _ => [1.0; 3],
                     };
-                    Vertex { p, n: node.normal(&path.section, l), uv, c }
+                    // La jupe plonge sous le terrain : elle garde la normale du profil.
+                    let n = match band {
+                        Band::Skirt => node.normal(&path.section, l),
+                        _ => normals[at][k],
+                    };
+                    Vertex { p, n, uv, c }
                 };
                 // L'abscisse du nœud suivant est recalculée : continue au bouclage.
                 let quad = [
-                    vertex(a, rows[i][c], c, a.dist),
-                    vertex(a, rows[i][c + 1], c + 1, a.dist),
-                    vertex(b, rows[j][c + 1], c + 1, a.dist + step),
-                    vertex(b, rows[j][c], c, a.dist + step),
+                    vertex(i, c, a.dist),
+                    vertex(i, c + 1, a.dist),
+                    vertex(j, c + 1, a.dist + step),
+                    vertex(j, c, a.dist + step),
                 ];
                 if let Some(verges) = self.verges
                     && !(paved && a.surface == SurfaceType::Asphalt)
@@ -286,7 +389,7 @@ impl Paving<'_> {
                         let l = cols[k].half * node.half + cols[k].offset;
                         profile(l, node.half, a.surface, gravel)
                     });
-                    self.soften(verges, ground, surface, &quad, &around);
+                    self.soften(verges, ground, surface, &quad, &around, path.section.extra());
                     continue;
                 }
                 let family = if paved { "road" } else { "shoulder" };
@@ -454,16 +557,25 @@ impl Paving<'_> {
         surface: SurfaceType,
         quad: &[Vertex; 4],
         around: &[[f32; 4]; 4],
+        extra: f32,
     ) {
         let mid = [(quad[0].p[0] + quad[2].p[0]) * 0.5, (quad[0].p[2] + quad[2].p[2]) * 0.5];
         let mut verges = verges.borrow_mut();
         let patch = verges.entry(chunk_of(mid[0], mid[1])).or_default();
         let base = patch.positions.len() as u32;
         for (v, w) in quad.iter().zip(around) {
+            // Part de bosselé que `ground.wesl` ajoute à l'accotement : nulle au ras de la
+            // chaussée et contre le terrain, qui n'en a pas.
+            let out = (w[0] - ACROSS).abs() - w[1];
+            let uneven = if extra > 0.0 {
+                smoothstep(0.0, 0.25, out) * smoothstep(0.0, 0.3, extra - out)
+            } else {
+                0.0
+            };
             let [r, g, b] = (self.tint)([v.p[0], v.p[2]]);
             patch.positions.push(v.p);
             patch.normals.push(v.n);
-            patch.tints.push([r, g, b, 1.0]);
+            patch.tints.push([r, g, b, uneven]);
             patch.weights.push(*w);
         }
         for (t, v) in upward(quad) {
@@ -573,12 +685,37 @@ impl Paving<'_> {
                         // Le ruban est étroit : la chaussée visible s'arrête avant son bord.
                         profile(l, node.half - 0.2, a.surface, 0.0)
                     });
-                    self.soften(verges, ground, a.surface, &quad, &around);
+                    self.soften(verges, ground, a.surface, &quad, &around, 0.0);
                     continue;
                 }
                 emit(bank, ground, "side", material, a.surface, &quad);
             }
         }
+    }
+
+    /// Normales du ruban : celles du profil sur la chaussée, celles du terrain sur le bord
+    /// extérieur de l'accotement. Sans ce fondu, la lumière se casse en « V » au pied du talus.
+    fn verge_normals(&self, path: &Path, cols: &[Column], rows: &[Vec<V3>]) -> Vec<Vec<V3>> {
+        let sec = &path.section;
+        let extra = sec.extra();
+        path.nodes
+            .par_iter()
+            .zip(rows)
+            .map_init(Buffers::default, |buf, (node, row)| {
+                let normal = |(c, p): (&Column, &V3)| {
+                    let l = c.half * node.half + c.offset;
+                    let own = node.normal(sec, l);
+                    let out = l.abs() - node.half;
+                    if extra <= 0.0 || out <= 0.0 || c.drop > 0.0 {
+                        return own;
+                    }
+                    let t = smoothstep(0.35, 1.0, out / extra);
+                    let land = self.relief.normal([p[0], p[2]], buf);
+                    normalize(std::array::from_fn(|k| lerp(own[k], land[k], t)))
+                };
+                cols.iter().zip(row).map(normal).collect()
+            })
+            .collect()
     }
 
     /// Trottoirs en ville, de part et d'autre des chaussées revêtues : bordure de pierre

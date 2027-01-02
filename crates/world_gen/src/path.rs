@@ -40,8 +40,16 @@ const DITCH: [V2; 6] = [
     [2.15, 0.0],
     [2.7, 0.02],
 ];
-/// Noue de drainage naturelle (~22 cm) sur l'accotement herbeux rural.
-const SWALE: [V2; 5] = [[0.0, 0.0], [0.25, -0.04], [0.55, -0.22], [0.80, -0.17], [1.0, 0.0]];
+/// Noue de drainage naturelle (~18 cm) sur l'accotement herbeux rural : une cuvette ronde.
+const SWALE: [V2; 7] = [
+    [0.0, 0.0],
+    [0.18, -0.02],
+    [0.36, -0.10],
+    [0.54, -0.18],
+    [0.68, -0.16],
+    [0.84, -0.07],
+    [1.0, 0.0],
+];
 const SHOULDER_SLOPE: f32 = 0.05;
 
 impl Section {

@@ -94,6 +94,47 @@ fn seam(p: vec2<f32>) -> f32 {
     return second - first;
 }
 
+// <bas-cote> Copie identique dans `tarmac.wesl` et `ground.wesl` (testée dans `ground.rs`) : la
+// même terre, en coordonnées monde, des deux côtés du bord du bitume, sinon la couture se voit.
+struct Rim {
+    color: vec3<f32>,
+    height: f32,
+    tilt: vec2<f32>,
+}
+
+fn rim_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = p - cell;
+    let u = f * f * (3.0 - 2.0 * f);
+    let c = vec2<i32>(cell);
+    let top = mix(hash(c), hash(c + vec2(1, 0)), u.x);
+    let bottom = mix(hash(c + vec2(0, 1)), hash(c + vec2(1, 1)), u.x);
+    return mix(top, bottom, u.y);
+}
+
+fn rim_soil(q: vec2<f32>, footprint: f32) -> Rim {
+    let broad = 0.65 * rim_noise(q / 2.7 + 3.0) + 0.35 * rim_noise(q / 1.1 + 27.0);
+    let clods = 0.6 * rim_noise(q / 0.31 + 8.0) + 0.4 * rim_noise(q / 0.13 + 41.0);
+    let see_grit = 1.0 - smoothstep(0.35, 1.4, footprint / 0.030);
+    let grit = mix(0.5, 0.6 * rim_noise(q / 0.050 + 5.0) + 0.4 * rim_noise(q / 0.022 + 9.0), see_grit);
+    // Terre claire et sèche par plaques, plus sombre et humide ailleurs.
+    var color = mix(vec3(0.092, 0.073, 0.052), vec3(0.168, 0.137, 0.101), smoothstep(0.22, 0.78, 0.6 * broad + 0.4 * clods));
+    color *= 0.50 + 0.30 * clods + 0.74 * grit;
+    // Cailloux de deux tailles, serrés par endroits.
+    let see = 1.0 - smoothstep(0.35, 1.4, footprint / 0.034);
+    var small = aggregate(q / 0.034 + 0.3 * vec2(clods, broad));
+    small.z *= see * smoothstep(0.50, 0.62, small.w + 0.5 * (broad - 0.5));
+    let see_big = 1.0 - smoothstep(0.35, 1.4, footprint / 0.085);
+    var big = aggregate(q / 0.085 + 0.4 * vec2(broad, clods) + 13.0);
+    big.z *= see_big * smoothstep(0.80, 0.86, big.w + 0.3 * (broad - 0.5));
+    color = mix(color, vec3(0.165, 0.152, 0.130) * (0.55 + 0.75 * fract(small.w * 9.7)), 0.75 * small.z);
+    color = mix(color, vec3(0.175, 0.162, 0.140) * (0.60 + 0.60 * fract(big.w * 13.7)), 0.85 * big.z);
+    let tilt = 0.6 * small.z * small.xy + 0.8 * big.z * big.xy
+        + 0.30 * vec2(rim_noise(q / 0.16 + 2.0) - 0.5, rim_noise(q / 0.16 + 37.0) - 0.5);
+    return Rim(color, clamp(0.55 * clods + 0.20 * grit + 0.30 * max(small.z, big.z), 0.0, 1.0), tilt);
+}
+// </bas-cote>
+
 struct Stone {
     color: vec3<f32>,
     rough: f32,
@@ -314,7 +355,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Zone 2 (accotement gravier / terre battue) + débordement dans les cordes de virage.
     let apex_pull = apex_cut * params.edge.w * (0.55 + 0.45 * macro_n);
     let z2_start = 1.0 - shoulder_w - apex_pull;
-    let gravel_raw = on_road * rural * smoothstep(z2_start - 0.06, 0.96 - 0.25 * apex_pull, d_norm + jitter);
+    // Le bord avance et recule de quelques décimètres au fil de la route, jamais en bande égale.
+    let meander = 0.16 * (noise(q / 1.9 + vec2(61.0, 5.0)) - 0.5);
+    let gravel_raw = on_road * rural * smoothstep(z2_start - 0.06, 0.96 - 0.25 * apex_pull, d_norm + jitter + meander);
     // Gravillon épars : seule une partie des cases porte une pierre, sinon l'œil lit des pavés.
     var pebbles = aggregate(q / 0.034 + 0.35 * vec2(detail_n, macro_n) + vec2(4.0, 9.0));
     pebbles.z *= smoothstep(0.42, 0.58, pebbles.w + 0.5 * (detail_n - 0.5));
@@ -324,13 +367,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let h_gravel = 0.48 * detail_n + 0.37 * pebbles.z + 0.15 * macro_n;
     let dust = height_lerp(h_asphalt, h_gravel, gravel_raw, params.edge.z) * step(0.01, gravel_raw);
 
-    let dirt_base = mix(vec3(0.145, 0.125, 0.098), vec3(0.098, 0.084, 0.064), macro_n);
-    let stone_tone = vec3(0.16, 0.15, 0.13) * (0.68 + 0.72 * pebbles.w);
-    var gravel_col = mix(dirt_base, stone_tone, 0.55 * pebbles.z * see_pebbles);
-    gravel_col *= 0.84 + 0.32 * detail_n;
-    color = mix(color, gravel_col, 0.92 * dust);
-    rough = mix(rough, params.edge.y, 0.92 * dust);
-
     // Zone 3 (0.80 → 1.0) : l'extrême bord finit sur la terre du bas-côté, à la teinte moyenne
     // de `roadside` dans `ground.wesl`. Supprimé côté trottoir (remplacé par un caniveau).
     let nibble = 0.30 * (macro_n - 0.5) + 0.22 * (detail_n - 0.5);
@@ -338,10 +374,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let h_earth = 0.62 * detail_n + 0.38 * noise(q / 0.22);
     let verge = height_lerp(h_gravel, h_earth, earth_raw, params.edge.z * 1.6) * step(0.01, earth_raw);
     let grain = noise(q / 0.085 + 5.0) + 0.6 * noise(q / 0.031 + 9.0) * see_pebbles;
-    var earth_col = vec3(0.172, 0.137, 0.100) * (0.62 + 0.42 * detail_n + 0.34 * grain);
-    earth_col *= mix(1.0, 0.72 + 0.62 * pebbles.w, 0.7 * pebbles.z * see_pebbles);
-    color = mix(color, earth_col, 0.94 * verge);
-    rough = mix(rough, 0.96, verge);
+    let soil = rim_soil(q, footprint);
+    let bare_earth = max(dust, verge);
+    // Gravillons projetés sur le bitume, de plus en plus rares vers l'axe.
+    let strewn = on_road * rural * pebbles.z * see_pebbles
+               * step(fract(pebbles.w * 23.0), 0.42 * smoothstep(0.35, 0.75, macro_n) * smoothstep(z2_start - 0.20, z2_start + 0.06, d_norm + jitter + meander));
+    color = mix(color, vec3(0.150, 0.140, 0.120) * (0.55 + 0.75 * fract(pebbles.w * 9.7)), 0.85 * strewn);
+    // Voile de poussière avant la terre franche.
+    let haze = on_road * rural * smoothstep(z2_start - 0.20, z2_start + 0.10, d_norm + 1.4 * (jitter + meander));
+    color = mix(color, vec3(0.105, 0.088, 0.068), 0.38 * haze * (0.5 + 0.5 * detail_n));
+    color = mix(color, soil.color, 0.98 * bare_earth);
+    rough = mix(rough, 0.95, max(bare_earth, 0.6 * haze));
 
     // Caniveau : poussière tassée sur une trentaine de centimètres, film noir au pied de la
     // bordure et feuilles mortes poussées là par le vent et les voitures.
@@ -405,9 +448,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     tilt += 0.07 * (vec2(noise(q / 0.34 + 13.0), noise(q / 0.34 + 87.0)) - 0.5);
     tilt *= relief * (1.0 - 0.5 * mended);
     // Relief accentué des graviers/terre sur la zone 2 pour accrocher la lumière rasante.
-    let gravel_tilt = 0.8 * see_pebbles * pebbles.z * pebbles.xy + 0.35 * vec2(noise(q / 0.18) - 0.5, noise(q / 0.18 + vec2(37.0, 13.0)) - 0.5);
-    tilt = mix(tilt, gravel_tilt, 0.85 * dust);
-    var n = pbr.N + dry * vec3(tilt.x, 0.0, tilt.y);
+    tilt = dry * (tilt + 0.7 * strewn * pebbles.xy);
+    tilt = mix(tilt, soil.tilt * (1.0 - 0.5 * smoothstep(15.0, 110.0, distance)), bare_earth);
+    var n = pbr.N + vec3(tilt.x, 0.0, tilt.y);
     n = mix(n, normalize(in.world_normal), 0.85 * wet);
     pbr.N = normalize(n);
 
@@ -417,11 +460,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.perceptual_roughness = clamp(rough, min_rough, 1.0);
 
     let sky = textureSampleLevel(open_sky, open_sampler, (q - params.open.xy) * params.open.zw, 0.0).r;
-    pbr.diffuse_occlusion *= sky * cavity_ao;
+    // La terre reçoit exactement l'éclairage de `ground.wesl` : litière des sous-bois, rebonds
+    // chauds, presque aucun reflet.
+    cavity_ao = mix(cavity_ao, 1.0, bare_earth);
+    let duff = mix(vec3(0.56, 0.52, 0.44), vec3(1.0), smoothstep(0.16, 0.54, sky));
+    pbr.material.base_color = vec4(color * mix(vec3(1.0), duff, bare_earth), 1.0);
+    pbr.material.reflectance = mix(pbr.material.reflectance, vec3(0.08), bare_earth);
+    pbr.diffuse_occlusion *= sky * cavity_ao * mix(vec3(1.0), mix(vec3(1.06, 1.0, 0.86), vec3(1.0), sky), bare_earth);
     // Le ciel rasant blanchirait le bitume pur et donnerait au sec un air mouillé : sa part est
     // contenue, le soleil garde la sienne et c'est lui qui fait briller traces et goudron.
     let sheen = mix(mix(0.85, 0.22, tar * (1.0 - f32(is_stone))), 1.0, wet);
-    pbr.specular_occlusion *= sky * cavity_ao * sheen;
+    pbr.specular_occlusion *= mix(sky * cavity_ao * sheen, 1.0, bare_earth);
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr);

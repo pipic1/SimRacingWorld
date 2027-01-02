@@ -294,7 +294,8 @@ pub struct GroundPatch {
     pub origin: [f32; 3],
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
-    /// Teinte linéaire de l'herbe, puis éclaircissement de la roche.
+    /// Teinte linéaire de l'herbe, puis éclaircissement de la roche ; au bord de route, part
+    /// de bosselé de l'accotement.
     pub tints: Vec<[f32; 4]>,
     /// Terrain : culture, neige, roche, éboulis, de 0 à 1 ; frontière à 0,5, comme la
     /// physique. Bord de route si le premier est négatif : écart latéral à l'axe moins

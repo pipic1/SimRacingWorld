@@ -404,6 +404,26 @@ impl<'a> Tint<'a> {
         let grass = mix(grass, over(tone.trees, GRASS), v.canopy);
         [[1.0; 3], over(tone.snow, SNOW), over(tone.rock, ROCK), over(tone.scree, GRAVEL), grass]
     }
+
+    /// Teinte et parts de sols d'un sommet, au format de [`GroundPatch`].
+    pub fn dress(
+        &self,
+        cover: &LandCover,
+        p: V3,
+        v: &GridVertex,
+        cell: f32,
+    ) -> ([f32; 4], [f32; 4]) {
+        let [_, _, rock, _, grass] = self.land(p, v, cell);
+        let [field, others @ ..] = v.land;
+        let sown = (0.5 + 0.25 * field).clamp(0.0, 1.0);
+        let up = v.n[1].max(0.05);
+        let slope = [-v.n[0] / up, -v.n[2] / up];
+        let crop = if sown > 0.0 { cover.crop([p[0], p[2]], p[1], slope) } else { None };
+        let c = crop.map_or(grass, Crop::tint);
+        let [snow, bank, scree] = others.map(|w| (0.5 + w).clamp(0.0, 1.0));
+        // Lisière des cultures nette à un ou deux mètres près.
+        ([c[0], c[1], c[2], lerp(rock[1], 1.0, v.cut)], [sown, snow, bank, scree])
+    }
 }
 
 fn shaded(c: V3, forest: f32) -> V3 {
@@ -460,20 +480,11 @@ pub fn patches(relief: &Relief, cover: &LandCover, leaves: &[Leaf]) -> Vec<Groun
                 let base = out.positions.len() as u32;
                 for (k, v) in leaf.verts.iter().enumerate() {
                     let p = leaf.pos(k);
-                    let [_, _, rock, _, grass] = tint.land(p, v, leaf.cell);
                     out.positions.push(std::array::from_fn(|a| p[a] - origin[a]));
                     out.normals.push(v.n);
-                    let [field, others @ ..] = v.land;
-                    let sown = (0.5 + 0.25 * field).clamp(0.0, 1.0);
-                    let q = [p[0], p[2]];
-                    let up = v.n[1].max(0.05);
-                    let slope = [-v.n[0] / up, -v.n[2] / up];
-                    let crop = if sown > 0.0 { cover.crop(q, p[1], slope) } else { None };
-                    let c = crop.map_or(grass, Crop::tint);
-                    out.tints.push([c[0], c[1], c[2], lerp(rock[1], 1.0, v.cut)]);
-                    let [snow, rock, scree] = others.map(|w| (0.5 + w).clamp(0.0, 1.0));
-                    // Lisière des cultures nette à un ou deux mètres près.
-                    out.weights.push([sown, snow, rock, scree]);
+                    let (color, weights) = tint.dress(cover, p, v, leaf.cell);
+                    out.tints.push(color);
+                    out.weights.push(weights);
                 }
                 for j in 0..leaf.n {
                     for i in 0..leaf.n {

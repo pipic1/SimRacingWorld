@@ -2,7 +2,7 @@
 //! et enfin plate-forme de la spéciale (prioritaire).
 
 use crate::CHUNK_SIZE;
-use crate::geom::{Polygon, V2, chunk_of, lerp, smoothstep};
+use crate::geom::{Polygon, V2, V3, chunk_of, lerp, normalize, smoothstep};
 use crate::noise::fbm;
 use crate::path::{Hit, Path};
 use std::collections::BTreeMap;
@@ -154,19 +154,28 @@ impl<'a> Relief<'a> {
         let road_edge = self.roads_shape(p, ground, buf);
         let (side, side_smooth, outside_road) = road_edge;
         let probe = self.main_shape(p, side, buf);
-        let fade = smoothstep(0.8, 9.0, probe.outside) * smoothstep(0.3, 4.0, outside_road);
+        let fade = smoothstep(0.3, 7.0, probe.outside) * smoothstep(0.2, 3.5, outside_road);
+        // Au-delà du bord de route, de longues ondulations douces : un champ n'est jamais plat.
+        let open = smoothstep(6.0, 24.0, probe.outside) * smoothstep(4.0, 16.0, outside_road);
+        let swell = 0.18 * fbm(seed ^ 13, x / 34.0, z / 34.0, 0, 2);
         let smooth = if side == side_smooth {
             probe.smooth
         } else {
             self.main_shape(p, side_smooth, buf).smooth
         };
-        let relief = bumps * fade + self.crags(p, side - probe.smooth, probe.outside, outside_road);
+        let relief = bumps * fade + swell * open + self.crags(p, side - probe.smooth, probe.outside, outside_road);
         Sample {
             height: probe.height + relief,
             smooth: smooth + relief,
             outside: probe.outside,
             outside_road,
         }
+    }
+
+    /// Normale de la surface aménagée, mesurée comme celle des mailles fines du terrain.
+    pub fn normal(&self, p: V2, buf: &mut Buffers) -> V3 {
+        let mut h = |dx: f32, dz: f32| self.sample(p[0] + dx, p[1] + dz, buf).smooth;
+        normalize([h(-1.0, 0.0) - h(1.0, 0.0), 2.0, h(0.0, -1.0) - h(0.0, 1.0)])
     }
 
     /// Arêtes et creux d'un talus entaillé : `carved` mètres ont été retirés au terrain.
@@ -221,7 +230,7 @@ impl<'a> Relief<'a> {
     fn roads_shape(&self, p: V2, natural: f32, buf: &mut Buffers) -> (f32, f32, f32) {
         let mut out = (natural, natural, f32::MAX);
         for road in self.roads.iter().filter(|r| r.may_reach(p, ROAD_REACH)) {
-            let s = shape(road, ROAD_REACH, 2.2, p, natural, buf);
+            let s = shape(road, self.project.seed, ROAD_REACH, 2.2, p, natural, buf);
             if s.outside < out.2 {
                 out = (s.height, s.smooth, s.outside);
             }
@@ -231,7 +240,7 @@ impl<'a> Relief<'a> {
 
     /// Terrassement de la spéciale appliqué à une altitude naturelle donnée.
     pub fn main_shape(&self, p: V2, natural: f32, buf: &mut Buffers) -> Sample {
-        shape(&self.main, REACH, 1.3, p, natural, buf)
+        shape(&self.main, self.project.seed, REACH, 1.3, p, natural, buf)
     }
 }
 
@@ -270,10 +279,33 @@ fn hit_reach(stream: &Path) -> f32 {
     stream.nodes[0].half + 12.0
 }
 
+/// Longueur sur laquelle un déblai atteint sa pente (m).
+const EASE: f32 = 1.5;
+
+/// Rampe de pente 1 dont le départ s'arrondit sur `over` mètres.
+fn eased(d: f32, over: f32) -> f32 {
+    if d < over { d.max(0.0).powi(2) / (2.0 * over) } else { d - 0.5 * over }
+}
+
 /// Talus : chaque tronçon voisin borne l'altitude entre remblai et déblai ; les
 /// bornes sont combinées en privilégiant le tronçon le plus proche.
-fn shape(path: &Path, reach: f32, margin: f32, p: V2, natural: f32, buf: &mut Buffers) -> Sample {
+fn shape(
+    path: &Path,
+    seed: u64,
+    reach: f32,
+    margin: f32,
+    p: V2,
+    natural: f32,
+    buf: &mut Buffers,
+) -> Sample {
     path.branches(p, reach, &mut buf.scratch, &mut buf.hits);
+    // Le pied et la crête des talus ondulent de ±0,4 m. Le bruit tient au lieu, pas à la route :
+    // les tronçons voisins restent d'accord entre eux.
+    let sway = if buf.hits.iter().any(|h| h.outside > 0.0) {
+        (0.8 * fbm(seed ^ 0x7A1, p[0] / 11.0, p[1] / 11.0, 0, 2)).clamp(-0.4, 0.4)
+    } else {
+        0.0
+    };
     let sec = &path.section;
     let (mut sum, mut weight, mut outside, mut sunk) = (0.0, 0.0, reach, f32::MAX);
     for hit in &buf.hits {
@@ -282,15 +314,19 @@ fn shape(path: &Path, reach: f32, margin: f32, p: V2, natural: f32, buf: &mut Bu
         let l = hit.lateral.clamp(-edge, edge);
         let y = n.pos[1] + n.drop(sec, l);
         let d = hit.outside.max(0.0);
-        let fill = 0.5 * (d - 0.5).max(0.0) + 0.012 * d * d;
-        let cut = 0.9 * (d - 0.6).max(0.0) + 0.02 * d * d;
+        // Nul au ras de l'accotement, dont le bord reste en place.
+        let o = d + sway * smoothstep(0.0, 1.2, d);
+        let fill = 0.5 * (o - 0.5).max(0.0) + 0.012 * o * o;
+        // La pente du déblai s'installe sur 1,5 m : une arête vive, en biais sur la grille de
+        // 1 m, y dessinerait des dents de scie.
+        let cut = 0.9 * eased(o, EASE) + 0.02 * o * o;
         // Raccord adouci en limite de portée.
         let far = smoothstep(0.6 * reach, reach, hit.gap);
         // Falaise : le déblai se redresse, et la roche fait une bosse derrière la crête.
         let cliff = n.cliff[(hit.lateral > 0.0) as usize];
         let (natural, cut) = if cliff > 0.0 {
             let bump = 2.4 * cliff * smoothstep(0.7, 2.6, natural - y) * smoothstep(14.0, 5.0, d);
-            (natural + bump, lerp(cut, 2.7 * (d - 0.9).max(0.0), cliff))
+            (natural + bump, lerp(cut, 2.7 * (o - 0.9).max(0.0), cliff))
         } else {
             (natural, cut)
         };

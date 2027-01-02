@@ -46,6 +46,8 @@ struct Layer {
     tilt: vec3<f32>,
     rough: f32,
     occlusion: f32,
+    // Part d'herbe : son relief s'adoucit en lumière rasante.
+    turf: f32,
 }
 
 // Point observé et ses dérivées, partagés par toutes les lectures.
@@ -85,6 +87,7 @@ fn tap(id: i32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, detailed: bool) -> 
     out.height = c.a;
     out.rough = 0.95;
     out.occlusion = 1.0;
+    out.turf = select(0.0, 1.0, id == GRASS);
     if detailed {
         let s = textureSampleGrad(surfaces, tiled, uv, id, dx, dy);
         out.tilt = vec3(s.xy * 2.0 - 1.0, 0.0);
@@ -101,6 +104,7 @@ fn blend(a: Layer, b: Layer, t: f32) -> Layer {
     out.tilt = mix(a.tilt, b.tilt, t);
     out.rough = mix(a.rough, b.rough, t);
     out.occlusion = mix(a.occlusion, b.occlusion, t);
+    out.turf = mix(a.turf, b.turf, t);
     return out;
 }
 
@@ -156,6 +160,11 @@ fn presence(weight: f32, ragged: f32, height: f32, softness: f32) -> f32 {
     return smoothstep(0.5 - softness, 0.5 + softness, w);
 }
 
+// Bosselé de l'accotement, en mètres : 3 à 6 cm de creux et de mottes.
+fn lumps(q: vec2<f32>) -> f32 {
+    return 0.030 * noise(q / 1.15 + 4.0) + 0.011 * noise(q / 0.47 + 19.0);
+}
+
 // Profil des ornières : 1 au fond.
 fn ruts(q: vec2<f32>, l: f32, half: f32) -> f32 {
     let wander = 0.22 * noise(q / 23.0 + 9.0);
@@ -187,6 +196,54 @@ fn aggregate(p: vec2<f32>) -> vec4<f32> {
     return vec4(towards, smoothstep(0.62, 0.3, sqrt(best)), draw);
 }
 
+// <bas-cote> Copie identique dans `tarmac.wesl` et `ground.wesl` (testée dans `ground.rs`) : la
+// même terre, en coordonnées monde, des deux côtés du bord du bitume, sinon la couture se voit.
+struct Rim {
+    color: vec3<f32>,
+    height: f32,
+    tilt: vec2<f32>,
+}
+
+fn rim_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = p - cell;
+    let u = f * f * (3.0 - 2.0 * f);
+    let c = vec2<i32>(cell);
+    let top = mix(hash(c), hash(c + vec2(1, 0)), u.x);
+    let bottom = mix(hash(c + vec2(0, 1)), hash(c + vec2(1, 1)), u.x);
+    return mix(top, bottom, u.y);
+}
+
+fn rim_soil(q: vec2<f32>, footprint: f32) -> Rim {
+    let broad = 0.65 * rim_noise(q / 2.7 + 3.0) + 0.35 * rim_noise(q / 1.1 + 27.0);
+    let clods = 0.6 * rim_noise(q / 0.31 + 8.0) + 0.4 * rim_noise(q / 0.13 + 41.0);
+    let see_grit = 1.0 - smoothstep(0.35, 1.4, footprint / 0.030);
+    let grit = mix(0.5, 0.6 * rim_noise(q / 0.050 + 5.0) + 0.4 * rim_noise(q / 0.022 + 9.0), see_grit);
+    // Terre claire et sèche par plaques, plus sombre et humide ailleurs.
+    var color = mix(vec3(0.092, 0.073, 0.052), vec3(0.168, 0.137, 0.101), smoothstep(0.22, 0.78, 0.6 * broad + 0.4 * clods));
+    color *= 0.50 + 0.30 * clods + 0.74 * grit;
+    // Cailloux de deux tailles, serrés par endroits.
+    let see = 1.0 - smoothstep(0.35, 1.4, footprint / 0.034);
+    var small = aggregate(q / 0.034 + 0.3 * vec2(clods, broad));
+    small.z *= see * smoothstep(0.50, 0.62, small.w + 0.5 * (broad - 0.5));
+    let see_big = 1.0 - smoothstep(0.35, 1.4, footprint / 0.085);
+    var big = aggregate(q / 0.085 + 0.4 * vec2(broad, clods) + 13.0);
+    big.z *= see_big * smoothstep(0.80, 0.86, big.w + 0.3 * (broad - 0.5));
+    color = mix(color, vec3(0.165, 0.152, 0.130) * (0.55 + 0.75 * fract(small.w * 9.7)), 0.75 * small.z);
+    color = mix(color, vec3(0.175, 0.162, 0.140) * (0.60 + 0.60 * fract(big.w * 13.7)), 0.85 * big.z);
+    let tilt = 0.6 * small.z * small.xy + 0.8 * big.z * big.xy
+        + 0.30 * vec2(rim_noise(q / 0.16 + 2.0) - 0.5, rim_noise(q / 0.16 + 37.0) - 0.5);
+    return Rim(color, clamp(0.55 * clods + 0.20 * grit + 0.30 * max(small.z, big.z), 0.0, 1.0), tilt);
+}
+// </bas-cote>
+
+// Herbe jaunie et clairsemée, à la lisière d'une terre nue.
+fn parched(meadow: Layer, t: f32) -> Layer {
+    var out = meadow;
+    out.color = mix(out.color, vec3(1.42, 1.10, 0.62) * luminance(out.color), 0.75 * t);
+    return out;
+}
+
 // Bord de route et chaussées meubles, de l'axe vers la prairie : gravier tassé en ornières
 // plus claires, pierres libres au milieu et sur les bords, terre, puis herbe.
 fn roadside(meadow: Layer, spot: Spot, l: f32, half: f32, kind: f32, gravel: f32, ragged: f32) -> Layer {
@@ -207,10 +264,31 @@ fn roadside(meadow: Layer, spot: Spot, l: f32, half: f32, kind: f32, gravel: f32
     // Le long du bitume, le gravillon arraché par les roues recouvre la terre par plaques.
     let spill = step(kind, 0.5) * smoothstep(0.34, -0.02, abs(l) - half + 0.32 * ragged);
     let soil_h = clamp((stones.height - earth.height + 2.0 * soil_mask - 1.0) / 0.22 + 0.5, 0.0, 1.0);
-    let soil = blend(earth, stones, max(soil_h * step(0.01, soil_mask), 0.75 * spill));
-    let verge_mask = smoothstep(1.05, 0.12, edge - bare);
-    let verge_h = clamp((soil.height - meadow.height + 2.0 * verge_mask - 1.0) / 0.20 + 0.5, 0.0, 1.0);
-    var out = blend(meadow, soil, verge_h * step(0.01, verge_mask));
+    var soil = blend(earth, stones, max(soil_h * step(0.01, soil_mask), 0.75 * spill));
+    // Contre le bitume, la terre de `tarmac.wesl` continue, puis cède par plaques.
+    if kind < 0.5 {
+        let out_by = abs(l) - half;
+        let rim = rim_soil(q, max(length(spot.dx.xz), length(spot.dy.xz)));
+        let keep = 1.0 - smoothstep(0.25, 1.0, out_by + 0.55 * ragged * smoothstep(0.02, 0.35, out_by));
+        let lead = clamp(keep + 0.9 * (rim.height - soil.height) * 4.0 * keep * (1.0 - keep), 0.0, 1.0);
+        var same: Layer;
+        same.color = rim.color;
+        same.height = 0.5;
+        same.tilt = vec3(rim.tilt.x, 0.0, rim.tilt.y);
+        same.rough = 0.95;
+        same.occlusion = 1.0;
+        soil = blend(soil, same, lead);
+    }
+    // Touffes isolées dans la terre, mottes nues dans l'herbe : la lisière n'est jamais une ligne.
+    let tufts = 0.34 * noise(q / 0.24 + 6.0) + 0.24 * noise(q / 0.095 + 15.0);
+    // Langues d'herbe qui montent vers le bitume, terre qui descend dans le fossé.
+    let wander = 0.42 * noise(q / 1.7 + 12.0) + 0.22 * noise(q / 0.7 + 33.0);
+    // Tout s'éteint au bord du ruban : au-delà, c'est le sol du talus qui reprend.
+    let within = smoothstep(max(gravel, 1.2), max(gravel, 1.2) - 0.45, abs(l) - half);
+    let verge_mask = within * smoothstep(1.15, 0.0, edge - bare + (tufts + wander) * smoothstep(0.0, 0.25, abs(l) - half));
+    let verge_h = clamp((soil.height - meadow.height + 2.0 * verge_mask - 1.0) / 0.50 + 0.5, 0.0, 1.0);
+    let dry = smoothstep(1.9, 0.5, edge - bare + 0.3 * ragged) * within;
+    var out = blend(parched(meadow, dry), soil, verge_h * step(0.01, verge_mask));
     if kind < 0.5 {
         return out;
     }
@@ -291,6 +369,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     ground.color = mix(ground.color, vec3(1.22, 1.08, 0.58) * grey, (0.34 + 0.42 * straw) * mix(1.0, 0.88, lush));
     // En plaine, une herbe de bord de route : terne et mûre, jamais fluorescente.
     ground.color *= mix(vec3(1.0), vec3(0.88, 0.80, 0.90), lush);
+    // Herbe grasse légèrement satinée, herbe sèche tout à fait mate.
+    let moist = (1.0 - straw) * smoothstep(-0.25, 0.45, 0.6 * medium - 0.5 * broad);
+    ground.rough = mix(0.98, 0.84, moist);
     // Touffes et creux d'ombre : gardent du grain là où les brins dessinés s'arrêtent.
     let slant = 1.0 - normal.y;
     let clump = 0.6 * noise(q / 0.62 + 2.0) + 0.55 * fine + 0.25 * noise(q / 3.4 + 21.0);
@@ -324,7 +405,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             earth.color *= 1.0 + 0.22 * fine + 0.16 * medium;
             layer = blend(layer, earth, 0.92 * earthy);
         }
-        ground = blend(ground, layer, presence(rock, ragged, layer.height, softness));
+        // Entre l'herbe et la terre du talus : herbe sèche, puis mélange par touffes.
+        let fringe = smoothstep(0.08, 0.50, rock + 0.10 * ragged);
+        ground = parched(ground, fringe);
+        let tufts = 0.45 * noise(q / 0.33 + 6.0) + 0.30 * noise(q / 0.12 + 15.0);
+        let loose = softness + 0.12 * (1.0 - spot.far);
+        ground = blend(ground, layer, presence(rock, ragged + tufts * (1.0 - spot.far), layer.height, loose));
     }
     if field > 0.02 {
         var layer = flat_layer(FIELD, 5.0, spot);
@@ -397,7 +483,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     pbr.material.base_color = vec4(ground.color, 1.0);
-    pbr.material.perceptual_roughness = clamp(ground.rough, 0.85, 1.0);
+    pbr.material.perceptual_roughness = clamp(ground.rough, 0.84, 1.0);
     // Terre, sable et herbe secs ne renvoient presque aucun reflet.
     pbr.material.reflectance = vec3(0.08);
     pbr.material.metallic = 0.0;
@@ -409,14 +495,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Le peu qui reste vient des alentours : plus chaud que le bleu du ciel.
     pbr.diffuse_occlusion *= ground.occlusion * mix(vec3(1.06, 1.0, 0.86), vec3(1.0), sky) * sky;
     if spot.detailed {
-        pbr.N = normalize(normal + ground.tilt * (1.0 - 0.5 * spot.far));
+        // Sous les phares ou un soleil bas, des brins trop creusés font un papier froissé : la
+        // moitié du relief de l'herbe suffit de face, le quart en vue rasante.
+        let facing = clamp(dot(normal, pbr.V), 0.0, 1.0);
+        let nap_relief = mix(1.0, mix(0.22, 0.50, smoothstep(0.10, 0.55, facing)), ground.turf);
+        var tilt = ground.tilt * nap_relief * (1.0 - 0.5 * spot.far);
+        if along_road && in.color.a > 0.01 {
+            // Pente exacte du bosselé : les dérivées d'écran y mettraient des facettes.
+            let e = 0.06;
+            let here = lumps(q);
+            let rise = vec2(lumps(q + vec2(e, 0.0)) - here, lumps(q + vec2(0.0, e)) - here) / e;
+            tilt -= in.color.a * (1.0 - spot.far) * vec3(rise.x, 0.0, rise.y);
+        }
+        pbr.N = normalize(normal + tilt);
     }
     // Ornières et cordon central en relief + micro-parallaxe bornée (< 25 m) pour accrocher la lumière rasante.
     let lateral = in.uv.x + 40.0;
     let dug = ruts(q, lateral, in.uv.y) * (1.0 - smoothstep(in.uv.y - 0.4, in.uv.y, abs(lateral)));
     let loose_road = along_road && in.uv_b.x > 0.5;
     let pom_fade = 1.0 - smoothstep(14.0, 25.0, distance);
-    let pom_relief = select(0.0, (ground.height - 0.5) * 0.045 * pom_fade, spot.detailed && pom_fade > 0.0);
+    let pom_relief = select(0.0, (ground.height - 0.5) * 0.045 * pom_fade * (1.0 - ground.turf), spot.detailed && pom_fade > 0.0);
     let depth = select(pom_relief, -0.085 * dug + 0.02 * dug * fine + pom_relief, loose_road);
     let r1 = cross(spot.dy, pbr.N);
     let r2 = cross(pbr.N, spot.dx);

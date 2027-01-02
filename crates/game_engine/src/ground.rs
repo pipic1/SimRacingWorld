@@ -165,3 +165,24 @@ pub fn mesh(patch: GroundPatch) -> (Mesh, Aabb, Vec3) {
             .with_inserted_indices(Indices::U32(patch.indices));
     (mesh, aabb, patch.origin.into())
 }
+
+#[cfg(test)]
+mod tests {
+    /// La terre du bord de route est écrite deux fois : un écart ferait réapparaître la couture.
+    #[test]
+    fn verge_soil_is_the_same_on_both_sides() {
+        let shared = |text: &'static str| {
+            let text = text.split_once("// <bas-cote>").expect("début").1;
+            text.split_once("// </bas-cote>").expect("fin").0
+        };
+        let (road, ground) = (include_str!("tarmac.wesl"), include_str!("ground.wesl"));
+        assert_eq!(shared(road), shared(ground));
+        let function = |text: &'static str, name: &str| {
+            let text = &text[text.find(name).expect("fonction")..];
+            &text[..text.find("\n}").expect("fin de fonction")]
+        };
+        for name in ["fn hash(", "fn aggregate("] {
+            assert_eq!(function(road, name), function(ground, name));
+        }
+    }
+}

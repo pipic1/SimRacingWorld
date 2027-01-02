@@ -175,6 +175,31 @@ fn check_ground(p: &TrackProject) {
     assert!(worst_poke < -0.02, "{} : terrain à {worst_poke} m de la chaussée", p.name);
 }
 
+/// Derrière l'accotement creusé, le sol remonte sans arête ni tranchée.
+#[test]
+fn verge_joins_the_bank_without_a_trench() {
+    let p = demo_project();
+    let options = Options { blended_ground: true, ..Options::default() };
+    let w = generate_with(&p, &options).unwrap();
+    let (mut seen, mut dug) = (0, 0);
+    for s in w.line.samples.iter().step_by(5) {
+        for side in [-1.0f32, 1.0] {
+            let edge = 0.5 * s.width + w.shoulder_width;
+            let height = |o: f32| {
+                let l = side * (edge + o);
+                w.ground(s.pos[0] + s.right[0] * l, s.pos[2] + s.right[1] * l).height
+            };
+            let depth = (0..12)
+                .map(|k| 0.3 + 0.1 * k as f32)
+                .map(|o| height(o - 0.5).min(height(o + 0.5)) - height(o))
+                .fold(f32::MIN, f32::max);
+            seen += 1;
+            dug += (depth > 0.10) as u32;
+        }
+    }
+    assert!(dug * 50 < seen, "{dug} tranchées sur {seen} profils");
+}
+
 #[test]
 fn ground_matches_visible_triangles() {
     for p in [demo_project(), hairpin(), circuit(), village()] {

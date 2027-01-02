@@ -136,6 +136,9 @@ pub fn generate_with(project: &TrackProject, options: &Options) -> Result<World,
     let footprints: Vec<_> = map.buildings.iter().map(|b| &b.ring).collect();
     let towns = road::towns(&relief, &cover.residential, &footprints);
     paving.main(&towns[0], &mut bank, &mut triangles);
+    if options.blended_ground {
+        road::link(&relief, &leaves, &tint, cover, &verges, &mut triangles);
+    }
     for (k, road) in relief.roads.iter().enumerate() {
         // Hauteurs légèrement différentes : pas de scintillement aux carrefours.
         let lift = road::LIFT + 0.012 * (k % 4) as f32;
