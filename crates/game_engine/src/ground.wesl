@@ -224,11 +224,17 @@ fn rim_soil(q: vec2<f32>, footprint: f32) -> Rim {
     color *= 0.50 + 0.30 * clods + 0.74 * grit;
     // Cailloux de deux tailles, serrés par endroits.
     let see = 1.0 - smoothstep(0.35, 1.4, footprint / 0.034);
-    var small = aggregate(q / 0.034 + 0.3 * vec2(clods, broad));
-    small.z *= see * smoothstep(0.50, 0.62, small.w + 0.5 * (broad - 0.5));
+    var small = vec4(0.0);
+    if see > 0.0 {
+        small = aggregate(q / 0.034 + 0.3 * vec2(clods, broad));
+        small.z *= see * smoothstep(0.50, 0.62, small.w + 0.5 * (broad - 0.5));
+    }
     let see_big = 1.0 - smoothstep(0.35, 1.4, footprint / 0.085);
-    var big = aggregate(q / 0.085 + 0.4 * vec2(broad, clods) + 13.0);
-    big.z *= see_big * smoothstep(0.80, 0.86, big.w + 0.3 * (broad - 0.5));
+    var big = vec4(0.0);
+    if see_big > 0.0 {
+        big = aggregate(q / 0.085 + 0.4 * vec2(broad, clods) + 13.0);
+        big.z *= see_big * smoothstep(0.80, 0.86, big.w + 0.3 * (broad - 0.5));
+    }
     color = mix(color, vec3(0.165, 0.152, 0.130) * (0.55 + 0.75 * fract(small.w * 9.7)), 0.75 * small.z);
     color = mix(color, vec3(0.175, 0.162, 0.140) * (0.60 + 0.60 * fract(big.w * 13.7)), 0.85 * big.z);
     let tilt = 0.6 * small.z * small.xy + 0.8 * big.z * big.xy
