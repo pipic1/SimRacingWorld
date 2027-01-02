@@ -2,6 +2,7 @@
 
 mod assets;
 mod audio;
+mod audit;
 mod autopilot;
 mod bodywork;
 mod bounce;
@@ -59,7 +60,7 @@ mod tarmac;
 pub use camera::CameraKind;
 pub use menu::Page;
 pub use settings::HudLevel;
-pub use shot::Shot;
+pub use shot::{Shot, Spot};
 
 use bevy::prelude::*;
 use bevy::window::{ExitCondition, PresentMode, WindowMode};

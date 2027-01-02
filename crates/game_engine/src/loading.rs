@@ -166,6 +166,8 @@ pub struct Chunk {
 
 /// Archétype de végétation ou d'accessoire, niveaux de détail compris.
 pub struct Model {
+    /// Nom du modèle, pour le relevé de `audit.rs`.
+    pub name: String,
     pub lods: Vec<Lod>,
     /// `false` sur les petits cailloux/graviers décoratifs pour ne pas encombrer les cascades d'ombres.
     pub cast_shadow: bool,
@@ -319,6 +321,7 @@ impl Greenhouse {
 
 /// Un modèle répété, procédural ou lu d'un `.glb`.
 struct Shape<'a> {
+    name: &'a str,
     lods: Vec<Tier<'a>>,
     /// Famille aux mêmes portées et aux mêmes matières lointaines, dont les sujets partagent
     /// leurs cases : arbres à trois niveaux, blocs, pierres.
@@ -343,6 +346,7 @@ impl<'a> Shape<'a> {
             && !name.starts_with("flower")
             && !name.starts_with("grass");
         Self {
+            name,
             lods: a.lods.iter().map(stage).collect(),
             club: far
                 .is_some_and(|l| l.parts.iter().all(|p| p.0 == MaterialId::TreeFar))
@@ -359,6 +363,7 @@ impl<'a> Shape<'a> {
             parts: parts.iter().map(|(m, d)| (Coat::Plant(*m, leafy[*m]), d)).collect(),
         });
         Self {
+            name: &p.file,
             lods: lods.collect(),
             // Un fichier aux niveaux incomplets fait case à part.
             club: (p.category == Category::Trees && count == 3).then_some(0),
@@ -502,7 +507,7 @@ fn build(
         .into_par_iter()
         .map(|i| {
             if replaced.get(i) == Some(&true) {
-                return Model { lods: Vec::new(), cast_shadow: false };
+                return Model { name: String::new(), lods: Vec::new(), cast_shadow: false };
             }
             let mut start = 0.0;
             let lods = shapes[i]
@@ -519,7 +524,7 @@ fn build(
                     lod
                 })
                 .collect();
-            Model { lods, cast_shadow: shapes[i].cast_shadow }
+            Model { name: shapes[i].name.into(), lods, cast_shadow: shapes[i].cast_shadow }
         })
         .collect();
 

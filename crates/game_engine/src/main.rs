@@ -1,6 +1,6 @@
 use bevy::app::AppExit;
 use clap::Parser;
-use game_engine::{CameraKind, HudLevel, Options, Page, Quality, Shot, run};
+use game_engine::{CameraKind, HudLevel, Options, Page, Quality, Shot, Spot, run};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use track_core::SunPreset;
@@ -53,6 +53,13 @@ struct Args {
     /// Montre les survols d'avant-course à cet instant de leur tournée, en secondes.
     #[arg(long, requires = "screenshot")]
     flyover: Option<f32>,
+    /// Relève entités, dessins et triangles vus par la caméra et par le soleil.
+    #[arg(long, requires = "screenshot")]
+    audit: bool,
+    /// Autre point de vue à enregistrer ensuite sans recharger : ABSCISSE,SECONDES[,AZIMUT].
+    /// Répétable ; les images prennent le nom de la première suivi de _1, _2…
+    #[arg(long, requires = "screenshot", allow_hyphen_values = true)]
+    also: Vec<Spot>,
     /// Taille de la fenêtre, par exemple 2340x1080.
     #[arg(long, value_parser = size)]
     size: Option<(u32, u32)>,
@@ -109,6 +116,8 @@ fn main() -> ExitCode {
             menu: args.menu,
             touch: args.touch,
             flyover: args.flyover,
+            audit: args.audit,
+            also: args.also,
         }),
         size: args.size,
     });

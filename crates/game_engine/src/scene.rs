@@ -171,6 +171,7 @@ fn receive(
         mut tapes,
         device,
         skins,
+        mut labels,
     ): (
         ResMut<Assets<GroundMaterial>>,
         ResMut<GroundTextures>,
@@ -184,6 +185,7 @@ fn receive(
         ResMut<Assets<TapeMaterial>>,
         Res<RenderDevice>,
         Res<Skins>,
+        Option<ResMut<crate::audit::Labels>>,
     ),
 ) {
     let mut built = match loader.poll() {
@@ -350,8 +352,12 @@ fn receive(
     );
     let tape_mat = (*quality > Quality::Low).then(|| tapes.add(tape::material()));
     for chunk in chunks {
+        let mesh = meshes.add(chunk.mesh);
+        if let Some(labels) = &mut labels {
+            labels.0.insert(mesh.id(), format!("décor fixe {:?}", chunk.material));
+        }
         let mut entity = commands.spawn((
-            Mesh3d(meshes.add(chunk.mesh)),
+            Mesh3d(mesh),
             Transform::from_translation(chunk.origin),
             chunk.aabb,
             ChildOf(root),
@@ -462,7 +468,11 @@ fn receive(
                     let no_shadow = !model.cast_shadow
                         || shadowless(id)
                         || (!shade && id.is_foliage());
-                    parts.push((skin, no_shadow, (Mesh3d(meshes.add(mesh)), aabb, range.clone())));
+                    let mesh = meshes.add(mesh);
+                    if let Some(labels) = &mut labels {
+                        labels.0.insert(mesh.id(), format!("{} niveau {k}", model.name));
+                    }
+                    parts.push((skin, no_shadow, (Mesh3d(mesh), aabb, range.clone())));
                 }
             }
             parts
@@ -474,8 +484,12 @@ fn receive(
             let at = Transform::from_translation(center);
             let parent = commands.spawn((at, Visibility::default(), ChildOf(root))).id();
             for (id, mesh, aabb) in merged {
+                let mesh = meshes.add(mesh);
+                if let Some(labels) = &mut labels {
+                    labels.0.insert(mesh.id(), format!("case fusionnée {id:?}"));
+                }
                 let mut entity = commands.spawn((
-                    Mesh3d(meshes.add(mesh)),
+                    Mesh3d(mesh),
                     aabb,
                     VisibilityRange {
                         start_margin: 0.0..0.0,

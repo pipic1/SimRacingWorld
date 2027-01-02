@@ -40,6 +40,16 @@ pub struct Dust {
     noise: u32,
 }
 
+impl Dust {
+    /// Plus rien en l'air : la voiture vient d'être déplacée.
+    pub fn clear(&mut self) {
+        self.puffs.clear();
+        self.owed = [0.0; 4];
+        self.last_pos = [Vec3::splat(f32::INFINITY); 4];
+        self.cooldown = [0.0; 4];
+    }
+}
+
 #[derive(Component)]
 struct Cloud;
 
