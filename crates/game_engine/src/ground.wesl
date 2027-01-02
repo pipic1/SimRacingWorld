@@ -375,6 +375,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     ground.color = mix(ground.color, vec3(1.22, 1.08, 0.58) * grey, (0.34 + 0.42 * straw) * mix(1.0, 0.88, lush));
     // En plaine, une herbe de bord de route : terne et mûre, jamais fluorescente.
     ground.color *= mix(vec3(1.0), vec3(0.88, 0.80, 0.90), lush);
+    // Dans un pré, brins secs et tiges se mêlent partout au vert : moins de couleur pure.
+    ground.color = mix(ground.color, vec3(1.16, 1.02, 0.66) * luminance(ground.color), 0.42);
     // Herbe grasse légèrement satinée, herbe sèche tout à fait mate.
     let moist = (1.0 - straw) * smoothstep(-0.25, 0.45, 0.6 * medium - 0.5 * broad);
     ground.rough = mix(0.98, 0.84, moist);
@@ -382,7 +384,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let slant = 1.0 - normal.y;
     let clump = 0.6 * noise(q / 0.62 + 2.0) + 0.55 * fine + 0.25 * noise(q / 3.4 + 21.0);
     let veil = 1.0 - smoothstep(140.0, 420.0, distance);
-    ground.color *= 1.0 + (0.30 * clump - 0.06) * veil;
+    ground.color *= 1.0 + (0.42 * clump - 0.10) * veil;
     ground.color = mix(ground.color, vec3(1.36, 1.14, 0.62) * grey, 0.34 * smoothstep(0.30, 0.92, clump) * veil * mix(1.0, 0.55, lush));
     // Sentes de bétail, à flanc de pente, qui suivent les courbes de niveau.
     let level = spot.p.y / 1.15 + 0.9 * medium + 0.35 * fine;

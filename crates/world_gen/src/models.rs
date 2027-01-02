@@ -258,12 +258,12 @@ pub fn library(span: f32) -> Vec<Model> {
         out.push(model(name, lods, Some((0.45, 0.8)), 1.0));
     }
     // Teintes proches du sol de prairie : la touffe en sort sans s'y découper.
-    let dry = [1.08, 1.12, 1.05];
+    let dry = [1.42, 1.16, 1.40];
     for (name, seed, cards, size, tile, tint) in [
-        ("grass_a", 310, 4, [0.70, 0.21], foliage::MEADOW, [1.0, 1.15, 0.95]),
+        ("grass_a", 310, 4, [0.70, 0.21], foliage::MEADOW, [1.16, 1.10, 1.15]),
         ("grass_b", 311, 4, [0.70, 0.30], foliage::TALL, dry),
-        ("grass_c", 312, 5, [0.78, 0.44], foliage::TALL, [1.05, 1.1, 1.05]),
-        ("grass_d", 313, 4, [0.46, 0.32], foliage::WEEDS, [0.95, 0.95, 0.9]),
+        ("grass_c", 312, 5, [0.78, 0.44], foliage::TALL, [1.16, 1.08, 1.2]),
+        ("grass_d", 313, 4, [0.46, 0.32], foliage::WEEDS, [1.05, 0.95, 1.05]),
         // 0–20 cm du bord du bitume : touffes courtes, sèches/jaunâtres sur le gravier.
         ("grass_dry", 316, 3, [0.42, 0.14], foliage::WEEDS, [1.32, 1.16, 0.62]),
         // Pied des murets et haies : touffes plus hautes et sombres pour ancrer la base.
@@ -275,7 +275,9 @@ pub fn library(span: f32) -> Vec<Model> {
     // Larges nappes d'herbe des prés, au-delà des bas-côtés : peu de triangles, vues de loin.
     for (name, seed, size, tile, tint) in [
         ("grass_e", 314, [1.5, 0.36], foliage::TALL, dry),
-        ("grass_f", 315, [1.7, 0.24], foliage::MEADOW, [1.0, 1.15, 0.95]),
+        ("grass_f", 315, [1.7, 0.24], foliage::MEADOW, [1.34, 1.14, 1.30]),
+        // Graminées montées en graine, blondes dès le mois de juin.
+        ("grass_g", 318, [1.4, 0.42], foliage::TALL, [2.10, 1.50, 1.60]),
     ] {
         let clump = |n| trees::tuft(seed, n, size, tile, tint);
         out.push(model(name, vec![(40.0, clump(4)), (110.0, clump(2))], None, 1.0));
