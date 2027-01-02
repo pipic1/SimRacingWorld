@@ -7,7 +7,7 @@ use crate::exposure::Daylight;
 use crate::foliage::{self, FoliageMaterial, Skin};
 use crate::ground::{self, Arrays, GroundMaterial};
 use crate::leaf::LeafMaterial;
-use crate::loading::{Built, Cell, Coat, Loader, News};
+use crate::loading::{Built, Cell, Coat, Late, Loader, News};
 use crate::sky::{GLOW_EXPONENT, SKY_UNIT, Sky};
 use crate::stage::{Frozen, Stage, Tick};
 use crate::tape::{self, TapeMaterial};
@@ -61,6 +61,7 @@ struct Flora {
     /// Pièces à instancier, par archétype (maillages GPU partagés : empreinte VRAM constante).
     models: Vec<Vec<Part>>,
     cells: Vec<LiveCell>,
+    late: Late,
     root: Option<Entity>,
 }
 
@@ -70,6 +71,15 @@ struct LiveCell {
     merged: Entity,
     instances: Vec<(usize, Instance)>,
     detail: Option<Entity>,
+    /// Maillage fusionné à l'approche de la caméra, puis rendu.
+    late: Option<LateMesh>,
+}
+
+struct LateMesh {
+    far: f32,
+    cast_shadow: bool,
+    /// Vide tant que la caméra est loin.
+    shown: Vec<Entity>,
 }
 
 /// Images où la végétation proche est encore en cours de mise en place.
@@ -92,7 +102,7 @@ impl Plugin for ScenePlugin {
             .init_resource::<Settling>()
             .add_systems(Startup, spawn_sun)
             .add_systems(PreUpdate, receive)
-            .add_systems(Update, refresh_flora.in_set(Tick::Show))
+            .add_systems(Update, (refresh_flora, stream_stones).in_set(Tick::Show))
             // Après la caméra, avant que Bevy ne place les volumes.
             .add_systems(PostUpdate, bounce::pick.before(TransformSystems::Propagate));
     }
@@ -246,6 +256,7 @@ fn receive(
         umbra: shadow_relief,
         models,
         cells,
+        late,
         sky,
         openness,
         bounce,
@@ -468,28 +479,19 @@ fn receive(
             parts
         })
         .collect();
+    flora.late = late;
     flora.cells = cells
         .into_iter()
-        .map(|Cell { center, near, far, merged, instances, cast_shadow }| {
+        .map(|Cell { center, near, far, merged, instances, late, cast_shadow }| {
             let at = Transform::from_translation(center);
             let parent = commands.spawn((at, Visibility::default(), ChildOf(root))).id();
             for (id, mesh, aabb) in merged {
-                let mut entity = commands.spawn((
-                    Mesh3d(meshes.add(mesh)),
-                    aabb,
-                    VisibilityRange {
-                        start_margin: 0.0..0.0,
-                        end_margin: far * 0.92..far,
-                        use_aabb: false,
-                    },
-                    ChildOf(parent),
-                ));
-                skin_of(id).1.dress(&mut entity);
-                if !cast_shadow || shadowless(id) || matches!(id, Coat::Plant(..)) {
-                    entity.insert(NotShadowCaster);
-                }
+                let skin = &skin_of(id).1;
+                let shade = cast_shadow && !shadowless(id) && !matches!(id, Coat::Plant(..));
+                spawn_merged(&mut commands, parent, meshes.add(mesh), aabb, far, skin, shade);
             }
-            LiveCell { center, near, merged: parent, instances, detail: None }
+            let late = late.then(|| LateMesh { far, cast_shadow, shown: Vec::new() });
+            LiveCell { center, near, merged: parent, instances, detail: None, late }
         })
         .collect();
 
@@ -538,6 +540,64 @@ fn receive(
         intro.start_overview(&next.world, &next.pacenotes, has_satellite);
     }
     commands.insert_resource(next);
+}
+
+/// Maillage fusionné d'une case, effacé au-delà de `far`.
+fn spawn_merged(
+    commands: &mut Commands,
+    parent: Entity,
+    mesh: Handle<Mesh>,
+    aabb: Aabb,
+    far: f32,
+    skin: &Skin,
+    shade: bool,
+) -> Entity {
+    let range = VisibilityRange {
+        start_margin: 0.0..0.0,
+        end_margin: far * 0.92..far,
+        use_aabb: false,
+    };
+    let mut entity = commands.spawn((Mesh3d(mesh), aabb, range, ChildOf(parent)));
+    skin.dress(&mut entity);
+    if !shade {
+        entity.insert(NotShadowCaster);
+    }
+    entity.id()
+}
+
+/// Avance sur l'apparition d'une case de rochers, et marge avant de la rendre (m).
+const AHEAD: f32 = 40.0;
+const BEHIND: f32 = 80.0;
+
+/// Fusionne les cases de rochers autour de la caméra et libère les autres. Une ou deux par image
+/// suffisent en roulant ; une case déjà à portée, après un saut de caméra, n'attend pas.
+fn stream_stones(
+    mut commands: Commands,
+    camera: Single<&Transform, With<GameCamera>>,
+    materials: Res<Materials>,
+    mut flora: ResMut<Flora>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let eye = camera.translation;
+    let Flora { cells, late: sources, .. } = flora.as_mut();
+    let mut budget = 2;
+    for cell in cells {
+        let Some(late) = &mut cell.late else { continue };
+        let gap = eye.distance(cell.center);
+        if gap > late.far + BEHIND {
+            late.shown.drain(..).for_each(|e| commands.entity(e).despawn());
+        } else if late.shown.is_empty() && gap < late.far + AHEAD && (budget > 0 || gap < late.far)
+        {
+            budget = i32::max(budget - 1, 0);
+            for (coat, mesh, aabb) in sources.fuse(&cell.instances, cell.center) {
+                let Coat::World(id) = coat else { continue };
+                let (skin, mesh) = (&materials.0[&id].1, meshes.add(mesh));
+                late.shown.push(spawn_merged(
+                    &mut commands, cell.merged, mesh, aabb, late.far, skin, late.cast_shadow,
+                ));
+            }
+        }
+    }
 }
 
 fn light(sky: &Sky, sun: &mut (Mut<DirectionalLight>, Mut<Transform>, Entity)) {
@@ -636,7 +696,7 @@ fn refresh_flora(
     } else {
         1
     };
-    let Flora { models, cells, root } = flora.as_mut();
+    let Flora { models, cells, root, .. } = flora.as_mut();
     let Some(root) = *root else { return };
     settling.0 = false;
     while budget > 0 {

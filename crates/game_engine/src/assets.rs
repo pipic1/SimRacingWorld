@@ -19,7 +19,7 @@ pub fn mesh(data: &MeshData, tangents: bool) -> (Mesh, Aabb) {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, data.positions.clone())
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, data.normals.clone())
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs.clone())
-        .with_inserted_indices(Indices::U32(data.indices.clone()));
+        .with_inserted_indices(indices(data));
     if data.colors.len() == data.positions.len() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, data.colors.clone());
     }
@@ -27,6 +27,15 @@ pub fn mesh(data: &MeshData, tangents: bool) -> (Mesh, Aabb) {
         warn!("tangentes non générées : {e}");
     }
     (mesh, aabb)
+}
+
+/// Sur 16 bits quand ils y tiennent : moitié moins de mémoire.
+fn indices(data: &MeshData) -> Indices {
+    if data.positions.len() <= usize::from(u16::MAX) {
+        Indices::U16(data.indices.iter().map(|i| *i as u16).collect())
+    } else {
+        Indices::U32(data.indices.clone())
+    }
 }
 
 /// Place d'une instance, avec l'inclinaison et l'étirement qui la distinguent des autres.

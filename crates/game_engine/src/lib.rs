@@ -113,6 +113,7 @@ pub fn run(options: Options) -> AppExit {
     settings.aces &= !options.agx;
     // Une taille demandée à la main l'emporte sur le plein écran.
     settings.fullscreen &= options.size.is_none();
+    let low = settings.quality == Quality::Low;
     let (mode, present) = display::wanted(&settings);
     let window = Window {
         title: "SimRacingWorld".into(),
@@ -191,6 +192,15 @@ pub fn run(options: Options) -> AppExit {
         menu::MenuPlugin,
         hud::HudPlugin,
     ));
+    if (mobile || low)
+        && let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp)
+    {
+        // Bevy agrandit un tampon de maillages en le recopiant : à 512 Mo, sa taille d'origine,
+        // l'ancien et le nouveau ne tiennent pas ensemble sur un téléphone.
+        let mut slabs = bevy::render::mesh::allocator::MeshAllocatorSettings::default();
+        (slabs.max_slab_size, slabs.large_threshold) = (48 << 20, 24 << 20);
+        render.insert_resource(slabs);
+    }
     if !mobile && !shooting {
         app.add_plugins(display::DisplayPlugin);
     }

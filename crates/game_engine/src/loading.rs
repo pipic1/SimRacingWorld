@@ -121,6 +121,8 @@ pub struct Built {
     pub chunks: Vec<Chunk>,
     pub models: Vec<Model>,
     pub cells: Vec<Cell>,
+    /// Derniers niveaux des modèles dont les cases se fusionnent en route.
+    pub late: Late,
     /// Absentes si elles n'ont pas changé depuis le monde précédent.
     pub textures: Option<HashMap<MaterialId, TextureSet>>,
     pub ground_textures: Option<Arrays<Image>>,
@@ -184,9 +186,41 @@ pub struct Cell {
     pub near: f32,
     pub far: f32,
     pub merged: Vec<(Coat, Mesh, Aabb)>,
-    /// Vide si l'archétype n'a qu'un niveau de détail.
+    /// Vide si l'archétype n'a qu'un niveau de détail, sauf si `late`.
     pub instances: Vec<(usize, Instance)>,
+    /// `merged` est vide : à fabriquer par [`Late::fuse`] quand la caméra approche.
+    pub late: bool,
     pub cast_shadow: bool,
+}
+
+/// De quoi fusionner les cases de rochers à l'approche de la caméra. Recopiées d'avance sur tout le
+/// tracé, les pierres prennent plus de 600 Mo : Android arrête l'application au chargement.
+#[derive(Default)]
+pub struct Late {
+    models: HashMap<usize, Vec<(Coat, MeshData)>>,
+    tangents: bool,
+}
+
+impl Late {
+    fn new(shapes: &[Shape], streamed: bool, tangents: bool) -> Self {
+        let of = |s: &Shape| {
+            let last = s.lods.last()?;
+            let own = |p: &(Coat, &MeshData)| (p.0, p.1.clone());
+            is_stone(last).then(|| last.parts.iter().map(own).collect())
+        };
+        let all = shapes.iter().enumerate().filter(|_| streamed);
+        Self { models: all.filter_map(|(k, s)| Some((k, of(s)?))).collect(), tangents }
+    }
+
+    pub fn fuse(&self, instances: &[(usize, Instance)], center: Vec3) -> Vec<(Coat, Mesh, Aabb)> {
+        let parts = |model: usize| self.models.get(&model).into_iter().flatten();
+        let parts = |model: usize| parts(model).map(|(coat, data)| (*coat, data));
+        fuse(parts, instances, center, self.tangents)
+    }
+}
+
+fn is_stone(tier: &Tier) -> bool {
+    !tier.parts.is_empty() && tier.parts.iter().all(|p| p.0 == Coat::World(MaterialId::Rock))
 }
 
 impl Plugin for LoadingPlugin {
@@ -543,9 +577,10 @@ fn build(
             groups.push(list.collect());
         }
     }
+    let late = Late::new(shapes, quality == Quality::Low || cfg!(target_os = "android"), detailed);
     let mut cells: Vec<Cell> = groups
         .par_iter()
-        .flat_map_iter(|instances| split_cells(shapes, reach, instances, detailed))
+        .flat_map_iter(|instances| split_cells(shapes, reach, instances, &late))
         .collect();
     cells.extend(grass_cells(&world.archetypes, reach, &grass));
 
@@ -624,6 +659,7 @@ fn build(
         chunks,
         models,
         cells,
+        late,
         textures,
         ground_textures,
         ground,
@@ -781,6 +817,7 @@ fn grass_cells(
                 far: GRASS[tier].0 * reach + 0.5 * spread,
                 merged: vec![(Coat::World(MaterialId::GrassBlades), mesh, aabb)],
                 instances: Vec::new(),
+                late: false,
                 cast_shadow: false,
             }
         })
@@ -796,12 +833,13 @@ fn split_cells(
     shapes: &[Shape],
     reach: f32,
     instances: &[(usize, Instance)],
-    tangents: bool,
+    late: &Late,
 ) -> Vec<Cell> {
     let Some(lods) = instances.first().map(|i| &shapes[i.0].lods[..]) else {
         return Vec::new();
     };
     let heavy = instances.first().is_some_and(|i| shapes[i.0].heavy());
+    let delayed = !heavy && instances.iter().all(|i| late.models.contains_key(&i.0));
     let Some(last) = lods.last() else { return Vec::new() };
     let far = last.reach * reach;
     let size = if far < 200.0 { 32.0 } else { 64.0 };
@@ -826,33 +864,50 @@ fn split_cells(
                 [.., previous, _] => previous.reach * reach * 1.06 + spread + 4.0,
                 _ => 0.0,
             };
-            let mut parts: Vec<(Coat, MeshData)> = Vec::new();
-            for (model, i) in instances.iter().filter(|_| !heavy) {
-                let Some(shown) = shapes[*model].lods.last() else { continue };
-                for (id, data) in &shown.parts {
-                    let slot = parts.iter().position(|p| p.0 == *id).unwrap_or_else(|| {
-                        parts.push((*id, MeshData::default()));
-                        parts.len() - 1
-                    });
-                    if matches!(id, Coat::Plant(..)) {
-                        assets::merge_plant(&mut parts[slot].1, data, i, center);
-                    } else if id.is_foliage() || *id == Coat::World(MaterialId::Hedge) {
-                        assets::merge_instance_tinted(&mut parts[slot].1, data, i, center);
-                    } else {
-                        assets::merge_instance(&mut parts[slot].1, data, i, center);
-                    }
-                }
-            }
-            let merged = parts
-                .into_iter()
-                .map(|(id, data)| {
-                    let (mesh, aabb) = assets::mesh(&data, tangents && !id.is_foliage());
-                    (id, mesh, aabb)
-                })
-                .collect();
+            let last = |model: usize| {
+                shapes[model].lods.last().into_iter().flat_map(|l| l.parts.iter().copied())
+            };
+            let merged = if heavy || delayed {
+                Vec::new()
+            } else {
+                fuse(last, &instances, center, late.tangents)
+            };
             let cast_shadow = instances.iter().any(|(model, _)| shapes[*model].cast_shadow);
-            let instances = if near > 0.0 { instances } else { Vec::new() };
-            Cell { center, near, far: far + 0.5 * spread, merged, instances, cast_shadow }
+            let instances = if near > 0.0 || delayed { instances } else { Vec::new() };
+            let far = far + 0.5 * spread;
+            Cell { center, near, far, merged, instances, late: delayed, cast_shadow }
+        })
+        .collect()
+}
+
+/// Fusionne des instances en un maillage par matière, relatif à `center`.
+fn fuse<'a, I: Iterator<Item = (Coat, &'a MeshData)>>(
+    parts_of: impl Fn(usize) -> I,
+    instances: &[(usize, Instance)],
+    center: Vec3,
+    tangents: bool,
+) -> Vec<(Coat, Mesh, Aabb)> {
+    let mut parts: Vec<(Coat, MeshData)> = Vec::new();
+    for (model, i) in instances {
+        for (id, data) in parts_of(*model) {
+            let slot = parts.iter().position(|p| p.0 == id).unwrap_or_else(|| {
+                parts.push((id, MeshData::default()));
+                parts.len() - 1
+            });
+            if matches!(id, Coat::Plant(..)) {
+                assets::merge_plant(&mut parts[slot].1, data, i, center);
+            } else if id.is_foliage() || id == Coat::World(MaterialId::Hedge) {
+                assets::merge_instance_tinted(&mut parts[slot].1, data, i, center);
+            } else {
+                assets::merge_instance(&mut parts[slot].1, data, i, center);
+            }
+        }
+    }
+    parts
+        .into_iter()
+        .map(|(id, data)| {
+            let (mesh, aabb) = assets::mesh(&data, tangents && !id.is_foliage());
+            (id, mesh, aabb)
         })
         .collect()
 }
@@ -860,6 +915,32 @@ fn split_cells(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sur téléphone, les rochers ne sont plus recopiés d'avance, et aucun ne manque en route.
+    #[test]
+    fn stones_wait_for_the_camera() {
+        let world = world_gen::generate(&demo_project()).unwrap();
+        let shapes: Vec<Shape> = world.archetypes.iter().map(Shape::world).collect();
+        let (now, late) = (Late::new(&shapes, false, false), Late::new(&shapes, true, false));
+        let corners = |parts: &[(Coat, Mesh, Aabb)]| {
+            parts.iter().map(|p| p.1.count_vertices()).sum::<usize>()
+        };
+        let mut stones = 0;
+        for b in &world.batches {
+            let list: Vec<_> = b.instances.iter().map(|i| (b.archetype, *i)).collect();
+            let stone = is_stone(shapes[b.archetype].lods.last().unwrap());
+            let whole: usize =
+                split_cells(&shapes, 1.0, &list, &now).iter().map(|c| corners(&c.merged)).sum();
+            let cells = split_cells(&shapes, 1.0, &list, &late);
+            assert!(cells.iter().all(|c| c.late == stone && (!stone || c.merged.is_empty())));
+            if stone {
+                let fused = |c: &Cell| corners(&late.fuse(&c.instances, c.center));
+                assert_eq!(cells.iter().map(fused).sum::<usize>(), whole);
+                stones += list.len();
+            }
+        }
+        assert!(stones > 1_000);
+    }
 
     #[test]
     fn light_can_be_changed_without_losing_the_world() {

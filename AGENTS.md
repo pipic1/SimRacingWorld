@@ -50,6 +50,7 @@
    - Herbe de `ground.wesl` : ne pas renforcer sa normal map ni lui rendre le relief par dérivées d'écran (< 25 m) : effet « papier froissé » sous les phares (`Layer::turf` les atténue).
    - Glissières (`world_gen/src/barriers.rs::beam`) : la lisse suit le profil lissé de la route, jamais l'altitude du terrain à son pied (demande explicite de l'utilisateur) ; seuls les poteaux descendent jusqu'au sol.
    - `ground.wesl` : la couche `BANK` (terre des talus) est ajoutée après `ground::LAYERS` dans `loading.rs` ; garder l'ordre des deux côtés.
+   - Mémoire sur téléphone : en qualité basse ou sur Android, les cases de rochers ne se fusionnent qu'à l'approche de la caméra (`loading.rs::Late`, `scene.rs::stream_stones`). Ne pas les recopier d'avance sur tout le tracé : plus de 600 Mo, et Android peut arrêter le jeu à la fin de la génération.
 6. **Build & Sandbox Windows** :
    - `cargo check -p game_engine -p world_gen -p exporters --tests` fonctionne dans le sandbox (rapide, ~3 s).
    - Le linkage (`cargo run`, `cargo test`) utilise Visual Studio Build Tools (`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`) et les opérations `.git` / `git push` nécessitent d'exécuter hors sandbox (`BypassSandbox: true`).
