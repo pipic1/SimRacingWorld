@@ -16,6 +16,7 @@ mod crown;
 mod display;
 mod dust;
 mod exposure;
+mod fade;
 mod foliage;
 mod ghost;
 mod gloss;

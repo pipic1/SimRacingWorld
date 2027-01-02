@@ -37,7 +37,7 @@ pub struct ShadowPlugin;
 
 impl Plugin for ShadowPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PreUpdate, soften).add_systems(
+        app.add_systems(PreUpdate, complete).add_systems(
             PostUpdate,
             bound
                 .after(SimulationLightSystems::UpdateLightFrusta)
@@ -68,24 +68,32 @@ fn nowhere() -> Frustum {
     Frustum(ViewFrustum { half_spaces: [HalfSpace::new(vec4(0.0, 1.0, 0.0, -1e9)); 6] })
 }
 
-fn soften(mut events: MessageReader<AssetEvent<Shader>>, mut shaders: ResMut<Assets<Shader>>) {
+/// Complète les shaders de Bevy dès qu'ils sont chargés.
+fn complete(mut events: MessageReader<AssetEvent<Shader>>, mut shaders: ResMut<Assets<Shader>>) {
     for event in events.read() {
         let AssetEvent::Added { id } = event else { continue };
         let Some(shader) = shaders.get(*id) else { continue };
         let path = shader.path.clone();
-        // Le même nom existe ailleurs : seul celui de Bevy PBR compte.
-        if !(path.ends_with(TARGET) && path.contains("bevy_pbr")) {
+        // Le même nom existe ailleurs : seuls ceux de Bevy PBR comptent.
+        if !path.contains("bevy_pbr") {
             continue;
         }
         let Source::Wesl(source) = &shader.source else { continue };
-        match softened(source) {
+        let text = if path.ends_with(TARGET) {
+            softened(source)
+        } else if path.ends_with(crate::fade::TARGET) {
+            crate::fade::animated(source)
+        } else {
+            continue;
+        };
+        match text {
             Some(text) => {
                 let dependencies = shader.file_dependencies.clone();
                 let mut next = Shader::from_wesl(text, path);
                 next.file_dependencies = dependencies;
                 let _ = shaders.insert(*id, next);
             }
-            None => warn!("ombres douces absentes : le shader d'ombre de Bevy a changé"),
+            None => warn!("{path} laissé tel quel : ce shader de Bevy a changé"),
         }
     }
 }
@@ -145,17 +153,22 @@ mod tests {
                 .disable::<bevy::log::LogPlugin>(),
         )
         .add_plugins(ShadowPlugin);
-        let text = (0..500)
-            .find_map(|_| {
-                app.update();
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                let shaders = app.world().resource::<Assets<Shader>>();
-                shaders.iter().find_map(|(_, s)| match &s.source {
-                    Source::Wesl(t) if t.contains("fn soft_sun_shadow(") => Some(t.to_string()),
-                    _ => None,
+        let mut load = |mark: &str| {
+            (0..500)
+                .find_map(|_| {
+                    app.update();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    let shaders = app.world().resource::<Assets<Shader>>();
+                    shaders.iter().find_map(|(_, s)| match &s.source {
+                        Source::Wesl(t) if t.contains(mark) => Some(t.to_string()),
+                        _ => None,
+                    })
                 })
-            })
-            .expect("le shader d'ombre de Bevy a changé");
+                .unwrap_or_else(|| panic!("le shader de Bevy a changé : {mark}"))
+        };
+        let text = load("fn soft_sun_shadow(");
+        let faded = load("fn fade_turn(");
+        assert!(crate::fade::animated(&faded).is_none(), "complété deux fois");
         assert!(text.contains("@else\n    return sample_shadow_map("));
         assert!(text.contains("return soft_sun_shadow("));
         assert!(softened(&text).is_none(), "complété deux fois");
