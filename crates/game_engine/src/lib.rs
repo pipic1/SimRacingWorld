@@ -50,6 +50,7 @@ mod village;
 mod water;
 
 mod debris;
+mod decimate;
 mod dents;
 mod film;
 mod flyover;

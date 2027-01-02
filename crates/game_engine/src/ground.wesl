@@ -274,16 +274,18 @@ fn roadside(meadow: Layer, spot: Spot, l: f32, half: f32, kind: f32, gravel: f32
     // Contre le bitume, la terre de `tarmac.wesl` continue, puis cède par plaques.
     if kind < 0.5 {
         let out_by = abs(l) - half;
-        let rim = rim_soil(q, max(length(spot.dx.xz), length(spot.dy.xz)));
         let keep = 1.0 - smoothstep(0.25, 1.0, out_by + 0.55 * ragged * smoothstep(0.02, 0.35, out_by));
-        let lead = clamp(keep + 0.9 * (rim.height - soil.height) * 4.0 * keep * (1.0 - keep), 0.0, 1.0);
-        var same: Layer;
-        same.color = rim.color;
-        same.height = 0.5;
-        same.tilt = vec3(rim.tilt.x, 0.0, rim.tilt.y);
-        same.rough = 0.95;
-        same.occlusion = 1.0;
-        soil = blend(soil, same, lead);
+        if keep > 0.0 {
+            let rim = rim_soil(q, max(length(spot.dx.xz), length(spot.dy.xz)));
+            let lead = clamp(keep + 0.9 * (rim.height - soil.height) * 4.0 * keep * (1.0 - keep), 0.0, 1.0);
+            var same: Layer;
+            same.color = rim.color;
+            same.height = 0.5;
+            same.tilt = vec3(rim.tilt.x, 0.0, rim.tilt.y);
+            same.rough = 0.95;
+            same.occlusion = 1.0;
+            soil = blend(soil, same, lead);
+        }
     }
     // Touffes isolées dans la terre, mottes nues dans l'herbe : la lisière n'est jamais une ligne.
     let tufts = 0.34 * noise(q / 0.24 + 6.0) + 0.24 * noise(q / 0.095 + 15.0);
@@ -360,7 +362,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let ragged = 0.45 * fine + 0.4 * medium + 0.3 * broad;
     let softness = mix(0.13, 0.3, spot.far);
 
-    var ground = flat_layer(GRASS, 3.0, spot);
+    // L'herbe brute sert deux fois : ici et, plus bas, comme grain de la photo aérienne.
+    let blades = flat_layer(GRASS, 3.0, spot);
+    var ground = blades;
     // Le creux entre les brins compte autant que leur couleur : sans lui, un vert vif fait plastique.
     let nap = clamp(luminance(ground.color) / 0.071, 0.25, 2.4);
     ground.color *= mix(1.0, nap, 0.75);
@@ -449,13 +453,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             // photo, celui de l'herbe ; ailleurs, celui des cailloux.
             let light = luminance(seen);
             let green = smoothstep(0.0, 0.12, (seen.g - max(seen.r * 0.85, seen.b * 0.95)) / max(light, 0.01));
-            var grain = flat_layer(SCREE, 3.0, spot);
-            let grass = flat_layer(GRASS, 3.0, spot);
             let coarse = 1.0 - smoothstep(0.35, 0.65, green + 0.25 * ragged);
-            grain.color /= 0.163;
-            var turf = grass;
-            turf.color /= vec3(0.058, 0.08, 0.021);
-            grain = blend(turf, grain, coarse);
+            var grain = blades;
+            grain.color /= vec3(0.058, 0.08, 0.021);
+            if coarse > 0.0 {
+                var gravel = flat_layer(SCREE, 3.0, spot);
+                gravel.color /= 0.163;
+                grain = blend(grain, gravel, coarse);
+            }
             if field > 0.02 {
                 var stubble = flat_layer(FIELD, 5.0, spot);
                 stubble.color /= vec3(0.135, 0.088, 0.048);

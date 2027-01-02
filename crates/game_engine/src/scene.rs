@@ -310,7 +310,7 @@ fn receive(
         let photo = aerial.map(|a| (images.add(a.albedo), a.min, a.size));
         let material =
             soils.add(ground::material(arrays, photo, open_sky, *quality > Quality::Low));
-        for (mesh, aabb, origin) in ground {
+        for ground::Piece { mesh, aabb, origin, range } in ground {
             // Le relief est lisse à l'échelle des ombres portées : l'y inscrire doublerait
             // le coût des cascades pour de l'acné sur les pentes rasantes (réservé à Ultra).
             let mut ground_entity = commands.spawn((
@@ -322,6 +322,13 @@ fn receive(
             ));
             if *quality < Quality::Ultra {
                 ground_entity.insert(NotShadowCaster);
+            }
+            if let Some((near, far)) = range {
+                ground_entity.insert(VisibilityRange {
+                    start_margin: near..near,
+                    end_margin: far..far,
+                    use_aabb: true,
+                });
             }
         }
     }

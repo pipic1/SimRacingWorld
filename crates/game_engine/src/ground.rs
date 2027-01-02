@@ -2,6 +2,7 @@
 //! cultures, neige et orthophoto (voir `ground.wesl`).
 
 use crate::assets;
+use crate::decimate::decimate;
 use bevy::asset::embedded_asset;
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -152,7 +153,49 @@ pub fn material(
     }
 }
 
-pub fn mesh(patch: GroundPatch) -> (Mesh, Aabb, Vec3) {
+/// Niveaux du sol : écart toléré (m) et distance du centre de la case (m) où chacun prend le
+/// relais. L'écart reste sous le pixel : le passage se fait sans fondu, donc sans surcoût.
+const LEVELS: [(f32, f32); 2] = [(0.15, 210.0), (0.45, 480.0)];
+/// Sous ce nombre de triangles, une case ne vaut pas un second maillage.
+const WORTH: usize = 2_500;
+
+/// Case de sol à une finesse donnée.
+pub struct Piece {
+    pub mesh: Mesh,
+    /// Commune à tous les niveaux d'une case : ils se relaient exactement à la même distance.
+    pub aabb: Aabb,
+    pub origin: Vec3,
+    /// Distances entre lesquelles elle sert ; absentes si elle n'a qu'un niveau.
+    pub range: Option<(f32, f32)>,
+}
+
+/// Une case et ses versions allégées pour le lointain.
+pub fn pieces(patch: GroundPatch) -> Vec<Piece> {
+    // Les bords de route portent un profil en travers qui ne se simplifie pas.
+    let verge = patch.weights.first().is_some_and(|w| w[0] < -1.0);
+    let mut levels = vec![(0.0, patch)];
+    if !verge && levels[0].1.indices.len() / 3 >= WORTH {
+        for (tolerance, from) in LEVELS {
+            if let Some(light) = decimate(&levels[levels.len() - 1].1, tolerance) {
+                levels.push((from, light));
+            }
+        }
+    }
+    let starts: Vec<f32> = levels.iter().map(|l| l.0).collect();
+    let mut shared = None;
+    levels
+        .into_iter()
+        .enumerate()
+        .map(|(k, (from, patch))| {
+            let (mesh, aabb, origin) = mesh(patch);
+            let far = starts.get(k + 1).copied().unwrap_or(1e6);
+            let range = (starts.len() > 1).then_some((from, far));
+            Piece { mesh, aabb: *shared.get_or_insert(aabb), origin, range }
+        })
+        .collect()
+}
+
+fn mesh(patch: GroundPatch) -> (Mesh, Aabb, Vec3) {
     let aabb = Aabb::enclosing(patch.positions.iter().map(|p| Vec3::from(*p))).unwrap_or_default();
     let pair = |a: usize| patch.weights.iter().map(|w| [w[a], w[a + 1]]).collect::<Vec<_>>();
     let mesh =
