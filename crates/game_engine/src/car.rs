@@ -94,9 +94,25 @@ struct Lamps {
     head: Handle<StandardMaterial>,
 }
 
-/// Lueur rouge des feux stop sur la route.
+/// Lueur rouge des feux arrière sur la route.
 #[derive(Component)]
 struct BrakeGlow;
+
+/// Lumière des feux stop et des feux de position (lumens), en plein jour puis de nuit. De jour
+/// elle est exagérée pour se deviner ; la nuit, l'œil ouvert à fond, quelques centaines suffisent.
+const BRAKE: [f32; 2] = [90_000.0, 1_500.0];
+const TAIL: [f32; 2] = [0.0, 160.0];
+
+/// Éclairement de la route derrière la voiture ; `height` : sinus de la hauteur du soleil.
+fn rear_glow(height: f32, stop: bool) -> f32 {
+    let night = ((0.12 - height) / 0.24).clamp(0.0, 1.0);
+    if stop {
+        // L'exposition suit les puissances de deux : un mélange direct éblouirait au crépuscule.
+        BRAKE[0] * (BRAKE[1] / BRAKE[0]).powf(night)
+    } else {
+        TAIL[0] + (TAIL[1] - TAIL[0]) * night * night
+    }
+}
 
 /// Enveloppe de la voiture pour le fantôme du meilleur temps.
 pub fn ghost_mesh() -> Mesh {
@@ -437,8 +453,9 @@ fn spawn(
                 color: Color::srgb(1.0, 0.96, 0.88),
                 intensity: 0.0,
                 range: 65.0,
-                inner_angle: 0.28,
-                outer_angle: 0.52,
+                // Plein feu au centre, puis un long dégradé : un vrai faisceau n'a pas de bord.
+                inner_angle: 0.08,
+                outer_angle: 0.74,
                 shadow_maps_enabled: false,
                 ..default()
             },
@@ -659,7 +676,7 @@ fn lights(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut beams: Query<(&mut SpotLight, &mut Transform), With<Headlight>>,
     mut glow: Single<&mut PointLight, With<BrakeGlow>>,
-    mut shown: Local<Option<(bool, bool, u32)>>,
+    mut shown: Local<Option<(bool, bool, u32, u32)>>,
 ) {
     let gear = stage.car.gear;
     let (stop, back) = (stage.controls.brake > 0.05 && gear > 0, gear < 0);
@@ -668,7 +685,8 @@ fn lights(
     let forest = if night { 0.0 } else { FOREST_BEAM * shade.0 };
     let power = stage.headlight_lumens.max(forest);
     // Par crans : inutile de retoucher les matières à chaque image.
-    let now = (stop, back, (power / 20_000.0).round() as u32);
+    let behind = rear_glow(stage.sun_height, stop);
+    let now = (stop, back, (power / 20_000.0).round() as u32, behind.round() as u32);
     if *shown == Some(now) {
         return;
     }
@@ -693,7 +711,7 @@ fn lights(
         // lieu de blanchir le bitume devant le capot.
         aim.look_to(vec3(0.0, if night { -0.035 } else { -0.14 }, -1.0), Vec3::Y);
     }
-    glow.intensity = if stop { 90_000.0 } else { 0.0 };
+    glow.intensity = behind;
 }
 
 /// Projection latérale (moitié haute) ou zénithale (moitié basse) de la livrée.
