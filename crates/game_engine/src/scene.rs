@@ -183,6 +183,7 @@ fn receive(
         mut tapes,
         device,
         skins,
+        mut labels,
     ): (
         ResMut<Assets<GroundMaterial>>,
         ResMut<GroundTextures>,
@@ -196,6 +197,7 @@ fn receive(
         ResMut<Assets<TapeMaterial>>,
         Res<RenderDevice>,
         Res<Skins>,
+        Option<ResMut<crate::audit::Labels>>,
     ),
 ) {
     let mut built = match loader.poll() {
@@ -320,7 +322,7 @@ fn receive(
         let photo = aerial.map(|a| (images.add(a.albedo), a.min, a.size));
         let material =
             soils.add(ground::material(arrays, photo, open_sky, *quality > Quality::Low));
-        for (mesh, aabb, origin) in ground {
+        for ground::Piece { mesh, aabb, origin, range } in ground {
             // Le relief est lisse à l'échelle des ombres portées : l'y inscrire doublerait
             // le coût des cascades pour de l'acné sur les pentes rasantes (réservé à Ultra).
             let mut ground_entity = commands.spawn((
@@ -332,6 +334,13 @@ fn receive(
             ));
             if *quality < Quality::Ultra {
                 ground_entity.insert(NotShadowCaster);
+            }
+            if let Some((near, far)) = range {
+                ground_entity.insert(VisibilityRange {
+                    start_margin: near..near,
+                    end_margin: far..far,
+                    use_aabb: true,
+                });
             }
         }
     }
@@ -364,8 +373,12 @@ fn receive(
     );
     let tape_mat = (*quality > Quality::Low).then(|| tapes.add(tape::material()));
     for chunk in chunks {
+        let mesh = meshes.add(chunk.mesh);
+        if let Some(labels) = &mut labels {
+            labels.0.insert(mesh.id(), format!("décor fixe {:?}", chunk.material));
+        }
         let mut entity = commands.spawn((
-            Mesh3d(meshes.add(chunk.mesh)),
+            Mesh3d(mesh),
             Transform::from_translation(chunk.origin),
             chunk.aabb,
             ChildOf(root),
@@ -477,7 +490,11 @@ fn receive(
                         || shadowless(id)
                         || (!shade && id.is_foliage());
                     let cast = if no_shadow { Cast::Lit } else { Cast::Shown };
-                    parts.push((skin, cast, (Mesh3d(meshes.add(mesh)), aabb, range.clone())));
+                    let mesh = meshes.add(mesh);
+                    if let Some(labels) = &mut labels {
+                        labels.0.insert(mesh.id(), format!("{} niveau {k}", model.name));
+                    }
+                    parts.push((skin, cast, (Mesh3d(mesh), aabb, range.clone())));
                 }
             }
             if let Some(shade) = model.shade {
@@ -492,8 +509,12 @@ fn receive(
                         Some(id) => skin_of(id).1.clone(),
                         None => Skin::Plain(shade_mat.clone()),
                     };
-                    let mesh = Mesh3d(meshes.add(mesh));
-                    parts.push((skin, Cast::Shade(shade.least), (mesh, aabb, range.clone())));
+                    let mesh = meshes.add(mesh);
+                    if let Some(labels) = &mut labels {
+                        labels.0.insert(mesh.id(), format!("{} ombre", model.name));
+                    }
+                    let shape = (Mesh3d(mesh), aabb, range.clone());
+                    parts.push((skin, Cast::Shade(shade.least), shape));
                 }
             }
             parts
@@ -506,27 +527,32 @@ fn receive(
             let parent = commands.spawn((at, Visibility::default(), ChildOf(root))).id();
             for (id, mesh, aabb) in merged {
                 let mesh = meshes.add(mesh);
-                let range = VisibilityRange {
+                if let Some(labels) = &mut labels {
+                    labels.0.insert(mesh.id(), format!("case fusionnée {id:?}"));
+                }
+                let until = |d: f32| VisibilityRange {
                     start_margin: 0.0..0.0,
-                    end_margin: far * 0.92..far,
+                    end_margin: d * 0.92..d,
                     use_aabb: false,
                 };
                 // Un seul objet par case dans les ombres, au lieu de chaque bloc ou module de
                 // haie. Seules ses faces dans le dos du soleil sont gravées : le volume simplifié
                 // ne tache pas la surface détaillée qu'il recouvre.
                 if solid {
+                    // L'ombre d'une haie à plus de 120 m ferait un pixel.
+                    let hedge = id == Coat::World(MaterialId::Hedge);
                     commands.spawn((
                         Mesh3d(mesh.clone()),
                         MeshMaterial3d(shade_mat.clone()),
                         at,
                         aabb,
-                        range.clone(),
+                        until(if hedge { far.min(130.0) } else { far }),
                         umbra::caster_layer(),
                         ChildOf(root),
                     ));
                 }
                 let mut entity =
-                    commands.spawn((Mesh3d(mesh), aabb, range, ChildOf(parent)));
+                    commands.spawn((Mesh3d(mesh), aabb, until(far), ChildOf(parent)));
                 skin_of(id).1.dress(&mut entity);
                 if solid || !cast_shadow || shadowless(id) || matches!(id, Coat::Plant(..)) {
                     entity.insert(NotShadowCaster);

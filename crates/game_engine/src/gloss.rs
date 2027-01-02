@@ -5,6 +5,7 @@
 use crate::Quality;
 use crate::camera::{CameraKind, CameraRig, GameCamera};
 use crate::exposure::Shade;
+use crate::shadow::ShadowReach;
 use crate::stage::{Frozen, Stage, Tick};
 use bevy::asset::embedded_asset;
 use bevy::camera::{CameraOutputMode, Exposure, Hdr, RenderTarget, Viewport};
@@ -105,6 +106,8 @@ pub fn spawn(commands: &mut Commands, images: &mut Assets<Image>) -> Around {
     let film = images.add(film);
     commands.spawn((
         Watcher { face: 0, wait: 0 },
+        // À 256 pixels et quelques pour cent de reflet, seules les ombres voisines se devinent.
+        ShadowReach(2),
         Camera3d::default(),
         Camera {
             order: -2,

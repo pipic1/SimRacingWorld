@@ -298,6 +298,7 @@ pub fn spawn(
         let rear = images.add(Image::new_target_texture(REAR[0], REAR[1], format, None));
         commands.spawn((
             RearView,
+            crate::shadow::ShadowReach(3),
             Camera3d::default(),
             Camera { order: -1, is_active: false, ..default() },
             RenderTarget::Image(rear.clone().into()),

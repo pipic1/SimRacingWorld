@@ -126,7 +126,7 @@ pub struct Built {
     pub textures: Option<HashMap<MaterialId, TextureSet>>,
     pub ground_textures: Option<Arrays<Image>>,
     /// Sol naturel, accotements herbeux compris.
-    pub ground: Vec<(Mesh, Aabb, Vec3)>,
+    pub ground: Vec<ground::Piece>,
     /// Relief simplifié qui ne sert qu'aux ombres ; vide sous la qualité haute.
     pub umbra: Vec<(Mesh, Aabb, Vec3)>,
     pub sky: Sky,
@@ -167,6 +167,8 @@ pub struct Chunk {
 
 /// Archétype de végétation ou d'accessoire, niveaux de détail compris.
 pub struct Model {
+    /// Nom du modèle, pour le relevé de `audit.rs`.
+    pub name: String,
     pub lods: Vec<Lod>,
     /// Les niveaux visibles projettent eux-mêmes leur ombre. `false` sur les petits
     /// cailloux et l'herbe, et quand `shade` ou la case s'en charge.
@@ -337,6 +339,7 @@ impl Greenhouse {
 
 /// Un modèle répété, procédural ou lu d'un `.glb`.
 struct Shape<'a> {
+    name: &'a str,
     lods: Vec<Tier<'a>>,
     /// Famille aux mêmes portées et aux mêmes matières lointaines, dont les sujets partagent
     /// leurs cases : arbres, buissons, fougères, haies.
@@ -403,7 +406,7 @@ impl<'a> Shape<'a> {
             .filter(|parts| !parts.is_empty())
             .map(|parts| Stand { parts, reach: TWIG_SHADE, least: 0.0 });
         let lods = a.lods.iter().map(stage).collect();
-        Self { lods, club, cast_shadow: cast_shadow && !solid, tall, solid, shade }
+        Self { name, lods, club, cast_shadow: cast_shadow && !solid, tall, solid, shade }
     }
 
     fn plant(p: &'a Plant, leafy: &[bool], quality: Quality) -> Self {
@@ -414,6 +417,7 @@ impl<'a> Shape<'a> {
             parts: parts.iter().map(|(m, d)| (Coat::Plant(*m, leafy[*m]), d)).collect(),
         });
         Self {
+            name: &p.file,
             lods: lods.collect(),
             // Un fichier aux niveaux incomplets fait case à part.
             club: match p.category {
@@ -552,8 +556,10 @@ fn build(
     let generated = begin.elapsed();
     let detailed = quality > Quality::Low;
 
-    let ground =
-        std::mem::take(&mut world.ground_patches).into_par_iter().map(ground::mesh).collect();
+    let ground = std::mem::take(&mut world.ground_patches)
+        .into_par_iter()
+        .flat_map_iter(ground::pieces)
+        .collect();
     let height = project.biome.sun.sun_angles_deg(project.origin).1;
     let evening = Evening::new(project.biome.sun, height);
     let chunks: Vec<Chunk> = world
@@ -609,7 +615,13 @@ fn build(
         .into_par_iter()
         .map(|i| {
             if replaced.get(i) == Some(&true) {
-                return Model { lods: Vec::new(), cast_shadow: false, tall: false, shade: None };
+                return Model {
+                    name: String::new(),
+                    lods: Vec::new(),
+                    cast_shadow: false,
+                    tall: false,
+                    shade: None,
+                };
             }
             let mut start = 0.0;
             let lods = shapes[i]
@@ -637,7 +649,7 @@ fn build(
                 reach: s.reach * reach,
                 least: s.least,
             });
-            Model { lods, cast_shadow, tall, shade }
+            Model { name: shapes[i].name.into(), lods, cast_shadow, tall, shade }
         })
         .collect();
 

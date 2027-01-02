@@ -27,13 +27,17 @@
    - Lumière indirecte (`bounce.rs`) : Bevy ne garde que 8 volumes par vue et fait leur moyenne pondérée. Ne pas dépasser `ACTIVE` tronçons, garder des poids très inférieurs à 1 pour le volume large et le lointain.
    - `TerrainGrid::is_consistent` relit toute la grille : jamais dans une boucle ni à chaque image.
    - Objets dans les ombres (`loading.rs::Shade`, `scene.rs::Cast`) : arbres et grands buissons projettent la forme de leur LOD1, sur le calque que seul le soleil voit ; haies et rochers (`Cell::solid`) projettent par le maillage fusionné de leur case, faces arrière seulement. Ne pas rendre projeteurs les niveaux visibles (jusqu'à trois fois plus d'objets d'ombre). Herbe, fougères et buissons de moins de 1,2 m n'en projettent pas : l'herbe est assise par l'assombrissement de son pied (`trees.rs::tuft`).
-   - Herbe : elle pèse moins de 1 % des triangles, ne pas y chercher des i/s. `flora.rs::funnel` garde tout jusqu'à 3 m du bitume (demande explicite de l'utilisateur) et 28 % au-delà de 5 m ; les nappes des prés n'y passent pas, sinon les champs paraissent nus.
+   - Herbe : elle pèse moins de 1 % des triangles, ne pas y chercher des i/s. `flora.rs::funnel` garde tout jusqu'à 3 m du bitume (demande explicite de l'utilisateur) et 28 % au-delà de 5 m ; les larges nappes (`grass_e/f/g`, prés et accotements) n'y passent pas et gardent un pied plus clair, sinon elles font des paquets sombres isolés.
    - Ombres douces (`shadow.rs`) : le shader d'ombre de Bevy est complété au chargement. Un test échoue si une mise à jour de Bevy déplace le code visé. Ne pas activer `soft_shadow_size` : sa formule laisse des coutures entre cascades.
    - `Sky::sun_dir` est l'astre qui éclaire (lune la nuit), toujours au-dessus de l'horizon ; le vrai soleil reste dans `Air::sun`. Sous `DUSK`, l'exposition ne rattrape volontairement que 55 % de la lumière perdue, sinon la nuit ressemble au jour.
    - Villages (`village.rs`) : les vitres des maisons sortent du générateur avec `MaterialId::Water` et sont triées au chargement (éteintes ou allumées) ; ne pas leur rendre la matière de l'eau. Seuls les `ACTIVE` lampadaires les plus proches éclairent, sans ombres portées.
    - `SunPreset` est rangé par rang dans les `.rallyproj` : n'ajouter de variante qu'à la fin.
    - Suite des travaux sur la lumière : `docs/TODO_LUMIERE.md`.
    - Survols d'avant-course (`flyover.rs`, joués par `intro.rs`) : plans obliques seulement, jamais à la verticale (les arbres lointains montrent leurs plans croisés). Changer de plan uniquement sous le fondu noir (flou de mouvement et TAA). Capture : `--screenshot x.png --flyover <secondes>`.
+   - Coût des ombres (`shadow.rs::ShadowReach`, `umbra.rs`) : Bevy refait toutes les cascades pour chaque caméra active. Donner un `ShadowReach` à toute nouvelle caméra annexe. La voiture est sur son propre calque (`car_layer`) ; son ombre vient d'un seul maillage à deux faces (`caster_layer`) : avec les seules faces extérieures, un soleil bas traverse la caisse.
+   - Transitions de niveaux (`fade.rs`) : la trame tourne avec la gigue du TAA. Ne pas la faire dépendre du numéro d'image, les caméras sans TAA scintilleraient.
+   - Sol lointain (`decimate.rs`, `ground.rs::LEVELS`) : les bords de case ne bougent pas et tous les niveaux d'une case partagent la même `Aabb`, sinon des fentes ou des trous apparaissent.
+   - Feux arrière (`car.rs::rear_glow`) : la lumière suit la hauteur du soleil ; une valeur de jour gardée la nuit inonde la scène de rouge.
 4. **Espaces colorimétriques** (`crates/game_engine/src/assets.rs`) :
    - `albedo` → `Rgba8UnormSrgb` ; `orm` (AO/roughness/metallic) et `normal` → `Rgba8Unorm` linéaire. Ne pas casser cette séparation.
 5. **Shaders `.wesl`** :
@@ -42,6 +46,8 @@
    - Sur le maillage asphalte (`road.rs` → `tarmac.wesl`), `VertexOutput.color.a` encode `1.0 - apex_cut` (débordement terre/gravier à l'intérieur des virages serrés ; `1.0` par défaut = aucun débordement).
    - Le même alpha porte aussi les rues (`road.rs`, `STREET`/`KERB`/`FOOTWAY`) : `20 − distance à la bordure` sur la chaussée d'un village, `40` sur la bordure, `60` sur le trottoir. Bordure et trottoir du moteur sont en `MaterialId::Asphalt` et dessinés par `tarmac.wesl` (joints au mètre, caniveau sale) ; l'export (`verges: None`) garde `Plaster`.
    - Rugosité du bitume sec : `0,55` dans les traces de roues à `0,90` ailleurs. Ne pas remettre un plancher à 0,78 (aspect plastique). En contrepartie, garder `sheen` : sans lui, le ciel rasant blanchit le goudron et la route paraît mouillée.
+   - Joints et fissures du bitume (`TarmacParams::aged`) : un centimètre, interrompus et gris. Larges et noirs, ils dessinaient une grille.
+   - Accotements (`flora.rs`, `SWATHS`) : nappes d'herbe qui se recouvrent, fusionnées dans les cases d'herbe ; sans elles le bord de route redevient une pelouse de golf.
    - Feuillages `.glb` : `leaf.rs` + `leaf*.wesl`. `plant_tint` existe en Rust et en WESL et les deux calculs doivent rester identiques, sinon la teinte saute quand une plante passe de l'instance à la case fusionnée.
    - Couleur des feuillages (`crown.rs`) : les textures des `.glb` sont trop claires et trop jaunes, `grade` les ramène vers une vraie feuille ; `shade` assombrit le cœur des houppiers dans les couleurs de sommets ; `leaf_light.wesl` ajoute l'ombre propre au-delà des ombres portées. Sans ces trois étapes, les forêts lointaines redeviennent vert citron (défaut signalé par l'utilisateur).
    - Textures glTF : Bevy n'en fait pas les mipmaps, `vegetation.rs` les ajoute (`assets::with_mips`) puis retouche les matériaux pour qu'ils les relient.
@@ -59,6 +65,7 @@
 
 ## Workflow de vérification obligatoire
 - Après chaque changement de code Rust : `cargo check -p world_gen -p game_engine -p exporters --tests`.
+- Coût d'une vue sans carte graphique : `--screenshot x.png --audit` relève entités, dessins et triangles par passe ; `--also ABSCISSE,SECONDES[,AZIMUT]` enchaîne plusieurs vues sans recharger.
 - Après tout changement visuel (éclairage, shader, végétation, route, HUD) : capturer au moins une image via `game_engine --screenshot` et **l'inspecter visuellement** avant de conclure (voir le skill `render-verify`).
 - Skills du projet disponibles dans `.agents/skills/` :
   - `render-verify` : captures GPU de référence et grille de contrôle visuel/perf.

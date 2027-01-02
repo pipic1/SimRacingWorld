@@ -19,6 +19,8 @@ const MAX_TREES: usize = 60_000;
 const MAX_TUFTS: f32 = 200_000.0;
 const MAX_STONES: f32 = 90_000.0;
 const MAX_CLUMPS: f32 = 90_000.0;
+/// Nappes d'herbe haute par tronçon de 2 m et par côté de route, à densité végétale maximale.
+const SWATHS: f32 = 32.0;
 const CELL: f32 = CHUNK_SIZE / 24.0;
 /// Distance à la spéciale au-delà de laquelle le décor n'a plus de collision.
 const COLLIDER_REACH: f32 = 120.0;
@@ -651,13 +653,14 @@ fn funnel_share(o: f32) -> f32 {
     1.0 - 0.72 * smoothstep(3.0, 5.0, o)
 }
 
-/// Concentre l'herbe des bas-côtés le long de la route. Le tirage vient de la seule position : le
-/// reste du décor ne bouge pas. Les nappes des prés n'y passent pas : sans elles, les champs
-/// paraissent nus, et elles ne coûtent presque rien.
+/// Concentre les touffes des bas-côtés le long de la route. Le tirage vient de la seule position :
+/// le reste du décor ne bouge pas. Les larges nappes n'y passent pas : éclaircies, elles font des
+/// paquets isolés sur une pelouse, et elles ne coûtent presque rien.
 pub fn funnel(site: &Site, items: &mut Vec<Placement>) {
     let seed = site.relief.project.seed;
     items.retain(|p| {
-        if !p.model.starts_with("grass") {
+        let sward = matches!(&*p.model, "grass_e" | "grass_f" | "grass_g");
+        if sward || !p.model.starts_with("grass") {
             return true;
         }
         let at = [p.pos[0], p.pos[2]];
@@ -694,6 +697,8 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
     let mountain = path.nodes.iter().map(|n| n.pos[1]).fold(f32::MIN, f32::max) > 850.0;
     let climate = Climate::new(project);
     let mut last_post = [f32::MIN; 2];
+    // Nappes d'herbe haute des accotements, par tronçon de 2 m et par côté.
+    let swaths = (SWATHS * lush).min(MAX_CLUMPS / (2.0 * nodes as f32));
     // Sur une longue spéciale, tout s'éclaircit d'autant : aucune fin de parcours nue.
     let thin = (MAX_STONES / (14.0 * nodes as f32)).min(1.0);
     for i in 0..path.segments() {
@@ -787,6 +792,26 @@ pub fn verges(site: &Site, cover: &LandCover, town: &crate::road::Sidewalk) -> V
                 };
                 let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
                 let scale = if woody { rng.range(0.55, 1.15) } else { rng.range(0.38, 0.78) };
+                put(model, node.half + o, along, yaw, scale, 0.0);
+            }
+            // Herbe non fauchée entre la terre du bord et la haie, le muret ou le pré : de larges
+            // nappes qui se recouvrent, rases au passage des roues et hautes en retrait. C'est
+            // elle qui donne son épaisseur au bord de route, que le sol seul montre tondu.
+            let mut left = swaths * if woody { 0.6 } else { 1.0 } + rng.unit();
+            while left >= 1.0 {
+                left -= 1.0;
+                let o = 0.75 + 5.0 * rng.unit().powf(1.2);
+                let (along, yaw) = (rng.range(0.0, 2.0), rng.range(0.0, TAU));
+                let p = node.at(sec, side * (node.half + o));
+                // Grainée par plaques, rase par endroits : une fauche n'est jamais régulière.
+                let tall = fbm(project.seed ^ 0x3A6, p[0] / 9.0, p[2] / 9.0, 0, 2);
+                let model = match rng.unit() + 0.9 * tall {
+                    v if v < 0.45 => "grass_f",
+                    v if v < 0.95 => "grass_e",
+                    _ => "grass_g",
+                };
+                let scale = (0.40 + 0.62 * smoothstep(0.8, 4.0, o)) * rng.range(0.75, 1.2)
+                    * (1.0 + 0.5 * tall);
                 put(model, node.half + o, along, yaw, scale, 0.0);
             }
             // Sous-bois : fougères, jeunes résineux, bois mort ; dense jusqu'à 15 m.

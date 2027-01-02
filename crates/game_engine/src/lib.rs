@@ -2,6 +2,7 @@
 
 mod assets;
 mod audio;
+mod audit;
 mod autopilot;
 mod bodywork;
 mod bounce;
@@ -15,6 +16,7 @@ mod crown;
 mod display;
 mod dust;
 mod exposure;
+mod fade;
 mod foliage;
 mod ghost;
 mod gloss;
@@ -49,6 +51,7 @@ mod village;
 mod water;
 
 mod debris;
+mod decimate;
 mod dents;
 mod film;
 mod flyover;
@@ -59,7 +62,7 @@ mod tarmac;
 pub use camera::CameraKind;
 pub use menu::Page;
 pub use settings::HudLevel;
-pub use shot::Shot;
+pub use shot::{Shot, Spot};
 
 use bevy::prelude::*;
 use bevy::window::{ExitCondition, PresentMode, WindowMode};

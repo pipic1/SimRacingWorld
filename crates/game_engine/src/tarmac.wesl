@@ -17,6 +17,9 @@ struct TarmacParams {
     open: vec4<f32>,
     // x = usure des lignes blanches, y = rugosité gravier, z = netteté height-blend, w = cordes de virage.
     edge: vec4<f32>,
+    // Vieil enrobé : x = demi-largeur des joints ouverts (m), y = part des tronçons fendus en
+    // travers, z = part de la couleur d'origine gardée, w = éclaircissement.
+    aged: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: TarmacParams;
@@ -122,11 +125,17 @@ fn rim_soil(q: vec2<f32>, footprint: f32) -> Rim {
     color *= 0.50 + 0.30 * clods + 0.74 * grit;
     // Cailloux de deux tailles, serrés par endroits.
     let see = 1.0 - smoothstep(0.35, 1.4, footprint / 0.034);
-    var small = aggregate(q / 0.034 + 0.3 * vec2(clods, broad));
-    small.z *= see * smoothstep(0.50, 0.62, small.w + 0.5 * (broad - 0.5));
+    var small = vec4(0.0);
+    if see > 0.0 {
+        small = aggregate(q / 0.034 + 0.3 * vec2(clods, broad));
+        small.z *= see * smoothstep(0.50, 0.62, small.w + 0.5 * (broad - 0.5));
+    }
     let see_big = 1.0 - smoothstep(0.35, 1.4, footprint / 0.085);
-    var big = aggregate(q / 0.085 + 0.4 * vec2(broad, clods) + 13.0);
-    big.z *= see_big * smoothstep(0.80, 0.86, big.w + 0.3 * (broad - 0.5));
+    var big = vec4(0.0);
+    if see_big > 0.0 {
+        big = aggregate(q / 0.085 + 0.4 * vec2(broad, clods) + 13.0);
+        big.z *= see_big * smoothstep(0.80, 0.86, big.w + 0.3 * (broad - 0.5));
+    }
     color = mix(color, vec3(0.165, 0.152, 0.130) * (0.55 + 0.75 * fract(small.w * 9.7)), 0.75 * small.z);
     color = mix(color, vec3(0.175, 0.162, 0.140) * (0.60 + 0.60 * fract(big.w * 13.7)), 0.85 * big.z);
     let tilt = 0.6 * small.z * small.xy + 0.8 * big.z * big.xy
@@ -243,10 +252,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Granulats fins d'enrobé départemental (1,6 cm + sable 1 cm), contraste mesuré.
     // Sur la bordure, dont la face est verticale, le grain suit le profil et non le plan.
     let grain_at = select(q, vec2(across, along), is_stone && mark < 50.0);
-    let chips = aggregate(grain_at / 0.018);
-    let sand = aggregate(grain_at / 0.010);
     let see_chips = 1.0 - smoothstep(0.35, 1.5, footprint / 0.018);
     let see_sand = 1.0 - smoothstep(0.35, 1.5, footprint / 0.010);
+    // Passé une dizaine de mètres, une pierre est plus petite qu'un pixel : sa moyenne suffit,
+    // sans le prix du tirage ni son scintillement.
+    var chips = vec4(0.0, 0.0, 0.55, 0.5);
+    if see_chips > 0.0 {
+        chips = aggregate(grain_at / 0.018);
+    }
+    var sand = vec4(0.0, 0.0, 0.55, 0.5);
+    if see_sand > 0.0 {
+        sand = aggregate(grain_at / 0.010);
+    }
     let pale = mix(0.84, 1.18, chips.w) + 0.35 * step(0.85, chips.w);
     color *= mix(1.0, mix(0.72, pale, chips.z), 0.58 * see_chips);
     color *= mix(1.0, mix(0.78, 0.90 + 0.35 * sand.w, sand.z), 0.55 * see_sand);
@@ -257,6 +274,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Enrobé nu, avant marquage et usure de chaussée : le trottoir repart de lui.
     let bare = color;
+    // Le liant oxydé pâlit et perd sa teinte brune : un gris d'ardoise, strié dans le sens du passage.
+    let streak = noise(vec2(across / 0.33, along / 7.0)) + 0.5 * noise(vec2(across / 0.12 + 9.0, along / 2.3));
+    color = mix(vec3(dot(color, vec3(0.2126, 0.7152, 0.0722))) * vec3(0.97, 1.0, 1.035), color, params.aged.z)
+          * params.aged.w * mix(1.0, 0.86 + 0.19 * streak, on_road);
     let apex_cut = clamp(1.0 - mark, 0.0, 1.0);
     let curb_side = smoothstep(3.0, 12.0, mark);
     // Distance à la bordure (m), grande hors des rues.
@@ -268,13 +289,28 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let cracked = smoothstep(0.55, 0.75, noise(q / 5.3 + 17.0));
     // Interrompues par endroits : un réseau fermé se lirait comme un dallage.
     let broken = smoothstep(0.40, 0.62, noise(q / 0.47 + vec2(9.0, 33.0)));
-    let crack = cracked * broken * smoothstep(0.014 + footprint, 0.004, seam(q / 0.75 + warp)) * closeup * mix(0.14, 1.0, on_road);
+    let may_crack = cracked * broken * closeup * mix(0.14, 1.0, on_road);
+    var crack = 0.0;
+    if may_crack > 0.004 {
+        crack = may_crack * smoothstep(0.014 + footprint, 0.004, seam(q / 0.75 + warp));
+    }
     let wave = 0.09 * (noise(vec2(along / 0.8, 3.0)) - 0.5) + 0.25 * (noise(vec2(along / 9.0, 7.0)) - 0.5);
     let across_fw = clamp(fwidth(across), 0.004, 0.14);
-    let joint = smoothstep(0.045 + across_fw, 0.03, abs(across - wave)) * step(0.35, noise(vec2(along / 14.0, 21.0)));
+    // Joint entre les deux bandes d'enrobé, puis fentes de retrait en travers : un centimètre
+    // ouvert et empoussiéré, qui s'interrompt. Plus fin qu'un pixel, il s'éclaircit d'autant.
+    let gap = params.aged.x * (0.6 + 0.8 * broken);
+    let joint = smoothstep(gap + across_fw, 0.4 * gap, abs(across - wave)) * min(1.0, 2.0 * gap / across_fw)
+              * smoothstep(0.42, 0.55, noise(vec2(along / 14.0, 21.0))) * smoothstep(0.22, 0.45, noise(vec2(along / 1.3, 55.0)));
     let block = floor(along / 13.0);
-    let where_cut = (block + 0.2 + 0.6 * hash(vec2(i32(block), 5))) * 13.0 + 0.12 * (noise(vec2(across / 0.5, block)) - 0.5);
-    let cut = smoothstep(0.04 + footprint, 0.025, abs(along - where_cut)) * step(0.5, hash(vec2(i32(block), 9)));
+    let cut_id = vec2(i32(block), 5);
+    let where_cut = (block + 0.2 + 0.6 * hash(cut_id)) * 13.0
+        + 0.9 * (noise(vec2(across / 1.1, block)) - 0.5) + 0.14 * (noise(vec2(across / 0.16, block + 40.0)) - 0.5);
+    // Rarement d'un bord à l'autre : elle part d'une rive et meurt en route.
+    let cut_side = sign(hash(cut_id + vec2(0, 31)) - 0.5);
+    let cut_dies = smoothstep(half * (1.5 * hash(cut_id + vec2(0, 77)) - 0.5) + 0.4, half * (1.5 * hash(cut_id + vec2(0, 77)) - 0.5), across * cut_side);
+    let cut_fw = max(step_along, 0.004);
+    let cut = smoothstep(gap + cut_fw, 0.4 * gap, abs(along - where_cut)) * min(1.0, 2.0 * gap / cut_fw)
+            * cut_dies * step(hash(cut_id + vec2(0, 4)), params.aged.y);
 
     // Rustines : rectangles d'enrobé plus récent, plus noir et plus fermé, au pourtour scellé.
     let lot = vec2(i32(floor(along / 12.0)), i32(sign(across)));
@@ -308,9 +344,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if tired > 0.01 {
         craze = tired * smoothstep(0.075 + footprint / 0.13, 0.02, seam(q / 0.13 + 1.6 * warp));
     }
-    let tar = max(on_road * max(joint, cut), max(snake, mend_seal));
-    color *= 1.0 - 0.75 * max(crack * (1.0 - mended), craze);
-    color = mix(color, vec3(0.010), 0.90 * tar);
+    let tar = max(snake, mend_seal);
+    color *= 1.0 - 0.75 * max(max(crack, on_road * max(joint, cut)) * (1.0 - mended), craze);
+    // Le bitume des pontages grisaille lui aussi sous la poussière.
+    color = mix(color, vec3(0.019, 0.018, 0.017), 0.80 * tar);
     rough = mix(rough, 0.50, tar);
     cavity_ao *= 1.0 - 0.35 * max(crack, craze);
 
@@ -332,7 +369,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let shoulder_w = params.road.z;
     let wear = params.edge.x;
     let long_fade = smoothstep(wear * 0.36, wear * 0.36 + 0.34, noise(q / 7.2 + vec2(3.1, 8.7)));
-    let flake = smoothstep(0.16 + 0.34 * wear, 0.54 + 0.22 * wear, detail_n * 0.75 + chips.z * 0.35);
+    // Les écailles plus fines qu'un pixel élargissent l'usure au lieu de la trancher.
+    let blur = 0.17 * (1.0 - see_chips);
+    let flake = smoothstep(0.16 + 0.34 * wear - blur, 0.54 + 0.22 * wear + blur, detail_n * 0.75 + chips.z * 0.35);
     let crack_cut = 1.0 - 0.85 * crack;
     let apex_erase = 1.0 - 0.80 * apex_cut;
     let wide_road = smoothstep(2.55, 2.85, half);
@@ -341,7 +380,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let line_aa = across_fw * 1.15;
     let line_atten = min(1.0, 0.095 / max(across_fw, 0.01));
     let center_band = (1.0 - smoothstep(0.044, 0.056 + line_aa, abs(across))) * line_atten;
-    let center_flake = smoothstep(0.10 + 0.22 * wear, 0.42 + 0.18 * wear, detail_n * 0.75 + chips.z * 0.35);
+    let center_flake = smoothstep(0.10 + 0.22 * wear - blur, 0.42 + 0.18 * wear + blur, detail_n * 0.75 + chips.z * 0.35);
     let center_mask = on_road * rural * wide_road * center_band * center_flake * crack_cut;
     // Lignes de rive latérales : présentes surtout sur routes étroites, discrètes sur D-routes.
     let line_center = half * clamp(0.95 - shoulder_w, 0.74, 0.90);
@@ -359,9 +398,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let meander = 0.16 * (noise(q / 1.9 + vec2(61.0, 5.0)) - 0.5);
     let gravel_raw = on_road * rural * smoothstep(z2_start - 0.06, 0.96 - 0.25 * apex_pull, d_norm + jitter + meander);
     // Gravillon épars : seule une partie des cases porte une pierre, sinon l'œil lit des pavés.
-    var pebbles = aggregate(q / 0.034 + 0.35 * vec2(detail_n, macro_n) + vec2(4.0, 9.0));
-    pebbles.z *= smoothstep(0.42, 0.58, pebbles.w + 0.5 * (detail_n - 0.5));
     let see_pebbles = 1.0 - smoothstep(0.35, 1.4, footprint / 0.034);
+    var pebbles = vec4(0.0, 0.0, 0.28, 0.5);
+    if see_pebbles > 0.0 && on_road * rural > 0.0 && d_norm > z2_start - 0.45 {
+        pebbles = aggregate(q / 0.034 + 0.35 * vec2(detail_n, macro_n) + vec2(4.0, 9.0));
+        pebbles.z *= smoothstep(0.42, 0.58, pebbles.w + 0.5 * (detail_n - 0.5));
+    }
     // Pseudo-heights : granulats bitume vs terre/cailloux pour découpe crénelée (`height_lerp`).
     let h_asphalt = 0.52 * chips.z + 0.28 * (1.0 - crack) + 0.20 * (1.0 - detail_n);
     let h_gravel = 0.48 * detail_n + 0.37 * pebbles.z + 0.15 * macro_n;
@@ -374,8 +416,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let h_earth = 0.62 * detail_n + 0.38 * noise(q / 0.22);
     let verge = height_lerp(h_gravel, h_earth, earth_raw, params.edge.z * 1.6) * step(0.01, earth_raw);
     let grain = noise(q / 0.085 + 5.0) + 0.6 * noise(q / 0.031 + 9.0) * see_pebbles;
-    let soil = rim_soil(q, footprint);
     let bare_earth = max(dust, verge);
+    var soil = Rim(vec3(0.0), 0.0, vec2(0.0));
+    if bare_earth > 0.0 {
+        soil = rim_soil(q, footprint);
+    }
     // Gravillons projetés sur le bitume, de plus en plus rares vers l'axe.
     let strewn = on_road * rural * pebbles.z * see_pebbles
                * step(fract(pebbles.w * 23.0), 0.42 * smoothstep(0.35, 0.75, macro_n) * smoothstep(z2_start - 0.20, z2_start + 0.06, d_norm + jitter + meander));

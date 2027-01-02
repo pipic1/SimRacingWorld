@@ -21,6 +21,14 @@ pub struct TarmacParams {
     /// z = netteté du height-blending (plus petit = découpe plus crénelée),
     /// w = débordement terre/gravier dans les cordes de virage.
     pub edge: Vec4,
+    /// Vieil enrobé : x = demi-largeur des joints ouverts (m), y = part des tronçons de 13 m
+    /// fendus en travers, z = part de la couleur brune d'origine gardée, w = éclaircissement.
+    pub aged: Vec4,
+}
+
+/// `aged` pour une usure de 0 (chaussée refaite, noire et fermée) à 1.
+fn aged(wear: f32) -> Vec4 {
+    vec4(0.005 + 0.006 * wear, 0.08 + 0.34 * wear, 0.35, 1.15 + 0.50 * wear)
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -39,6 +47,7 @@ impl Default for Tarmac {
             road: vec4(3.0, 0.1, 0.22, 0.16),
             open: Vec4::ZERO,
             edge: vec4(0.55, 0.93, 0.12, 0.26),
+            aged: aged(0.5),
         };
         Self { params, open_sky: None }
     }
@@ -69,6 +78,7 @@ pub fn params(
         road: vec4(half, wet, shoulder_band, edge_noise),
         open,
         edge: vec4(line_wear, 0.93, 0.11, 0.28),
+        aged: aged(wear),
     }
 }
 
