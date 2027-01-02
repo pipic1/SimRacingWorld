@@ -181,6 +181,10 @@ pub fn wild(seed: u64, slices: usize, count: usize) -> Parts {
             rng.range(-0.10, 0.10),
         ));
     }
+    if count == 0 {
+        // De loin, les bosses de chaque module se liraient comme des créneaux.
+        inner.fill(wild_section(0.53, 1.19, 0.0));
+    }
     let mut sections = vec![end.clone()];
     sections
         .extend((1..slices).map(|k| inner[(k - 1) * inner.len() / (slices - 1).max(1)].clone()));

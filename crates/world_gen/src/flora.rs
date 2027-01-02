@@ -645,6 +645,28 @@ pub fn meadows(site: &Site, cover: &LandCover) -> Vec<Placement> {
     found.into_iter().flatten().collect()
 }
 
+/// Part de l'herbe des bas-côtés gardée à `o` mètres du bord du bitume : tout sur la bande que le
+/// pilote longe, moins d'un tiers ensuite.
+fn funnel_share(o: f32) -> f32 {
+    1.0 - 0.72 * smoothstep(3.0, 5.0, o)
+}
+
+/// Concentre l'herbe des bas-côtés le long de la route. Le tirage vient de la seule position : le
+/// reste du décor ne bouge pas. Les nappes des prés n'y passent pas : sans elles, les champs
+/// paraissent nus, et elles ne coûtent presque rien.
+pub fn funnel(site: &Site, items: &mut Vec<Placement>) {
+    let seed = site.relief.project.seed;
+    items.retain(|p| {
+        if !p.model.starts_with("grass") {
+            return true;
+        }
+        let at = [p.pos[0], p.pos[2]];
+        let Some(hit) = site.relief.main.nearest(at, 40.0) else { return true };
+        let share = funnel_share(hit.gap - hit.node.half);
+        share >= 1.0 || hash2(seed ^ 0xF0_77E1, (at[0] * 64.0) as i32, (at[1] * 64.0) as i32) < share
+    });
+}
+
 /// Ramène un tirage retenu sous `limit` à l'intervalle entier.
 fn keep_share(draw: f32, limit: f32) -> f32 {
     (draw / limit.max(1e-3)).min(1.0)
@@ -999,5 +1021,16 @@ pub fn colliders<'a>(
         if close {
             out.push(circle(at, radius * p.scale, height * p.scale, m.softness));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::funnel_share;
+
+    #[test]
+    fn grass_by_the_road_is_kept_whole() {
+        assert!([0.0, 1.5, 3.0].iter().all(|o| funnel_share(*o) == 1.0));
+        assert!([5.0, 8.0, 30.0].iter().all(|o| (0.25..0.31).contains(&funnel_share(*o))));
     }
 }

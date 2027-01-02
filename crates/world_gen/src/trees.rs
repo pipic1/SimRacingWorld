@@ -1178,7 +1178,8 @@ pub fn tuft(seed: u64, count: usize, [width, height]: V2, tile: Tile, tint: V3) 
             right: [a.cos() * w, 0.0, a.sin() * w],
             up: [-a.sin() * lean, h, a.cos() * lean],
             normal: [0.0, 1.0, 0.0],
-            light: [0.78, 1.0],
+            // Pied dans l'ombre des brins voisins : ancre la touffe au sol sans ombre portée.
+            light: [0.35, 1.0],
         };
         card(&mut leaf, tile, vary(&mut rng, tint, 0.07), &c);
     }

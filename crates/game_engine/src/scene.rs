@@ -51,7 +51,19 @@ pub struct Sun;
 #[derive(Resource, Default)]
 struct Materials(HashMap<MaterialId, (Skin, Skin)>);
 
-type Part = (Skin, bool, (Mesh3d, Aabb, VisibilityRange));
+/// Morceau d'un modèle répété : matière, place dans les ombres et maillage.
+type Part = (Skin, Cast, (Mesh3d, Aabb, VisibilityRange));
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cast {
+    /// Visible, et projette son ombre.
+    Shown,
+    /// Visible seulement.
+    Lit,
+    /// Seulement dans les ombres, à partir de cette échelle d'instance.
+    Shade(f32),
+}
+
 #[derive(Resource, Default)]
 struct GroundTextures(Option<Arrays<Handle<Image>>>);
 
@@ -324,10 +336,12 @@ fn receive(
         }
     }
     // Le relief, lointain compris, arrête le soleil sans apparaître deux fois à l'image.
-    let shade_mat = (*quality >= Quality::High).then(|| standard.add(umbra::material()));
+    let shade_mat = standard.add(umbra::material());
+    // Horizon compris, mais en qualité haute seulement.
+    let relief_mat = (*quality >= Quality::High).then(|| shade_mat.clone());
     let casts = *quality == Quality::Ultra || !shadow_relief.is_empty();
     let caster = |mesh: Handle<Mesh>, aabb: Aabb, origin: Vec3| {
-        shade_mat.clone().map(|mat| {
+        relief_mat.clone().map(|mat| {
             (
                 Mesh3d(mesh),
                 MeshMaterial3d(mat),
@@ -448,9 +462,9 @@ fn receive(
                 // Fondu croisé sur 8 % : évite les sauts visibles en roulant.
                 let fade = |d: f32| if d > 0.0 { d * 0.96..d * 1.04 } else { 0.0..0.0 };
                 let end = if k + 1 == count { 1e6..1e6 } else { fade(lod.end) };
-                // Les houppiers de mi-distance portent leur ombre jusqu'à la fusion des cases ;
-                // celle des petites plantes ne se lirait pas.
-                let shade = k == 0 || (k == 1 && lod.end >= 80.0 && *quality >= Quality::High);
+                // Sans forme d'ombre à part, les houppiers de mi-distance portent la leur jusqu'à
+                // la fusion des cases ; celle des petites plantes ne se lirait pas.
+                let shade = k == 0 || (k == 1 && model.tall && *quality >= Quality::High);
                 let range =
                     VisibilityRange { start_margin: fade(lod.start), end_margin: end, ..default() };
                 for (id, mesh, aabb) in lod.parts {
@@ -462,7 +476,24 @@ fn receive(
                     let no_shadow = !model.cast_shadow
                         || shadowless(id)
                         || (!shade && id.is_foliage());
-                    parts.push((skin, no_shadow, (Mesh3d(meshes.add(mesh)), aabb, range.clone())));
+                    let cast = if no_shadow { Cast::Lit } else { Cast::Shown };
+                    parts.push((skin, cast, (Mesh3d(meshes.add(mesh)), aabb, range.clone())));
+                }
+            }
+            if let Some(shade) = model.shade {
+                let range = VisibilityRange {
+                    start_margin: 0.0..0.0,
+                    end_margin: shade.reach * 0.96..shade.reach * 1.04,
+                    ..default()
+                };
+                for (coat, mesh, aabb) in shade.parts {
+                    let skin = match coat {
+                        Some(id @ Coat::Plant(..)) => skin_of(id).0.clone(),
+                        Some(id) => skin_of(id).1.clone(),
+                        None => Skin::Plain(shade_mat.clone()),
+                    };
+                    let mesh = Mesh3d(meshes.add(mesh));
+                    parts.push((skin, Cast::Shade(shade.least), (mesh, aabb, range.clone())));
                 }
             }
             parts
@@ -470,22 +501,34 @@ fn receive(
         .collect();
     flora.cells = cells
         .into_iter()
-        .map(|Cell { center, near, far, merged, instances, cast_shadow }| {
+        .map(|Cell { center, near, far, merged, instances, cast_shadow, solid }| {
             let at = Transform::from_translation(center);
             let parent = commands.spawn((at, Visibility::default(), ChildOf(root))).id();
             for (id, mesh, aabb) in merged {
-                let mut entity = commands.spawn((
-                    Mesh3d(meshes.add(mesh)),
-                    aabb,
-                    VisibilityRange {
-                        start_margin: 0.0..0.0,
-                        end_margin: far * 0.92..far,
-                        use_aabb: false,
-                    },
-                    ChildOf(parent),
-                ));
+                let mesh = meshes.add(mesh);
+                let range = VisibilityRange {
+                    start_margin: 0.0..0.0,
+                    end_margin: far * 0.92..far,
+                    use_aabb: false,
+                };
+                // Un seul objet par case dans les ombres, au lieu de chaque bloc ou module de
+                // haie. Seules ses faces dans le dos du soleil sont gravées : le volume simplifié
+                // ne tache pas la surface détaillée qu'il recouvre.
+                if solid {
+                    commands.spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(shade_mat.clone()),
+                        at,
+                        aabb,
+                        range.clone(),
+                        umbra::caster_layer(),
+                        ChildOf(root),
+                    ));
+                }
+                let mut entity =
+                    commands.spawn((Mesh3d(mesh), aabb, range, ChildOf(parent)));
                 skin_of(id).1.dress(&mut entity);
-                if !cast_shadow || shadowless(id) || matches!(id, Coat::Plant(..)) {
+                if solid || !cast_shadow || shadowless(id) || matches!(id, Coat::Plant(..)) {
                     entity.insert(NotShadowCaster);
                 }
             }
@@ -670,11 +713,20 @@ fn refresh_flora(
                 commands.spawn((Transform::default(), Visibility::default(), ChildOf(root))).id();
             for (model, i) in &cell.instances {
                 let at = crate::assets::pose(i);
-                for (skin, no_shadow, part) in &models[*model] {
+                for (skin, cast, part) in &models[*model] {
+                    if matches!(cast, Cast::Shade(least) if i.scale < *least) {
+                        continue;
+                    }
                     let mut entity = commands.spawn((part.clone(), at, ChildOf(group)));
                     skin.dress(&mut entity);
-                    if *no_shadow {
-                        entity.insert(NotShadowCaster);
+                    match cast {
+                        Cast::Shown => {}
+                        Cast::Lit => {
+                            entity.insert(NotShadowCaster);
+                        }
+                        Cast::Shade(_) => {
+                            entity.insert(umbra::caster_layer());
+                        }
                     }
                 }
             }

@@ -20,6 +20,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use half::f16;
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -167,8 +168,22 @@ pub struct Chunk {
 /// Archétype de végétation ou d'accessoire, niveaux de détail compris.
 pub struct Model {
     pub lods: Vec<Lod>,
-    /// `false` sur les petits cailloux/graviers décoratifs pour ne pas encombrer les cascades d'ombres.
+    /// Les niveaux visibles projettent eux-mêmes leur ombre. `false` sur les petits
+    /// cailloux et l'herbe, et quand `shade` ou la case s'en charge.
     pub cast_shadow: bool,
+    /// Assez haut pour que l'ombre de son deuxième niveau se lise encore.
+    pub tall: bool,
+    pub shade: Option<Shade>,
+}
+
+/// Forme allégée qui n'existe que dans les ombres, à la place des niveaux visibles.
+pub struct Shade {
+    /// Sans matière : du plein.
+    pub parts: Vec<(Option<Coat>, Mesh, Aabb)>,
+    /// Distance à la caméra où l'ombre s'arrête (m).
+    pub reach: f32,
+    /// Échelle d'instance sous laquelle la plante est trop petite pour que son ombre se lise.
+    pub least: f32,
 }
 
 pub struct Lod {
@@ -187,6 +202,9 @@ pub struct Cell {
     /// Vide si l'archétype n'a qu'un niveau de détail.
     pub instances: Vec<(usize, Instance)>,
     pub cast_shadow: bool,
+    /// Volumes pleins (haies, rochers) : le maillage fusionné porte l'ombre de toute la case, même
+    /// quand ses instances sont affichées.
+    pub solid: bool,
 }
 
 impl Plugin for LoadingPlugin {
@@ -321,10 +339,32 @@ impl Greenhouse {
 struct Shape<'a> {
     lods: Vec<Tier<'a>>,
     /// Famille aux mêmes portées et aux mêmes matières lointaines, dont les sujets partagent
-    /// leurs cases : arbres à trois niveaux, blocs, pierres.
+    /// leurs cases : arbres, buissons, fougères, haies.
     club: Option<u8>,
     cast_shadow: bool,
+    tall: bool,
+    solid: bool,
+    shade: Option<Stand<'a>>,
 }
+
+/// Source d'un [`Shade`].
+struct Stand<'a> {
+    parts: Vec<(Option<Coat>, Cow<'a, MeshData>)>,
+    reach: f32,
+    least: f32,
+}
+
+const TREES: u8 = 0;
+const BUSHES: u8 = 1;
+const FERNS: u8 = 2;
+const HEDGES: u8 = 3;
+const TRIMMED: u8 = 4;
+
+/// Portée de l'ombre des buissons et des rameaux de haie (m).
+const BUSH_SHADE: f32 = 50.0;
+const TWIG_SHADE: f32 = 26.0;
+/// Hauteur sous laquelle un buisson ne projette rien (m) : l'occlusion suffit à l'asseoir.
+const LOW_BUSH: f32 = 1.2;
 
 struct Tier<'a> {
     reach: f32,
@@ -341,17 +381,32 @@ impl<'a> Shape<'a> {
         let name = a.name.as_str();
         let cast_shadow = name != "stone"
             && !name.starts_with("flower")
-            && !name.starts_with("grass");
-        Self {
-            lods: a.lods.iter().map(stage).collect(),
-            club: far
-                .is_some_and(|l| l.parts.iter().all(|p| p.0 == MaterialId::TreeFar))
-                .then_some(0),
-            cast_shadow,
-        }
+            && !name.starts_with("grass")
+            && name != "fern";
+        let all = |ids: &[MaterialId]| {
+            far.is_some_and(|l| l.parts.iter().all(|p| ids.contains(&p.0)))
+        };
+        let tall = all(&[MaterialId::TreeFar]);
+        let solid = cast_shadow && all(&[MaterialId::Hedge, MaterialId::Rock]);
+        let club = match name {
+            _ if tall => Some(TREES),
+            n if n.starts_with("hedge") => Some(HEDGES),
+            n if n.starts_with("trim") => Some(TRIMMED),
+            _ => None,
+        };
+        // Le volume d'une haie suffit à son ombre, sauf tout près, où ses rameaux la découpent.
+        let twigs = a.lods.get(1).filter(|_| solid).map(|l| {
+            let leaves = l.parts.iter().filter(|p| p.0.is_foliage());
+            leaves.map(|(id, m)| (Some(Coat::World(*id)), Cow::Borrowed(m))).collect::<Vec<_>>()
+        });
+        let shade = twigs
+            .filter(|parts| !parts.is_empty())
+            .map(|parts| Stand { parts, reach: TWIG_SHADE, least: 0.0 });
+        let lods = a.lods.iter().map(stage).collect();
+        Self { lods, club, cast_shadow: cast_shadow && !solid, tall, solid, shade }
     }
 
-    fn plant(p: &'a Plant, leafy: &[bool]) -> Self {
+    fn plant(p: &'a Plant, leafy: &[bool], quality: Quality) -> Self {
         let ranges = p.category.ranges();
         let count = p.lods.len();
         let lods = p.lods.iter().enumerate().map(|(k, parts)| Tier {
@@ -361,8 +416,15 @@ impl<'a> Shape<'a> {
         Self {
             lods: lods.collect(),
             // Un fichier aux niveaux incomplets fait case à part.
-            club: (p.category == Category::Trees && count == 3).then_some(0),
-            cast_shadow: true,
+            club: match p.category {
+                Category::Trees => (count == 3).then_some(TREES),
+                Category::Bushes => (count > 1).then_some(BUSHES),
+                Category::Ferns => (count > 1).then_some(FERNS),
+            },
+            cast_shadow: false,
+            tall: p.category == Category::Trees,
+            solid: false,
+            shade: Stand::plant(p, leafy, quality),
         }
     }
 
@@ -371,6 +433,48 @@ impl<'a> Shape<'a> {
         let last = self.lods.last();
         last.map_or(0, |l| l.parts.iter().map(|p| p.1.positions.len()).sum()) > MERGEABLE
     }
+}
+
+impl<'a> Stand<'a> {
+    /// Ombre d'une plante modelée : celle de son niveau intermédiaire, cinq fois plus léger que le
+    /// premier. Le tout dernier n'est fait que de plans croisés, dont l'ombre serait une croix.
+    fn plant(p: &'a Plant, leafy: &[bool], quality: Quality) -> Option<Self> {
+        let (reach, least) = match p.category {
+            // Jusqu'à la fusion des cases ; en qualité moyenne, sous les arbres détaillés
+            // seulement. En basse, les portées sont déjà raccourcies.
+            Category::Trees if quality == Quality::Medium => (world_gen::trees::RANGES[0], 0.0),
+            Category::Trees => (world_gen::trees::RANGES[1], 0.0),
+            Category::Bushes => (BUSH_SHADE, LOW_BUSH / p.height),
+            Category::Ferns => return None,
+        };
+        let level = match (p.category, p.lods.len()) {
+            (_, 3..) => 1,
+            (Category::Trees, _) | (_, 1) => 0,
+            _ => return None,
+        };
+        let (leaves, wood): (Vec<_>, Vec<_>) =
+            p.lods.get(level)?.iter().partition(|(m, _)| leafy[*m]);
+        let mut parts: Vec<_> = leaves
+            .into_iter()
+            .map(|(m, d)| (Some(Coat::Plant(*m, true)), Cow::Borrowed(d)))
+            .collect();
+        // Tronc et branches ne font qu'un objet : leur matière ne compte pas dans une ombre.
+        if let Some(((_, first), rest)) = wood.split_first() {
+            let mut all = first.clone();
+            rest.iter().for_each(|(_, d)| append(&mut all, d));
+            parts.push((None, Cow::Owned(all)));
+        }
+        Some(Self { parts, reach, least })
+    }
+}
+
+fn append(out: &mut MeshData, more: &MeshData) {
+    let base = out.positions.len() as u32;
+    out.positions.extend_from_slice(&more.positions);
+    out.normals.extend_from_slice(&more.normals);
+    out.uvs.extend_from_slice(&more.uvs);
+    out.colors.extend_from_slice(&more.colors);
+    out.indices.extend(more.indices.iter().map(|i| base + i));
 }
 
 const MERGEABLE: usize = 2_000;
@@ -489,12 +593,15 @@ fn build(
     let pack = greenhouse.open();
     let (replaced, batches) = replant(&world, &pack);
     let mut shapes: Vec<Shape> = world.archetypes.iter().map(Shape::world).collect();
-    shapes.extend(pack.plants.iter().map(|p| Shape::plant(p, &pack.leafy)));
+    shapes.extend(pack.plants.iter().map(|p| Shape::plant(p, &pack.leafy, quality)));
     for shape in &mut shapes {
         shape.lods.drain(..skip.min(shape.lods.len().saturating_sub(1)));
         let heavy = shape.heavy();
         if let ([only], true) = (shape.lods.as_mut_slice(), heavy) {
             only.reach = only.reach.min(HEAVY_REACH);
+        }
+        if heavy {
+            shape.club = None;
         }
     }
     let shapes = &shapes[..];
@@ -502,7 +609,7 @@ fn build(
         .into_par_iter()
         .map(|i| {
             if replaced.get(i) == Some(&true) {
-                return Model { lods: Vec::new(), cast_shadow: false };
+                return Model { lods: Vec::new(), cast_shadow: false, tall: false, shade: None };
             }
             let mut start = 0.0;
             let lods = shapes[i]
@@ -519,12 +626,23 @@ fn build(
                     lod
                 })
                 .collect();
-            Model { lods, cast_shadow: shapes[i].cast_shadow }
+            let Shape { cast_shadow, tall, .. } = shapes[i];
+            let shade = shapes[i].shade.as_ref().map(|s| Shade {
+                parts: (s.parts.iter())
+                    .map(|(coat, data)| {
+                        let (mesh, aabb) = assets::mesh(data, false);
+                        (*coat, mesh, aabb)
+                    })
+                    .collect(),
+                reach: s.reach * reach,
+                least: s.least,
+            });
+            Model { lods, cast_shadow, tall, shade }
         })
         .collect();
 
     // Mêmes portées pour tous les arbres : une case fusionne toutes les essences. De même pour
-    // les blocs et les pierres modelés.
+    // les buissons, les fougères et les haies.
     let mut groups: Vec<Vec<(usize, Instance)>> = Vec::new();
     let mut grass: Vec<(usize, Instance)> = Vec::new();
     let mut clubs: HashMap<(u8, [i32; 2]), usize> = HashMap::default();
@@ -782,6 +900,7 @@ fn grass_cells(
                 merged: vec![(Coat::World(MaterialId::GrassBlades), mesh, aabb)],
                 instances: Vec::new(),
                 cast_shadow: false,
+                solid: false,
             }
         })
         .collect()
@@ -790,8 +909,7 @@ fn grass_cells(
 /// Découpe les instances en cases d'autant plus petites qu'elles s'effacent près de la
 /// caméra : une touffe d'herbe visible à 60 m ne doit pas entraîner 128 m de prairie.
 ///
-/// Les archétypes d'un même groupe ont les mêmes portées et un dernier niveau de même
-/// matériau.
+/// Les archétypes d'un même groupe s'effacent à la même distance.
 fn split_cells(
     shapes: &[Shape],
     reach: f32,
@@ -804,7 +922,9 @@ fn split_cells(
     let heavy = instances.first().is_some_and(|i| shapes[i.0].heavy());
     let Some(last) = lods.last() else { return Vec::new() };
     let far = last.reach * reach;
-    let size = if far < 200.0 { 32.0 } else { 64.0 };
+    let solid = instances.iter().all(|i| shapes[i.0].solid);
+    // Haies et rochers : de petites cases, pour n'en détailler que le voisinage de la voiture.
+    let size = if far < 200.0 || solid { 32.0 } else { 64.0 };
     let mut groups: HashMap<(i32, i32), Vec<(usize, Instance)>> = HashMap::default();
     for (model, i) in instances {
         let key = ((i.pos[0] / size).floor() as i32, (i.pos[2] / size).floor() as i32);
@@ -821,10 +941,16 @@ fn split_cells(
                 .fold(0.0, f32::max);
             // Au-delà, chaque instance montrerait de toute façon son dernier niveau : le
             // passage au maillage fusionné est invisible.
-            let near = match lods {
+            let fine = (instances.iter())
+                .filter_map(|(model, _)| match &shapes[*model].lods[..] {
+                    [.., previous, _] => Some(previous.reach),
+                    _ => None,
+                })
+                .reduce(f32::max);
+            let near = match fine {
                 _ if heavy => far + spread,
-                [.., previous, _] => previous.reach * reach * 1.06 + spread + 4.0,
-                _ => 0.0,
+                Some(fine) => fine * reach * 1.06 + spread + 4.0,
+                None => 0.0,
             };
             let mut parts: Vec<(Coat, MeshData)> = Vec::new();
             for (model, i) in instances.iter().filter(|_| !heavy) {
@@ -852,7 +978,7 @@ fn split_cells(
                 .collect();
             let cast_shadow = instances.iter().any(|(model, _)| shapes[*model].cast_shadow);
             let instances = if near > 0.0 { instances } else { Vec::new() };
-            Cell { center, near, far: far + 0.5 * spread, merged, instances, cast_shadow }
+            Cell { center, near, far: far + 0.5 * spread, merged, instances, cast_shadow, solid }
         })
         .collect()
 }
@@ -860,6 +986,49 @@ fn split_cells(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadows_come_from_light_shapes() {
+        let world = world_gen::generate(&track_core::demo_project()).unwrap();
+        let of = |name: &str| {
+            Shape::world(world.archetypes.iter().find(|a| a.name == name).expect(name))
+        };
+        for name in ["rock", "hedge_a", "trim_a"] {
+            let s = of(name);
+            assert!(s.solid && !s.cast_shadow, "{name} projette bloc par bloc");
+        }
+        assert!(of("hedge_a").shade.is_some() && of("rock").shade.is_none());
+        for name in ["fern", "grass_a", "stone"] {
+            let s = of(name);
+            assert!(!s.solid && !s.cast_shadow && s.shade.is_none(), "{name} projette une ombre");
+        }
+
+        // Matière 0 : feuilles, 1 : bois. Un triangle par niveau restant.
+        let level = |n: usize| {
+            let m = MeshData {
+                positions: vec![[0.0; 3]; 3 * n],
+                indices: (0..3 * n as u32).collect(),
+                ..default()
+            };
+            vec![(0, m.clone()), (1, m.clone()), (1, m)]
+        };
+        let plant = |category, lods: usize| Plant {
+            category,
+            file: "x".into(),
+            height: 2.0,
+            radius: 1.0,
+            lods: (0..lods).map(|k| level(10 - 3 * k)).collect(),
+        };
+        let leafy = [true, false];
+        let tree = plant(Category::Trees, 3);
+        let shade = Stand::plant(&tree, &leafy, Quality::High).unwrap();
+        let counts: Vec<_> = shade.parts.iter().map(|p| p.1.indices.len() / 3).collect();
+        assert_eq!(counts, [7, 14], "feuilles puis bois fondu, du deuxième niveau");
+        let bush = plant(Category::Bushes, 3);
+        let shade = Stand::plant(&bush, &leafy, Quality::High).unwrap();
+        assert!((shade.least - 0.5 * LOW_BUSH).abs() < 1e-6);
+        assert!(Stand::plant(&plant(Category::Ferns, 2), &leafy, Quality::High).is_none());
+    }
 
     #[test]
     fn light_can_be_changed_without_losing_the_world() {

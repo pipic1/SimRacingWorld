@@ -285,7 +285,7 @@ pub fn library(span: f32) -> Vec<Model> {
     for (name, seed) in [("hedge_a", 320), ("hedge_b", 321), ("hedge_c", 322), ("hedge_d", 323)] {
         let wild = crate::hedges::wild;
         let lods =
-            vec![(40.0, wild(seed, 6, 210)), (120.0, wild(seed, 4, 46)), (600.0, wild(seed, 2, 0))];
+            vec![(40.0, wild(seed, 6, 210)), (100.0, wild(seed, 4, 46)), (600.0, wild(seed, 2, 0))];
         out.push(model(name, lods, None, 0.75));
     }
     for (name, seed) in [("trim_a", 326), ("trim_b", 327), ("trim_c", 328)] {

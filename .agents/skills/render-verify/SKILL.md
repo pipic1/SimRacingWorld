@@ -51,6 +51,8 @@ Run with `BypassSandbox: true` (needs MSVC `link.exe` and GPU Vulkan access). Sa
 
 > Tip: Once `cargo run` has compiled `target\debug\game_engine.exe`, call `.\target\debug\game_engine.exe` directly for subsequent shots (~20 s each, zero recompile).
 
+> Before/after comparisons: never capture while a build is running. Shadow maps can still be incomplete when the image is saved, which looks like a lost shadow.
+
 ## 3. Mandatory Visual Inspection Checklist
 
 Open every generated PNG with `read_file` (`MediaResolution: "high"`) and verify:
