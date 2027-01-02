@@ -29,9 +29,22 @@ const SKIRT: f32 = 15.0;
 /// Calque que le soleil éclaire et que les caméras ignorent.
 const LAYER: usize = 1;
 
-/// Calques du soleil : le monde visible et ce qui ne fait que de l'ombre.
+/// Calque de la voiture : ni ses propres reflets ni son rétroviseur ne la montrent.
+const CAR: usize = 2;
+
+/// Calques du soleil : le monde visible, la voiture et ce qui ne fait que de l'ombre.
 pub fn sun_layers() -> RenderLayers {
-    RenderLayers::from_layers(&[0, LAYER])
+    RenderLayers::from_layers(&[0, LAYER, CAR])
+}
+
+/// Calques de la caméra du joueur, la seule à voir la voiture.
+pub fn eye_layers() -> RenderLayers {
+    RenderLayers::from_layers(&[0, CAR])
+}
+
+/// À poser sur chaque pièce de la voiture.
+pub fn car_layer() -> RenderLayers {
+    RenderLayers::layer(CAR)
 }
 
 /// À poser sur un maillage qui ne doit exister que dans les ombres.

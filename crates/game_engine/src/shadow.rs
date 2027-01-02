@@ -7,9 +7,15 @@
 //!
 //! Il ne sert qu'aux caméras en `ShadowFilteringMethod::Temporal`, dont le TAA lisse le grain ;
 //! les autres, les phares et la brume gardent le filtre d'origine.
+//!
+//! Bevy refait toutes les cascades pour chaque caméra active. [`ShadowReach`] limite ce que
+//! paient les petites caméras annexes, reflets et rétroviseur.
 
+use bevy::camera::primitives::{CascadesFrusta, Frustum};
+use bevy::light::SimulationLightSystems;
 use bevy::prelude::*;
 use bevy::shader::{Shader, Source};
+use bevy::shape::{HalfSpace, ViewFrustum};
 
 /// Shader de Bevy complété, et les deux endroits où il l'est.
 const TARGET: &str = "render/shadows.wesl";
@@ -31,8 +37,35 @@ pub struct ShadowPlugin;
 
 impl Plugin for ShadowPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PreUpdate, soften);
+        app.add_systems(PreUpdate, soften).add_systems(
+            PostUpdate,
+            bound
+                .after(SimulationLightSystems::UpdateLightFrusta)
+                .before(SimulationLightSystems::CheckLightVisibility),
+        );
     }
+}
+
+/// Nombre de cascades proches où une caméra annexe fait dessiner des ombres. Au-delà, rien n'y est
+/// projeté : ce qu'elle voit y reçoit le soleil sans obstacle.
+#[derive(Component, Clone, Copy)]
+pub struct ShadowReach(pub usize);
+
+/// Vide les cascades lointaines des caméras annexes : un volume que rien ne touche remplace le
+/// leur, sur le processeur comme sur la carte graphique.
+fn bound(cameras: Query<(Entity, &ShadowReach)>, mut suns: Query<&mut CascadesFrusta>) {
+    for mut sun in &mut suns {
+        for (camera, reach) in &cameras {
+            if let Some(cascades) = sun.frusta.get_mut(&camera) {
+                cascades.iter_mut().skip(reach.0).for_each(|f| *f = nowhere());
+            }
+        }
+    }
+}
+
+fn nowhere() -> Frustum {
+    // Il faudrait se trouver au-dessus d'un million de kilomètres.
+    Frustum(ViewFrustum { half_spaces: [HalfSpace::new(vec4(0.0, 1.0, 0.0, -1e9)); 6] })
 }
 
 fn soften(mut events: MessageReader<AssetEvent<Shader>>, mut shaders: ResMut<Assets<Shader>>) {
@@ -82,6 +115,15 @@ fn softened(source: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_casts_in_a_dropped_cascade() {
+        use bevy::camera::primitives::Aabb;
+        let hill = Aabb::from_min_max(Vec3::splat(-5_000.0), Vec3::splat(5_000.0));
+        let at = bevy::math::Affine3A::from_translation(vec3(300.0, 900.0, -40.0));
+        assert!(!nowhere().intersects_obb(&hill, &at, false, true));
+        assert!(!nowhere().intersects_obb(&hill, &at, false, false));
+    }
 
     /// Échoue si une mise à jour de Bevy déplace le code visé.
     #[test]

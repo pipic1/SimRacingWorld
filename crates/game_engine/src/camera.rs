@@ -279,6 +279,7 @@ impl CameraRig {
 fn spawn(mut commands: Commands, quality: Res<Quality>, settings: Res<Settings>) {
     let mut camera = commands.spawn((
         GameCamera,
+        crate::umbra::eye_layers(),
         Camera3d::default(),
         Hdr,
         Projection::Perspective(PerspectiveProjection { near: 0.08, far: 150_000.0, ..default() }),

@@ -17,6 +17,7 @@ use crate::shape::{Shape, sample};
 use crate::stage::{Stage, Tick};
 use crate::vehicle::{AXLE_FRONT, AXLE_REAR, WHEEL_RADIUS, wheel_mount};
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::RenderLayers;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat};
@@ -149,6 +150,7 @@ impl Plugin for CarPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BodySpring>()
             .add_systems(Startup, spawn)
+            .add_systems(PostStartup, set_apart)
             .add_systems(Update, (animate, soil, lights).in_set(Tick::Show));
     }
 }
@@ -324,13 +326,35 @@ fn spawn(
         levels: BASE_MUD,
         shown: Vec4::ZERO,
     });
+    let shadow = materials.add(StandardMaterial { cull_mode: None, ..default() });
     // La boue garde son propre dépliage, celui que lit `mud.wesl`.
     let soiled = [hull(false, true), self::cabin(true).0];
     for (mesh, soiled) in [hull(false, false), cabin.0].into_iter().zip(soiled) {
         let mesh = Mesh3d(meshes.add(dents::used(mesh)));
         let soiled = Mesh3d(meshes.add(dents::used(soiled)));
-        commands.spawn((Panel, mesh.clone(), MeshMaterial3d(paint.clone()), ChildOf(body)));
-        commands.spawn((Panel, mesh, MeshMaterial3d(lining.clone()), ChildOf(body)));
+        // La tôle est dessinée deux fois, dehors et dedans, mais n'a besoin que d'une ombre : un
+        // maillage à deux faces que seul le soleil voit. Sans les faces intérieures, un soleil
+        // bas traverserait la caisse par le dessous.
+        commands.spawn((
+            mesh.clone(),
+            MeshMaterial3d(shadow.clone()),
+            crate::umbra::caster_layer(),
+            ChildOf(body),
+        ));
+        commands.spawn((
+            Panel,
+            mesh.clone(),
+            MeshMaterial3d(paint.clone()),
+            NotShadowCaster,
+            ChildOf(body),
+        ));
+        commands.spawn((
+            Panel,
+            mesh,
+            MeshMaterial3d(lining.clone()),
+            NotShadowCaster,
+            ChildOf(body),
+        ));
         commands.spawn((
             Panel,
             soiled,
@@ -371,7 +395,8 @@ fn spawn(
                 ChildOf(body),
             ));
             if outside {
-                piece.insert(cockpit::OutsideOnly);
+                // Derrière les vitres, l'ombre du pilote se perd dans celle de la caisse.
+                piece.insert((cockpit::OutsideOnly, NotShadowCaster));
             }
         }
     }
@@ -492,6 +517,18 @@ fn spawn(
                 ChildOf(body),
             ));
         }
+    }
+}
+
+/// Met toutes les pièces sur le calque de la voiture : Bevy ne le transmet pas aux enfants.
+fn set_apart(
+    mut commands: Commands,
+    body: Single<Entity, With<CarBody>>,
+    children: Query<&Children>,
+    pieces: Query<(), (With<Mesh3d>, Without<RenderLayers>)>,
+) {
+    for piece in children.iter_descendants(*body).filter(|e| pieces.contains(*e)) {
+        commands.entity(piece).insert(crate::umbra::car_layer());
     }
 }
 

@@ -499,7 +499,9 @@ fn receive(
                     ChildOf(parent),
                 ));
                 skin_of(id).1.dress(&mut entity);
-                if !cast_shadow || shadowless(id) || matches!(id, Coat::Plant(..)) {
+                // Une haie fusionnée est à plus de 120 m : son ombre ferait un pixel.
+                let low = id == Coat::World(MaterialId::Hedge);
+                if !cast_shadow || low || shadowless(id) || matches!(id, Coat::Plant(..)) {
                     entity.insert(NotShadowCaster);
                 }
             }
